@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}{{ pit.pit_id }}{% endblock %}
+{% block content %}
+<h1>{{ pit.pit_id }} <span class="badge badge-{{ pit.status }}">{{ pit.status }}</span></h1>
+<p class="muted">{{ pit.project }} / {{ pit.prospect }} -- Logger: {{ pit.logger }} -- Date: {{ pit.date }} (Week {{ pit.week }}, {{ pit.year }})</p>
+
+{% if depth_issues %}
+<div class="card" style="border-color:#efc3c0;">
+  <strong>Total Depth check:</strong>
+  <ul>{% for e in depth_issues %}<li>{{ e.message }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+<div class="grid-2">
+  <div class="card">
+    <h3>Collar</h3>
+    <table>
+      <tr><td>Easting</td><td>{{ pit.easting }}</td></tr>
+      <tr><td>Northing</td><td>{{ pit.northing }}</td></tr>
+      <tr><td>RL</td><td>{{ pit.rl }}</td></tr>
+      <tr><td>Max Depth</td><td>{{ "%.2f"|format(pit.max_depth_m) }} m (logged: {{ "%.2f"|format(depth_logged) }} m)</td></tr>
+      <tr><td>Landform</td><td>{{ pit.landform }}</td></tr>
+      <tr><td>Comments</td><td>{{ pit.comments }}</td></tr>
+      <tr><td>Pit Condition</td><td>{{ pit.pit_condition or "--" }}</td></tr>
+      <tr><td>Type</td><td>{{ pit.pit_type or "--" }}</td></tr>
+    </table>
+  </div>
+  <div class="card">
+    <h3>Pit-level grades <span class="muted">(computed, never typed)</span></h3>
+    <table>
+      <tr><td>Pit Washed Grade (g/m3)</td><td>{{ "%.4f"|format(pit_washed_grade_g_m3) if pit_washed_grade_g_m3 is not none else "--" }}</td></tr>
+      <tr><td>Pit Block Grade (g/m3)</td><td>{{ "%.4f"|format(pit_block_grade_g_m3) if pit_block_grade_g_m3 is not none else "--" }}</td></tr>
+      <tr><td>Bulk Block Grade (g/Tonnage)</td><td>{{ "%.4f"|format(bulk_block_grade_g_t) if bulk_block_grade_g_t is not none else "--" }}</td></tr>
+    </table>
+    {% if summary %}
+    <h3>Pit Summary (Module 2)</h3>
+    <table>
+      <tr><td>OB / GR / BDRK / Other (m)</td><td>{{ "%.2f"|format(summary.ob_m) }} / {{ "%.2f"|format(summary.gr_m) }} / {{ "%.2f"|format(summary.bdrk_m) }} / {{ "%.2f"|format(summary.other_m) }}</td></tr>
+      <tr><td>Total Depth (from buckets)</td><td>{{ "%.2f"|format(summary.td_m) }} m</td></tr>
+      <tr><td>Traces / Nil in Gravels</td><td>{{ summary.traces_in_gravels }} / {{ summary.nil_in_gravels }}</td></tr>
+      <tr><td>Traces / Nil in Saprock</td><td>{{ summary.traces_in_saprock }} / {{ summary.nil_in_saprock }}</td></tr>
+    </table>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <h3>Significant Intersections (Module 3 -- automatic, cutoff 0.09 g/m3)</h3>
+  {% if intercepts %}
+  <table>
+    <tr><th>From</th><th>To</th><th>Total Thickness</th><th>Average Grade (g/m3)</th><th>Display</th></tr>
+    {% for ic in intercepts %}
+    <tr>
+      <td>{{ "%.2f"|format(ic.from_m) }}</td><td>{{ "%.2f"|format(ic.to_m) }}</td>
+      <td>{{ "%.2f"|format(ic.total_thickness_m) }} m</td><td>{{ "%.4f"|format(ic.average_grade_g_m3) }}</td>
+      <td>{{ ic.display_text }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="muted">None yet -- generated automatically once every interval in this pit has been assayed.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h3>Intervals</h3>
+  <div class="table-wrap">
+  <table>
+    <tr><th>#</th><th>From</th><th>To</th><th>Lithology</th><th>Color</th><th>Zone</th><th>Headpan</th><th>Au (g)</th><th></th></tr>
+    {% for iv in intervals %}
+    <tr>
+      <td>{{ iv.seq }}</td><td>{{ "%.2f"|format(iv.from_m) }}</td><td>{{ "%.2f"|format(iv.to_m) }}</td>
+      <td>{{ iv.lithology }}</td><td>{{ iv.color }}</td><td>{{ iv.zone }}</td>
+      <td>{{ iv.headpan_count if iv.headpan_count is not none else "--" }}</td>
+      <td>{{ "%.4f"|format(iv.au_weight_g) if iv.au_weight_g is not none else "not yet assayed" }}</td>
+      <td><a class="btn btn-small" href="{{ url_for('interval_edit', pit_id=pit.pit_id, seq=iv.seq) }}">Edit</a></td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+
+  {% if not at_max_depth %}
+    <a class="btn" href="{{ url_for('interval_new', pit_id=pit.pit_id) }}">+ Log next interval</a>
+  {% else %}
+    <p class="muted">Max Depth reached -- no further intervals can be added.</p>
+  {% endif %}
+  <a class="btn btn-secondary" href="{{ url_for('assay_entry', pit_id=pit.pit_id) }}">Enter assay results</a>
+  {% if pit.status != "complete" %}
+  <form method="post" action="{{ url_for('pit_complete', pit_id=pit.pit_id) }}" style="display:inline">
+    <button type="submit" class="btn-secondary">Mark pit complete</button>
+  </form>
+  {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,130 @@
+plugins {
+    id("com.android.application")
+    id("com.chaquo.python")
+}
+
+android {
+    namespace "com.johnowusukonduah.fieldcapture"
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.johnowusukonduah.fieldcapture"
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName "1.0"
+        ndk {
+            // Python 3.13 supports 64-bit ABIs only -- covers every real
+            // modern device (arm64-v8a) and the common emulator/desktop
+            // case (x86_64). Matches the betpredictor project's own
+            // Chaquopy config, a known-working combination.
+            abiFilters "arm64-v8a", "x86_64"
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+// FieldCapture's own core/, db/ and webapp/ packages are copied in as-is
+// (the SAME Python source the desktop build runs -- nothing
+// reimplemented here), each landing directly under src/main/python/ so
+// they stay top-level-importable (`import core...`, `from db... import`,
+// `from webapp.app import create_app`) exactly as they already are in
+// the desktop launcher and every test in tests/. data/, desktop/, docs/
+// and tests/ are excluded: none of them are needed at runtime, and
+// data/workbooks/ in particular is five real Excel files with nothing to
+// do with running the app on a phone.
+def PY_PACKAGES = ["core", "db", "webapp"]
+PY_PACKAGES.each { pkg ->
+    tasks.register("copyPython_${pkg}", Copy) {
+        from("../../${pkg}") {
+            exclude "**/__pycache__/**"
+            exclude "**/*.pyc"
+        }
+        into "src/main/python/${pkg}"
+    }
+}
+
+// The one cross-project dependency: core/remarks_classifier.py imports
+// `alluvial_mcp.core.grade` from the SIBLING amop/ project at this same
+// repo's root (see that module's own docstring on why it's imported
+// rather than copy-pasted). Only the one file it actually needs, plus
+// the two __init__.py files that make it importable as a package -- not
+// the whole amop/ tree, which pulls in streamlit, scipy, pyswarms and
+// everything else AMOP depends on, none of it needed here. Landing it at
+// src/main/python/amop/alluvial_mcp/... (a SIBLING of core/db/webapp
+// within this SAME copied tree, not an escape to a project-level sibling
+// folder the way the desktop/dev checkout layout works) is deliberate --
+// see core/remarks_classifier.py's own Chaquopy branch, which computes
+// its import path to match exactly this layout. If grade.py ever gains
+// an import of its own beyond the Python standard library, this list
+// needs a matching entry, or the on-device import fails with an
+// ImportError that only shows up after a real build, not here --
+// desktop/launcher.spec bundles the exact same file for the same reason,
+// and fieldcapture/tests/test_launcher_spec.py checks it stays
+// self-contained.
+tasks.register("copyPython_amop", Copy) {
+    from("../../../amop/alluvial_mcp") {
+        include "__init__.py"
+        include "core/__init__.py"
+        include "core/grade.py"
+    }
+    into "src/main/python/amop/alluvial_mcp"
+}
+
+tasks.register("copyPythonSource") {
+    dependsOn PY_PACKAGES.collect { "copyPython_${it}" }
+    dependsOn "copyPython_amop"
+}
+tasks.named("preBuild").configure {
+    dependsOn("copyPythonSource")
+}
+// Chaquopy's own per-variant task reads src/main/python as an input, so
+// Gradle must be told explicitly that it has to wait for the Copy tasks
+// above to populate that directory first -- preBuild's dependency alone
+// only orders general build setup, not this specific generated task (the
+// same fix the betpredictor project's own build.gradle needed, for the
+// same reason).
+tasks.configureEach { task ->
+    if (task.name.endsWith("PythonSources")) {
+        task.dependsOn("copyPythonSource")
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.13"
+        pip {
+            // Deliberately NOT requirements.txt -- that also lists
+            // pytest/pyinstaller/pywebview (build/dev-time and
+            // Windows-desktop-only tools), none of which belong on a
+            // phone. See requirements-android.txt's own header comment.
+            install("-r", "../../requirements-android.txt")
+        }
+    }
+}
+
+configurations.all {
+    // kotlin-stdlib 1.8+ already includes everything the old split
+    // kotlin-stdlib-jdk7/-jdk8 artifacts provided -- some transitive
+    // AndroidX dependency still pulls the legacy split ones in alongside
+    // a newer unified stdlib, which fails the duplicate-class check.
+    // Excluding the legacy artifacts (not the unified stdlib itself) is
+    // the standard fix (carried over from the betpredictor project's own
+    // build, which hit this exact failure).
+    exclude group: "org.jetbrains.kotlin", module: "kotlin-stdlib-jdk7"
+    exclude group: "org.jetbrains.kotlin", module: "kotlin-stdlib-jdk8"
+}
+
+dependencies {
+    implementation "androidx.appcompat:appcompat:1.7.0"
+}

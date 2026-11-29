@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fieldcapture"
+version = "0.1.0"
+description = "Offline alluvial gold field data capture, curation, synthesis and resource-estimation system (Windows + Android)"
+requires-python = ">=3.10"
+
+[tool.setuptools.packages.find]
+include = ["core*", "db*", "webapp*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "slow: a real PyInstaller build (tens of seconds) -- skipped automatically if PyInstaller isn't installed.",
+]

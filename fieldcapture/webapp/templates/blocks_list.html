@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Blocks{% endblock %}
+{% block content %}
+<h1>Blocks (Module 4 -- Resource Estimation)</h1>
+<p class="muted">Block definition, Area and Density are your own placeholders. Grade, Thickness, Volume, Tonnage and
+  Resource Oz are all automatic, and recompute the instant any member pit's significant intercept changes.</p>
+
+{% if not blocks %}
+  <div class="card">No blocks yet. <a href="{{ url_for('block_new') }}">Create one</a>.</div>
+{% else %}
+<div class="table-wrap">
+<table>
+  <tr><th>Block</th><th>Pits</th><th>Avg Grade (g/m3)</th><th>Resource (Oz)</th><th>90% Recoverable (Oz)</th></tr>
+  {% for block in blocks %}
+  {% set est = estimates.get(block.block_id) %}
+  <tr>
+    <td><a href="{{ url_for('block_detail', block_id=block.block_id) }}">{{ block.block_id }}</a> {{ block.target_name or "" }}</td>
+    <td>{{ block.pit_ids|length }}</td>
+    <td>{{ "%.4f"|format(est.average_grade_g_m3) if est else "--" }}</td>
+    <td>{{ "%.2f"|format(est.resource_oz) if est else "--" }}</td>
+    <td>{{ "%.2f"|format(est.recoverable_90pct_oz) if est else "--" }}</td>
+  </tr>
+  {% endfor %}
+</table>
+</div>
+{% endif %}
+<a class="btn" href="{{ url_for('block_new') }}">+ New Block</a>
+{% endblock %}

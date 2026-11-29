@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}{{ pit.pit_id }} -- Interval {{ seq }}{% endblock %}
+{% block content %}
+<h1>{{ pit.pit_id }} -- Interval {{ seq }}{% if editing %} (editing){% endif %}</h1>
+<p class="muted">FROM is fixed at {{ "%.2f"|format(from_m) }} m ({{ "the reference datum" if from_m == 0 else "the previous interval's TO" }}) -- Max Depth for this pit is {{ "%.2f"|format(pit.max_depth_m) }} m.</p>
+
+<div class="card">
+<form method="post">
+  <div class="field"><label>FROM (m)</label><input type="text" value="{{ "%.2f"|format(from_m) }}" disabled></div>
+  <div class="field"><label for="to_m">TO (m)</label>
+    <input type="number" step="0.01" name="to_m" id="to_m" min="{{ from_m }}" max="{{ pit.max_depth_m }}"
+           value="{{ form.get('to_m','') }}" required></div>
+
+  <div class="grid-2">
+    <div class="field"><label for="lithology">Lithology</label>
+      <select name="lithology" id="lithology" required>
+        <option value="">-- choose --</option>
+        {% for opt in lithology_options %}<option value="{{ opt }}" {{ "selected" if form.get("lithology")==opt }}>{{ opt }}</option>{% endfor %}
+      </select></div>
+    <div class="field"><label for="color">Color</label>
+      <select name="color" id="color" required>
+        <option value="">-- choose --</option>
+        {% for opt in color_options %}<option value="{{ opt }}" {{ "selected" if form.get("color")==opt }}>{{ opt }}</option>{% endfor %}
+      </select></div>
+  </div>
+
+  <div class="field"><label for="zone">Zone</label>
+    <select name="zone" id="zone" required>
+      <option value="">-- choose --</option>
+      {% for opt in zone_options %}<option value="{{ opt }}" {{ "selected" if form.get("zone")==opt }}>{{ opt }}</option>{% endfor %}
+    </select></div>
+
+  <div class="field"><label for="description">Description</label>
+    <textarea name="description" id="description">{{ form.get('description','') }}</textarea></div>
+
+  <div class="field"><label for="headpan_count">No. of Headpan <span class="muted">(leave blank if not washed yet)</span></label>
+    <input type="number" step="1" min="0" name="headpan_count" id="headpan_count" value="{{ form.get('headpan_count','') }}"></div>
+
+  <fieldset class="field">
+    <legend>Recovery Remarks</legend>
+    <label for="significance">Significance</label>
+    <select name="significance" id="significance">
+      <option value="">-- none yet --</option>
+      {% for opt in significance_options %}<option value="{{ opt }}">{{ opt }}</option>{% endfor %}
+    </select>
+    <label>Particle size (check all that apply)</label>
+    <div class="checkbox-row">
+      {% for idx, name in size_class_options %}
+        <label><input type="checkbox" name="size_classes" value="{{ idx }}"> {{ name }}</label>
+      {% endfor %}
+    </div>
+    <p class="muted">{{ form.get('recovery_remarks','') }}</p>
+  </fieldset>
+
+  <button type="submit">{{ "Save changes" if editing else "Save interval" }}</button>
+</form>
+</div>
+<a href="{{ url_for('pit_detail', pit_id=pit.pit_id) }}">&larr; back to {{ pit.pit_id }}</a>
+{% endblock %}

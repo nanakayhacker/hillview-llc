@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}Block {{ block.block_id }}{% endblock %}
+{% block content %}
+<h1>Block {{ block.block_id }} {{ block.target_name or "" }}</h1>
+
+<div class="grid-2">
+  <div class="card">
+    <h3>Placeholders (your own input)</h3>
+    <form method="post" action="{{ url_for('block_params', block_id=block.block_id) }}">
+      <div class="field"><label for="area_sqm">Area (sqm)</label>
+        <input type="number" step="any" min="0" name="area_sqm" id="area_sqm" value="{{ block.area_sqm }}" required></div>
+      <div class="field"><label for="density_t_m3">Density (t/m3)</label>
+        <input type="number" step="any" min="0" name="density_t_m3" id="density_t_m3" value="{{ block.density_t_m3 }}" required></div>
+      <button type="submit">Update</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h3>Resource estimate <span class="muted">(automatic)</span></h3>
+    {% if estimate %}
+    <table>
+      <tr><td>Average Grade (g/m3)</td><td>{{ "%.4f"|format(estimate.average_grade_g_m3) }}</td></tr>
+      <tr><td>Average Thickness (m)</td><td>{{ "%.4f"|format(estimate.average_thickness_m) }}</td></tr>
+      <tr><td>Volume (m3)</td><td>{{ "%.2f"|format(estimate.volume_m3) }}</td></tr>
+      <tr><td>Tonnage (t)</td><td>{{ "%.2f"|format(estimate.tonnage_t) }}</td></tr>
+      <tr><td>Resource (Oz)</td><td>{{ "%.2f"|format(estimate.resource_oz) }}</td></tr>
+      <tr><td>90% Recoverable (Oz)</td><td>{{ "%.2f"|format(estimate.recoverable_90pct_oz) }}</td></tr>
+    </table>
+    {% else %}
+    <p class="muted">No qualifying significant intercepts yet from this block's assigned pits.</p>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <h3>Assigned pits</h3>
+  {% if block.pit_ids %}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Pit ID</th><th>Significant Intercepts</th></tr>
+    {% for pit_id in block.pit_ids %}
+    <tr>
+      <td><a href="{{ url_for('pit_detail', pit_id=pit_id) }}">{{ pit_id }}</a></td>
+      <td>
+        {% for ic in member_intercepts.get(pit_id, []) %}
+          {{ ic.display_text }}{{ ", " if not loop.last }}
+        {% else %}
+          <span class="muted">none yet</span>
+        {% endfor %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">No pits assigned yet.</p>
+  {% endif %}
+
+  <form method="post" action="{{ url_for('block_assign', block_id=block.block_id) }}" class="inline-form">
+    <select name="pit_id">
+      {% for pid in all_pit_ids %}<option value="{{ pid }}">{{ pid }}</option>{% endfor %}
+    </select>
+    <button type="submit" class="btn-small">Assign pit</button>
+  </form>
+</div>
+<a href="{{ url_for('blocks_list') }}">&larr; back to Blocks</a>
+{% endblock %}

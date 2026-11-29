@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Carried over from the betpredictor project's own network security
+     config, which took two failed attempts on a real device to get right
+     (both confirmed no-ops there, for two separate reasons):
+       1. A domain-config scoped to "127.0.0.1": Android's own docs say
+          domain entries must be hostnames; an IP literal like this very
+          likely never matched, so cleartext stayed blocked.
+       2. Adding android:usesCleartextTraffic="true" on the application
+          element as a second attempt, while this file was still present:
+          Android's docs state that attribute is ignored outright
+          whenever a Network Security Config exists at all (API 24+), so
+          it changed nothing while this file was still in effect.
+     Fixed with a base-config here instead: no domain/hostname matching
+     involved at all, applies to every outbound connection app-wide.
+     Why an unscoped cleartext allowance is acceptable: the app declares the
+     INTERNET permission only because Android requires it for ANY socket, even
+     one bound to 127.0.0.1 (see AndroidManifest.xml). Its only destination is
+     its own loopback server - MainActivity's WebViewClient refuses to load any
+     other host - so no cleartext traffic ever leaves the phone. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

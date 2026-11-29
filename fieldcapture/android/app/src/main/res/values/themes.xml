@@ -1,0 +1,8 @@
+<resources>
+    <!-- Matches webapp/static/style.css's own palette (--accent / --accent-dark)
+         so the native window chrome doesn't clash with the Flask UI it wraps. -->
+    <style name="Theme.FieldCapture" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="colorPrimary">#2a6f4f</item>
+        <item name="colorPrimaryDark">#1d4e37</item>
+    </style>
+</resources>

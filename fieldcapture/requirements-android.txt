@@ -1,0 +1,7 @@
+# Runtime-only subset of requirements.txt, installed INTO the Android app
+# itself by Chaquopy at build time (see android/app/build.gradle's
+# chaquopy.pip block). Deliberately excludes pytest/pyinstaller/pywebview
+# -- those are build/dev-time tools never needed on the device, and
+# pywebview/pyinstaller are Windows-desktop-only in the first place.
+flask>=3.0
+openpyxl>=3.1

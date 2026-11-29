@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- A simple location-pin mark: a logged pit's surveyed position. -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M54,22 C68,22 79,33 79,47 C79,66 54,86 54,86 C54,86 29,66 29,47 C29,33 40,22 54,22 Z" />
+    <path android:fillColor="#2a6f4f"
+        android:pathData="M54,36 C61,36 67,42 67,49 C67,56 61,62 54,62 C47,62 41,56 41,49 C41,42 47,36 54,36 Z" />
+</vector>
