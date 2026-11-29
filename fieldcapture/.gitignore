@@ -9,3 +9,17 @@ data/exports/*
 desktop/build/
 desktop/dist/
 desktop/work/
+
+# Android build outputs / generated files -- not part of source. The
+# src/main/python/{core,db,webapp,amop} entries are populated by
+# build.gradle's Copy tasks from the real source (core/, db/, webapp/,
+# ../amop/alluvial_mcp) on every build; committing copies would just be
+# stale duplicates of code that already lives elsewhere in this repo.
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/python/core/
+android/app/src/main/python/db/
+android/app/src/main/python/webapp/
+android/app/src/main/python/amop/

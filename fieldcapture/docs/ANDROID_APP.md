@@ -1,0 +1,121 @@
+# Building the Android app
+
+This packages the SAME Flask app the Windows build runs (`webapp/app.py`
+-- nothing reimplemented) into an Android APK: Chaquopy embeds a real
+Python 3.13 interpreter in the app, `MainActivity` starts it on a
+background thread via `server_boot.py`, waits for it to accept
+connections, then points a `WebView` at it. Built following the exact
+proven pattern from the user's own betpredictor project (same author, a
+real published app using this same approach).
+
+## What's actually verified, and what genuinely needs a real machine
+
+Being honest about exactly what was checked here, the same way
+`docs/DESKTOP_APP.md` is for the Windows build -- this is a materially
+harder case to verify without extra hardware, and that boundary is
+real, not glossed over:
+
+**Verified here, for real:**
+- `android/app/src/main/python/server_boot.py` is plain Python with no
+  Android-specific imports -- MainActivity only ever passes it one plain
+  string (`getFilesDir().getAbsolutePath()`). Its actual logic (binding
+  the socket, the port-fallback loop, wiring that string into
+  `create_app(db_path=..., exports_dir=...)`, surviving the Activity
+  being recreated without starting a second server) was run directly,
+  for real, on a background thread, serving real HTTP requests --
+  `tests/test_android_server_boot.py`. This caught one real bug before
+  it could ever reach a device: the port-fallback loop only caught
+  `OSError`, but werkzeug's `make_server` can instead print a message and
+  call `sys.exit(1)` when a port is already bound (confirmed directly,
+  by binding `PORT` with a plain socket first and watching `start()` fail
+  outright instead of trying the next port) -- fixed by also catching
+  `SystemExit`, matching what the betpredictor project's own
+  `server_boot.py` already does for exactly this reason.
+- `core/remarks_classifier.py`'s Chaquopy-specific import path (the
+  cross-project `amop/alluvial_mcp/core/grade.py` dependency, staged at a
+  different relative location than either the plain-source or the
+  PyInstaller-frozen case) was exercised directly by loading a real copy
+  of the module from a throwaway directory shaped like Chaquopy's actual
+  on-device layout -- `tests/test_frozen_paths.py`.
+- Every relative path `android/app/build.gradle`'s `Copy` tasks reference
+  (the `core`/`db`/`webapp` packages, the three `amop` files,
+  `requirements-android.txt`) was confirmed to resolve to a real file or
+  directory on disk from `android/app/`'s own location --
+  `tests/test_android_build_gradle_paths.py`. The same tests also
+  regression-guard the two hard-won, easy-to-accidentally-remove manifest
+  details below.
+
+**NOT verified, and genuinely can't be from this sandbox:**
+- **A real Gradle/Chaquopy build.** Confirmed directly, not assumed: this
+  sandbox's network policy blocks `dl.google.com` (Google's own Maven
+  repository), which both the Android Gradle Plugin and Chaquopy need to
+  resolve. `gradle tasks` fails at the very first step, resolving the
+  `com.android.application` plugin, before any of this project's own
+  Gradle or Python code is even read:
+  ```
+  Plugin [id: 'com.android.application', version: '8.5.2', apply: false] was not found...
+  ```
+  This is a materially different situation from the Windows build, where
+  PyInstaller is a plain `pip install` and a complete real build, and a
+  real run of the frozen executable, were both possible in this same
+  sandbox. An actual APK build needs a machine with network access to
+  Google's Maven repo and the Android SDK (or Android Studio, which
+  manages both for you).
+- **The native app itself, on a device or emulator.** No Android SDK, no
+  emulator, no physical device, no display at all are available here, so
+  none of the following has been seen running, only written to match the
+  betpredictor project's own working app as closely as possible:
+  `MainActivity`'s WebView, progress bar, retry logic, and "still
+  working" hint; the INTERNET permission actually being sufficient for a
+  loopback socket on a real device; the network security config actually
+  permitting the WebView's `http://127.0.0.1` request; Chaquopy actually
+  finding and running the copied Python source at all.
+
+## Building it (needs a real machine)
+
+1. Install [Android Studio](https://developer.android.com/studio) (it
+   bundles a compatible Gradle and the Android SDK, and can download
+   both without you managing paths by hand).
+2. Open the `android/` folder as a project. Let Gradle sync -- this
+   downloads the Android Gradle Plugin, Chaquopy, and the SDK platform/
+   build-tools the first time, then pip-installs `requirements-android.txt`
+   into the app via Chaquopy.
+3. Build > Build Bundle(s) / APK(s) > Build APK(s), or `Run` with a
+   connected device/emulator.
+4. Install the resulting APK and open "FieldCapture". The first launch
+   does Chaquopy's own one-off Python setup and can take longer than
+   later launches -- the "Still working" banner is there specifically
+   for that.
+
+If grade.py's import fails at launch with an `ImportError` for
+`alluvial_mcp`, the most likely cause is the `sys.platform == "android"`
+detection in `core/remarks_classifier.py` not matching what this
+specific Chaquopy/Python version actually reports (flagged in that
+module's own comment as unverified on a real device) -- report the
+exact error and the fix is a one-line condition change, not a redesign.
+
+## Where data lives on the device
+
+`fieldcapture.db` and any exported workbooks live in the app's own
+private storage (`getFilesDir()`), passed explicitly from `MainActivity`
+into `server_boot.start()`. That storage is cleared if the app is
+uninstalled (normal Android behaviour for any app's private data), but
+survives a plain app update/reinstall-over-itself.
+
+**Known gap, flagged rather than silently shipped**: the Export page's
+"Regenerate all exports now" button and its download links
+(`webapp/app.py`'s `/export/download/<filename>`, serving a
+`Content-Disposition: attachment` response) work as-is inside the desktop
+pywebview window, but a plain Android `WebView` does NOT automatically
+save such a response anywhere on its own -- that needs an explicit
+`WebView.setDownloadListener` on the Java side, which `MainActivity` does
+not yet have. Without one, tapping a download link inside the app very
+likely does nothing visible (or fails silently), even though the file is
+generated correctly inside the app's private storage. This was not
+guessed at and "probably fine"-d: it's flagged here specifically because
+implementing and getting a `DownloadListener` right (particularly writing
+into the public Downloads folder via `MediaStore` on modern Android)
+needs a real device to verify, which this sandbox doesn't have -- adding
+untested storage-permission code would be worse than being upfront that
+it's still missing. Whoever picks this up on real hardware next: this is
+the next concrete piece of Android-specific work, not a redesign.

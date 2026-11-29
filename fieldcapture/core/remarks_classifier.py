@@ -31,16 +31,39 @@ from pathlib import Path
 # directly rather than copy-pasted, so the two sheets' size-class parsing
 # can never silently drift apart. If `amop/` is ever split into its own
 # package, this becomes a declared dependency instead of a path hack.
-# PyInstaller's --onedir build (see desktop/launcher.spec) loads this
-# module straight out of a compressed archive rather than a real file on
-# disk, so a `__file__`-relative walk up to a SIBLING project folder
-# would not find it there even if the folder existed next to the .exe --
-# which it doesn't, unless explicitly bundled. `launcher.spec` bundles
-# exactly the few `alluvial_mcp` files this import needs as data, rooted
-# at `sys._MEIPASS`, matching this same "amop" relative layout -- see the
-# spec file's own comment on this before changing either side.
+# Three different runtimes need three different ways to find it:
+#
+# - PyInstaller's --onedir build (desktop/launcher.spec) loads this module
+#   straight out of a compressed archive rather than a real file on disk,
+#   so a `__file__`-relative walk up to a SIBLING project folder would not
+#   find it there even if the folder existed next to the .exe -- which it
+#   doesn't, unless explicitly bundled. The spec bundles exactly the few
+#   `alluvial_mcp` files this import needs, rooted at `sys._MEIPASS`.
+# - Chaquopy (android/app/build.gradle) copies those same few files to
+#   `src/main/python/amop/alluvial_mcp/...` -- a SIBLING of this project's
+#   own `core/`/`db`/`webapp` WITHIN the same tree it stages on the
+#   device, not a project-level sibling folder to escape into (Chaquopy's
+#   extracted source tree has no such sibling "amop" project to escape
+#   into in the first place). Unlike PyInstaller's archive-based loading,
+#   Chaquopy extracts real files and `__file__` reliably reflects their
+#   actual on-device path, so a plain `__file__`-relative lookup within
+#   that SAME staged root is safe here -- it only needs to look two levels
+#   up (out of `core/`) rather than three. Detection note, flagged for
+#   confirmation on a real device: Chaquopy is documented to report
+#   `sys.platform == "android"`; `"ANDROID_ARGUMENT" in os.environ` is
+#   checked too as a second signal, since that can't be verified from
+#   this sandbox (no Android device available) and a wrong guess here
+#   would surface as an ImportError at first launch, not at build time.
+# - Plain source / desktop dev (this repo checkout, unpackaged): `amop/`
+#   really is a project-level sibling of `fieldcapture/` to walk up and
+#   over to -- three levels up from this file, through `core/` and
+#   `fieldcapture/` themselves.
+import os as _os  # noqa: E402
+
 if getattr(sys, "frozen", False):
     _AMOP_ROOT = Path(sys._MEIPASS) / "amop"  # type: ignore[attr-defined]
+elif sys.platform == "android" or "ANDROID_ARGUMENT" in _os.environ:
+    _AMOP_ROOT = Path(__file__).resolve().parent.parent / "amop"
 else:
     _AMOP_ROOT = Path(__file__).resolve().parent.parent.parent / "amop"
 if str(_AMOP_ROOT) not in sys.path:

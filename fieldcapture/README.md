@@ -4,8 +4,8 @@ Replaces the field-notebook-then-Excel workflow: a geologist captures pit
 logging data once, through validated dropdown-driven forms, with every
 derived column computed live instead of by spreadsheet formula. Built as
 one Python/Flask application, running identically on Windows (packaged
-as a double-click app, see `docs/DESKTOP_APP.md`) and, in the next phase,
-Android (packaged as an APK).
+as a double-click app, see `docs/DESKTOP_APP.md`) and Android (packaged
+as an APK via Chaquopy, see `docs/ANDROID_APP.md`).
 
 ## Quick start (dev)
 
@@ -25,22 +25,32 @@ See `docs/DESKTOP_APP.md`. Short version: double-click
 `desktop\dist\FieldCapture\FieldCapture.exe`. Your captured data lives in
 `%USERPROFILE%\.fieldcapture`, kept across rebuilds/reinstalls.
 
+## Build the Android app
+
+See `docs/ANDROID_APP.md` -- needs Android Studio (a real machine; this
+can't be built or run in a plain Python sandbox). Short version: open
+`android/` in Android Studio, let Gradle sync, Build > Build APK(s).
+
 ## Run the tests
 
 ```bash
 pytest -q                 # fast -- skips the real-build test if PyInstaller isn't installed
-pip install pyinstaller pywebview && pytest -q   # also runs a real packaged build
+pip install pyinstaller pywebview && pytest -q   # also runs a real packaged Windows build
 ```
 
-75 tests. Most are golden tests replaying real rows from the five
+86 tests. Most are golden tests replaying real rows from the five
 workbooks in `data/workbooks/` through the engine and asserting
 bit-for-bit agreement with their own cached values, or reproducing the
 exact behaviour of a real worked example (the PRN001/Block 1A figures) by
 hand before trusting the code. A handful simulate PyInstaller's frozen
-runtime (`sys.frozen`/`sys._MEIPASS`) to catch packaging path bugs before
-a real Windows build would; one (`test_real_pyinstaller_build.py`, marked
-`slow`) actually runs PyInstaller and the resulting executable, skipped
-automatically wherever PyInstaller isn't installed.
+runtime and Chaquopy's Android layout (`sys.frozen`/`sys._MEIPASS`,
+`sys.platform == "android"`) to catch packaging path bugs before a real
+build would; one (`test_real_pyinstaller_build.py`, marked `slow`)
+actually runs PyInstaller and the resulting executable, skipped
+automatically wherever PyInstaller isn't installed. `server_boot.py` (the
+Android/Chaquopy glue) is tested directly too, the same way --
+`tests/test_android_server_boot.py` caught a real port-fallback bug this
+way before any device ever could have.
 
 ## What's where
 
@@ -69,10 +79,15 @@ desktop/
   launcher.spec           PyInstaller --onedir build spec
   build_windows.bat        double-click build step -- venv, tests, PyInstaller, place into dist/
   place_built_app.bat, uninstall_windows.bat, install_shortcuts.ps1
+android/
+  app/build.gradle        Chaquopy plugin config; copies core/db/webapp + the amop grade.py dependency
+  app/src/main/java/.../MainActivity.java   WebView shell (same proven pattern as desktop)
+  app/src/main/python/server_boot.py         starts webapp/app.py's Flask app, loopback only
 docs/
   DATA_ISSUES.md         real defects found in the source workbooks, fixed not reproduced
   RECOVERY_REMARKS_TAXONOMY.md  full audit trail of the text-classification mapping
   DESKTOP_APP.md          how to build/run the Windows app, and what's verified vs. not
+  ANDROID_APP.md           how to build/run the Android app, and what's verified vs. not
 tests/
 ```
 
