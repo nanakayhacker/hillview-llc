@@ -45,23 +45,34 @@ real, not glossed over:
   regression-guard the two hard-won, easy-to-accidentally-remove manifest
   details below.
 
-**NOT verified, and genuinely can't be from this sandbox:**
-- **A real Gradle/Chaquopy build.** Confirmed directly, not assumed: this
-  sandbox's network policy blocks `dl.google.com` (Google's own Maven
-  repository), which both the Android Gradle Plugin and Chaquopy need to
-  resolve. `gradle tasks` fails at the very first step, resolving the
-  `com.android.application` plugin, before any of this project's own
-  Gradle or Python code is even read:
+**Confirmed blocked here, then verified instead by `.github/workflows/
+android-build.yml` on GitHub's own runners -- a real machine with real
+network access and the real Android SDK:**
+- This sandbox's network policy blocks `dl.google.com` (Google's own
+  Maven repository), which both the Android Gradle Plugin and Chaquopy
+  need to resolve -- confirmed directly, not assumed: `gradle tasks`
+  failed at the very first step, resolving the `com.android.application`
+  plugin, before any of this project's own Gradle or Python code was even
+  read:
   ```
   Plugin [id: 'com.android.application', version: '8.5.2', apply: false] was not found...
   ```
-  This is a materially different situation from the Windows build, where
+  That's a materially different situation from the Windows build, where
   PyInstaller is a plain `pip install` and a complete real build, and a
   real run of the frozen executable, were both possible in this same
-  sandbox. An actual APK build needs a machine with network access to
-  Google's Maven repo and the Android SDK (or Android Studio, which
-  manages both for you).
-- **The native app itself, on a device or emulator.** No Android SDK, no
+  sandbox. The Gradle wrapper (`gradlew`/`gradlew.bat`/`gradle/wrapper/`)
+  is committed specifically so a real machine -- a GitHub Actions runner,
+  or your own, or Android Studio's own managed Gradle -- doesn't need
+  this sandbox's own `gradle` install or guess a compatible version.
+- `.github/workflows/android-build.yml` runs on every push/PR touching
+  `fieldcapture/android/**` (and `workflow_dispatch` on demand): it runs
+  the Python test suite, then `./gradlew assembleDebug` on a real Ubuntu
+  runner with the Android SDK, and uploads the resulting APK as a build
+  artifact. Check that workflow's latest run for the actual current
+  status -- this file is not updated retroactively to match it.
+
+**Still NOT verified, and genuinely can't be without a device/emulator:**
+- **The native app itself, running.** No Android SDK, no
   emulator, no physical device, no display at all are available here, so
   none of the following has been seen running, only written to match the
   betpredictor project's own working app as closely as possible:
