@@ -75,11 +75,24 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # Installs the Android SDK command-line tools and accepts the
-      # licenses; the specific platform/build-tools versions this build
-      # needs (compileSdk 34) are then resolved and installed by Gradle/
-      # AGP itself on demand, using this SDK installation.
-      - uses: android-actions/setup-android@v3
+      # GitHub's ubuntu-latest runner image already ships a full Android
+      # SDK (confirmed directly, by a failed run of this workflow: its
+      # cmdline-tools' sdkmanager was already present and working, at
+      # /usr/local/lib/android/sdk). `android-actions/setup-android@v3`
+      # was tried first and dropped -- it unconditionally runs
+      # `sdkmanager tools`, installing a legacy package Google removed
+      # from the SDK repository years ago, which crashes the action
+      # outright ("Failed to find package 'tools'"). Licenses and the
+      # exact platform/build-tools this build needs are accepted/
+      # installed directly instead, against whichever cmdline-tools
+      # version the image actually has, without going through that
+      # action at all.
+      - name: Accept Android SDK licenses and install the required SDK packages
+        run: |
+          SDKMANAGER="$(command -v sdkmanager || find "$ANDROID_HOME" "$ANDROID_SDK_ROOT" -name sdkmanager -path '*cmdline-tools*' 2>/dev/null | sort -V | tail -1)"
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
       - name: Grant execute permission to the Gradle wrapper
         run: chmod +x gradlew
