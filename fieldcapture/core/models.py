@@ -1,0 +1,133 @@
+"""
+Dataclasses shared by every module (`computations`, `validation`,
+`pit_summary`, `intercepts`, `mre`). Mirrors the SQLite schema in
+`db/schema.sql` field-for-field so the DB layer can pass rows straight into
+these without a mapping layer.
+"""
+from __future__ import annotations
+
+import datetime as _dt
+from dataclasses import dataclass
+from typing import Literal
+
+Zone = Literal["OVERBURDEN", "ORE", "CLAY", "SAPROLITE", "SAPROCK"]
+
+
+@dataclass
+class IntervalInput:
+    """What the geologist actually enters for one interval. Everything else
+    in `IntervalComputed` is derived -- never typed."""
+
+    pit_id: str
+    seq: int  # 1-based position within the pit, in depth order
+    from_m: float
+    to_m: float
+    lithology: str
+    color: str
+    zone: Zone
+    description: str | None = None
+    headpan_count: int | None = None  # None = not yet washed/counted
+    au_weight_g: float | None = None  # None = not yet assayed (distinct from 0.0000 = assayed, nil)
+    recovery_remarks: str | None = None  # canonical phrase id from remarks_classifier
+
+
+@dataclass(frozen=True)
+class IntervalComputed:
+    """Every derived column, verified against `LOGGING_DATA_PURUNI_29NOV_
+    Project.xlsx!PITS DATA`'s real formulas. `None` propagates the same way
+    Excel's blank cells did in the source (e.g. no headpan count -> no Box
+    Volume -> no Bank Volume -> no Block Au/Grade for that row)."""
+
+    thickness_m: float
+    sample_type: str  # = lithology, mirrored, never independently entered
+    horizon_m: float  # = thickness_m
+    box_volume_m3: float | None
+    calc_bank_vol_m3: float | None
+    theoretical_bank_vol_m3: float
+    block_au_calc_g: float | None
+    washed_sect_grade_g_m3: float | None
+    section_grade_adj_g_m3: float | None
+
+
+@dataclass
+class PitHeader:
+    """The collar/header record -- one row per unique Pit ID. `pit_id` is
+    typed verbatim (prefix + the geologist's own numeric suffix, leading
+    zeros and all) rather than assembled from a padding rule."""
+
+    pit_id: str
+    project: str
+    prospect: str
+    max_depth_m: float
+    planned_intervals: int  # n, positive integer, set once at initialisation
+    easting: float
+    northing: float
+    rl: float
+    logger: str
+    date: _dt.date  # date the pit was initialised for washing
+    landform: str  # fixed enum, see validation.LANDFORM_OPTIONS
+    comments: str  # fixed enum, see validation.COMMENTS_OPTIONS
+    pit_condition: str | None = None  # flagged gap vs 3D_DATA_FORMAT!COLLAR
+    pit_type: str | None = None  # flagged gap vs 3D_DATA_FORMAT!COLLAR
+    status: Literal["open", "complete", "locked"] = "open"
+
+    @property
+    def week(self) -> int:
+        return self.date.isocalendar()[1]
+
+    @property
+    def year(self) -> int:
+        return self.date.year
+
+
+@dataclass(frozen=True)
+class PitAggregates:
+    """Pit-level values -- one per pit, never duplicated onto every
+    interval row, matching the source workbook's own placement."""
+
+    pit_washed_grade_g_m3: float | None
+    pit_block_grade_g_m3: float | None
+    bulk_block_grade_g_t: float | None
+
+
+@dataclass(frozen=True)
+class SignificantIntercept:
+    """Module 3's output: one composited significant intersection for a
+    pit (a pit could in principle yield more than one disjoint intercept,
+    hence a list of these per pit rather than a single record)."""
+
+    pit_id: str
+    from_m: float
+    to_m: float
+    total_thickness_m: float
+    average_grade_g_m3: float  # volume-weighted, the primary convention
+
+    @property
+    def display_text(self) -> str:
+        return f"{self.total_thickness_m:.1f} m @ {self.average_grade_g_m3:.2f} g/m3 from {self.from_m:g} m"
+
+
+@dataclass
+class Block:
+    """Module 4's manually-curated grouping -- the geologist's own
+    placeholder data, never computed."""
+
+    block_id: str
+    target_name: str | None
+    area_sqm: float  # manual placeholder
+    density_t_m3: float  # manual placeholder
+    pit_ids: list[str]  # manual placeholder: which pits belong to this block
+
+
+@dataclass(frozen=True)
+class BlockEstimate:
+    """Module 4's automatic output for one block -- recomputed every time
+    any member pit's significant intercept changes."""
+
+    block_id: str
+    average_grade_g_m3: float  # length-weighted over member pits' intercepts
+    average_thickness_m: float  # plain average of member pits' intercept lengths
+    volume_m3: float
+    tonnage_t: float
+    resource_oz: float
+    recoverable_90pct_oz: float
