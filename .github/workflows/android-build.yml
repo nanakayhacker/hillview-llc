@@ -48,8 +48,16 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install dependencies
-        run: pip install -r requirements.txt
-      - name: Run the test suite (fast -- real packaged builds are skipped here)
+        run: |
+          pip install -r requirements.txt
+          # requirements.txt only installs PyInstaller on win32 (it's a
+          # genuine Windows-only runtime dependency there) -- installed
+          # explicitly here too, on this Linux runner, so the Windows-
+          # packaging manifest-consistency tests actually run instead of
+          # skipping (they only need PyInstaller importable, not Windows
+          # itself; pywebview is not needed for any test in this suite).
+          pip install pyinstaller
+      - name: Run the test suite (fast -- the real PyInstaller *build* test is skipped here)
         run: pytest -q -m "not slow"
 
   android-build:
