@@ -14,6 +14,7 @@ no path in this app that writes data and skips it.
 from __future__ import annotations
 
 import datetime as dt
+import sys
 from pathlib import Path
 
 from flask import Flask, flash, redirect, render_template, request, send_from_directory, url_for
@@ -34,8 +35,28 @@ DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "fieldcapture.db"
 DEFAULT_EXPORTS_DIR = Path(__file__).resolve().parent.parent / "data" / "exports"
 
 
+def _webapp_dir() -> Path:
+    """This file's own directory (holding `templates/`/`static/`), whether
+    running from source or from inside a PyInstaller-frozen bundle.
+    PyInstaller's --onedir build (desktop/launcher.spec) loads this
+    module straight out of a compressed archive, not a real file on disk
+    -- so Flask's own automatic `__file__`-based root_path discovery
+    cannot find `templates`/`static` there even though the spec DOES
+    bundle them (as `datas`, rooted at `sys._MEIPASS/webapp/...`, not
+    next to this archived module). Passed to `Flask(...)` explicitly
+    below rather than trusted to resolve itself."""
+    if getattr(sys, "frozen", False):
+        return Path(sys._MEIPASS) / "webapp"  # type: ignore[attr-defined]
+    return Path(__file__).resolve().parent
+
+
 def create_app(db_path: str | None = None, exports_dir: str | None = None) -> Flask:
-    app = Flask(__name__)
+    webapp_dir = _webapp_dir()
+    app = Flask(
+        __name__,
+        template_folder=str(webapp_dir / "templates"),
+        static_folder=str(webapp_dir / "static"),
+    )
     # Local, single-user, offline app with no login and no third-party
     # cookies -- the session key only needs to exist for flash messages.
     app.secret_key = "fieldcapture-local-only"

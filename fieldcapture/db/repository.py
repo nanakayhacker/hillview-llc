@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import datetime as dt
 import sqlite3
+import sys
 import threading
 from functools import wraps
 from pathlib import Path
@@ -39,7 +40,22 @@ from core.validation import (
     would_exceed_max_depth,
 )
 
-SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
+
+def _schema_path() -> Path:
+    """`schema.sql` is a data file, not a `.py` module -- PyInstaller's
+    --onedir build (desktop/launcher.spec) loads this module straight out
+    of a compressed archive, so a `__file__`-relative sibling lookup
+    would not find a real `schema.sql` next to it there even though the
+    spec DOES bundle the file -- it lands under `sys._MEIPASS`, not next
+    to this archived module. Mirrors the same frozen-vs-source check used
+    in webapp/app.py (templates/static) and core/remarks_classifier.py
+    (the amop import)."""
+    if getattr(sys, "frozen", False):
+        return Path(sys._MEIPASS) / "db" / "schema.sql"  # type: ignore[attr-defined]
+    return Path(__file__).resolve().parent / "schema.sql"
+
+
+SCHEMA_PATH = _schema_path()
 
 
 def _locked(method):

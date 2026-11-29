@@ -13,3 +13,6 @@ include = ["core*", "db*", "webapp*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "slow: a real PyInstaller build (tens of seconds) -- skipped automatically if PyInstaller isn't installed.",
+]

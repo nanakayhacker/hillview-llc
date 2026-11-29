@@ -6,3 +6,6 @@ __pycache__/
 *.db
 data/exports/*
 !data/exports/.gitkeep
+desktop/build/
+desktop/dist/
+desktop/work/

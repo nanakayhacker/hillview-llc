@@ -31,7 +31,18 @@ from pathlib import Path
 # directly rather than copy-pasted, so the two sheets' size-class parsing
 # can never silently drift apart. If `amop/` is ever split into its own
 # package, this becomes a declared dependency instead of a path hack.
-_AMOP_ROOT = Path(__file__).resolve().parent.parent.parent / "amop"
+# PyInstaller's --onedir build (see desktop/launcher.spec) loads this
+# module straight out of a compressed archive rather than a real file on
+# disk, so a `__file__`-relative walk up to a SIBLING project folder
+# would not find it there even if the folder existed next to the .exe --
+# which it doesn't, unless explicitly bundled. `launcher.spec` bundles
+# exactly the few `alluvial_mcp` files this import needs as data, rooted
+# at `sys._MEIPASS`, matching this same "amop" relative layout -- see the
+# spec file's own comment on this before changing either side.
+if getattr(sys, "frozen", False):
+    _AMOP_ROOT = Path(sys._MEIPASS) / "amop"  # type: ignore[attr-defined]
+else:
+    _AMOP_ROOT = Path(__file__).resolve().parent.parent.parent / "amop"
 if str(_AMOP_ROOT) not in sys.path:
     sys.path.insert(0, str(_AMOP_ROOT))
 
