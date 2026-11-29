@@ -20,12 +20,16 @@ straight from these tables.
 from __future__ import annotations
 
 import datetime as dt
+import sqlite3
+import threading
+from functools import wraps
 from pathlib import Path
 
 from core.computations import compute_interval, compute_pit_aggregates, is_fully_assayed
 from core.intercepts import compute_pit_intercepts
 from core.mre import compute_block_estimate
 from core.models import Block, BlockEstimate, IntervalInput, PitHeader, SignificantIntercept
+from core.pit_summary import PitSummary, compute_pit_summary
 from core.validation import (
     ValidationError,
     check_total_depth_consistency,
@@ -38,6 +42,30 @@ from core.validation import (
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
 
 
+def _locked(method):
+    """Serialises every public Repository call behind one RLock.
+
+    sqlite3 connections are created in the thread that called
+    `Repository(...)`, but the Flask dev server (and, on Windows/
+    Android, the background thread the desktop/APK launcher starts it
+    on -- see desktop/launcher.py, android/.../server_boot.py) dispatch
+    requests on a *different* thread. `check_same_thread=False` makes
+    that legal; this lock makes it safe (one write/recompute cascade
+    finishes before the next one starts, so two requests can never
+    interleave a half-finished cascade). RLock, not Lock, because
+    several public methods call other public methods internally
+    (`save_interval` calls `get_pit`, `create_block` calls
+    `_recompute_block`, etc.) on the same thread.
+    """
+
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class RepositoryError(Exception):
     def __init__(self, errors: list[ValidationError]):
         self.errors = errors
@@ -46,9 +74,8 @@ class RepositoryError(Exception):
 
 class Repository:
     def __init__(self, path: str = ":memory:"):
-        import sqlite3
-
-        self.conn = sqlite3.connect(path)
+        self._lock = threading.RLock()
+        self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA_PATH.read_text())
 
@@ -59,6 +86,7 @@ class Repository:
     # Pits
     # ------------------------------------------------------------------
 
+    @_locked
     def create_pit(self, pit: PitHeader) -> None:
         if self.get_pit(pit.pit_id) is not None:
             raise RepositoryError([duplicate_pit_id_error(pit.pit_id)])
@@ -74,6 +102,7 @@ class Repository:
         )
         self.conn.commit()
 
+    @_locked
     def get_pit(self, pit_id: str) -> PitHeader | None:
         row = self.conn.execute("SELECT * FROM pits WHERE pit_id = ?", (pit_id,)).fetchone()
         if row is None:
@@ -86,6 +115,7 @@ class Repository:
             pit_condition=row["pit_condition"], pit_type=row["pit_type"], status=row["status"],
         )
 
+    @_locked
     def get_pit_aggregates(self, pit_id: str) -> tuple[float | None, float | None, float | None]:
         row = self.conn.execute(
             "SELECT pit_washed_grade_g_m3, pit_block_grade_g_m3, bulk_block_grade_g_t FROM pits WHERE pit_id=?",
@@ -95,6 +125,7 @@ class Repository:
             return None, None, None
         return row["pit_washed_grade_g_m3"], row["pit_block_grade_g_m3"], row["bulk_block_grade_g_t"]
 
+    @_locked
     def get_intervals(self, pit_id: str) -> list[IntervalInput]:
         rows = self.conn.execute(
             "SELECT * FROM intervals WHERE pit_id = ? ORDER BY seq", (pit_id,)
@@ -109,6 +140,7 @@ class Repository:
             for r in rows
         ]
 
+    @_locked
     def save_interval(self, interval: IntervalInput) -> list[ValidationError]:
         """Validates, writes, then fires the recompute cascade for the
         owning pit. On any validation error, nothing is written and the
@@ -154,6 +186,7 @@ class Repository:
         self._recompute_pit(interval.pit_id)
         return []
 
+    @_locked
     def check_pit_total_depth(self, pit_id: str) -> list[ValidationError]:
         """The Round-2 batch-sweep form of the Total Depth rule -- run on
         demand (e.g. before marking a pit `complete`), not on every save,
@@ -198,6 +231,7 @@ class Repository:
             )
         self.conn.commit()
 
+    @_locked
     def get_intercepts(self, pit_id: str) -> list[SignificantIntercept]:
         rows = self.conn.execute(
             "SELECT * FROM significant_intercepts WHERE pit_id = ? ORDER BY idx", (pit_id,)
@@ -219,6 +253,7 @@ class Repository:
     # geologist's own placeholders, set here and never recomputed.
     # ------------------------------------------------------------------
 
+    @_locked
     def create_block(self, block: Block) -> None:
         self.conn.execute(
             "INSERT INTO blocks (block_id, target_name, area_sqm, density_t_m3) VALUES (?,?,?,?)",
@@ -231,6 +266,7 @@ class Repository:
         self.conn.commit()
         self._recompute_block(block.block_id)
 
+    @_locked
     def assign_pit_to_block(self, block_id: str, pit_id: str) -> None:
         self.conn.execute(
             "INSERT OR IGNORE INTO block_pits (block_id, pit_id) VALUES (?,?)", (block_id, pit_id)
@@ -238,6 +274,7 @@ class Repository:
         self.conn.commit()
         self._recompute_block(block_id)
 
+    @_locked
     def get_block(self, block_id: str) -> Block | None:
         row = self.conn.execute("SELECT * FROM blocks WHERE block_id = ?", (block_id,)).fetchone()
         if row is None:
@@ -251,6 +288,7 @@ class Repository:
             area_sqm=row["area_sqm"], density_t_m3=row["density_t_m3"], pit_ids=pit_ids,
         )
 
+    @_locked
     def get_block_estimate(self, block_id: str) -> BlockEstimate | None:
         row = self.conn.execute("SELECT * FROM block_estimates WHERE block_id = ?", (block_id,)).fetchone()
         if row is None:
@@ -289,3 +327,85 @@ class Repository:
                 ),
             )
         self.conn.commit()
+
+    @_locked
+    def update_block_params(self, block_id: str, area_sqm: float, density_t_m3: float) -> None:
+        """Area and Density are the geologist's own placeholders -- this
+        is the one write path for them, and it still runs the recompute
+        cascade afterwards (a corrected Area should update the estimate
+        immediately, same as a corrected assay does)."""
+        self.conn.execute(
+            "UPDATE blocks SET area_sqm = ?, density_t_m3 = ? WHERE block_id = ?",
+            (area_sqm, density_t_m3, block_id),
+        )
+        self.conn.commit()
+        self._recompute_block(block_id)
+
+    @_locked
+    def list_blocks(self) -> list[Block]:
+        rows = self.conn.execute("SELECT block_id FROM blocks ORDER BY block_id").fetchall()
+        return [self.get_block(r["block_id"]) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Listing / Module 2 (Pit Summary)
+    # ------------------------------------------------------------------
+
+    @_locked
+    def list_pits(self) -> list[PitHeader]:
+        rows = self.conn.execute("SELECT pit_id FROM pits ORDER BY pit_id").fetchall()
+        return [self.get_pit(r["pit_id"]) for r in rows]
+
+    @_locked
+    def get_pit_summary(self, pit_id: str) -> PitSummary | None:
+        pit = self.get_pit(pit_id)
+        if pit is None:
+            return None
+        intervals = self.get_intervals(pit_id)
+        computed = [compute_interval(iv) for iv in intervals]
+        _, pit_grade, _ = self.get_pit_aggregates(pit_id)
+        return compute_pit_summary(pit, intervals, computed, pit_grade_g_m3=pit_grade)
+
+    # ------------------------------------------------------------------
+    # Master/reference data: projects, prospects, dropdown lookups.
+    # Editable, seeded from the real SELECTORS sheet + the two real
+    # projects on file, but never hard-coded into the UI itself.
+    # ------------------------------------------------------------------
+
+    @_locked
+    def add_project(self, name: str, pit_prefix: str) -> None:
+        self.conn.execute(
+            "INSERT OR IGNORE INTO projects (name, pit_prefix) VALUES (?, ?)", (name, pit_prefix)
+        )
+        self.conn.commit()
+
+    @_locked
+    def list_projects(self) -> list[sqlite3.Row]:
+        return self.conn.execute("SELECT * FROM projects ORDER BY name").fetchall()
+
+    @_locked
+    def add_prospect(self, name: str, project_name: str) -> None:
+        self.conn.execute(
+            "INSERT OR IGNORE INTO prospects (name, project_name) VALUES (?, ?)", (name, project_name)
+        )
+        self.conn.commit()
+
+    @_locked
+    def list_prospects(self, project_name: str | None = None) -> list[sqlite3.Row]:
+        if project_name:
+            return self.conn.execute(
+                "SELECT * FROM prospects WHERE project_name = ? ORDER BY name", (project_name,)
+            ).fetchall()
+        return self.conn.execute("SELECT * FROM prospects ORDER BY name").fetchall()
+
+    @_locked
+    def add_lookup_value(self, table: str, value: str) -> None:
+        if table not in ("lookup_lithology", "lookup_color", "lookup_zone"):
+            raise ValueError(f"not a lookup table: {table!r}")
+        self.conn.execute(f"INSERT OR IGNORE INTO {table} (value) VALUES (?)", (value,))
+        self.conn.commit()
+
+    @_locked
+    def list_lookup_values(self, table: str) -> list[str]:
+        if table not in ("lookup_lithology", "lookup_color", "lookup_zone"):
+            raise ValueError(f"not a lookup table: {table!r}")
+        return [r["value"] for r in self.conn.execute(f"SELECT value FROM {table} ORDER BY value").fetchall()]

@@ -40,6 +40,11 @@ from alluvial_mcp.core.grade import SIZE_CLASSES, detect_present_classes  # noqa
 _SIZE_NAME_BY_INDEX: dict[int, str] = {c.index: c.name.lower() for c in SIZE_CLASSES}
 _SIZE_ORDER: tuple[int, ...] = tuple(sorted(_SIZE_NAME_BY_INDEX))
 
+# Public, for the UI's particle-size checkboxes: (index, display name).
+SIZE_CLASS_OPTIONS: tuple[tuple[int, str], ...] = tuple(
+    (i, _SIZE_NAME_BY_INDEX[i].capitalize()) for i in _SIZE_ORDER
+)
+
 Significance = str  # one of the SIGNIFICANCE_* constants below
 
 NO_WASHING: Significance = "No washing"
@@ -50,6 +55,12 @@ TRACES_SIGNIFICANT: Significance = "Traces (significant mass)"
 RELICS: Significance = "Relics"
 VISIBLE_SPECKS: Significance = "Visible / specks"
 RECOVERED: Significance = "Recovered"
+
+# Public, for the UI's Significance dropdown -- built from the constants
+# above, not retyped, so the two can never drift apart.
+SIGNIFICANCE_OPTIONS: tuple[Significance, ...] = (
+    NO_WASHING, NIL, BELOW_DETECTION, TRACES_INSIGNIFICANT, TRACES_SIGNIFICANT, RELICS, VISIBLE_SPECKS, RECOVERED,
+)
 
 # Typos observed in the real column, corrected explicitly rather than via
 # a fuzzy matcher -- deterministic and auditable beats "probably right".

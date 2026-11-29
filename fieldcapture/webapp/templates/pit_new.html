@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% block title %}New Pit{% endblock %}
+{% block content %}
+<h1>Initialise a new Pit</h1>
+<p class="muted">FROM starts at 0 automatically once you log the first interval. Max Depth and the planned number of
+  intervals are set once, here, and can't be changed afterwards.</p>
+
+<div class="card">
+<form method="post" action="{{ url_for('pit_new') }}">
+  <div class="grid-2">
+    <div class="field">
+      <label for="prospect">Prospect</label>
+      <select name="prospect" id="prospect" required>
+        <option value="">-- choose --</option>
+        {% for p in prospects %}
+          <option value="{{ p.name }}" {{ "selected" if form.get("prospect")==p.name }}>{{ p.name }} ({{ p.project_name }})</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="pit_number">Pit number (just the suffix -- the Project's prefix is added automatically)</label>
+      <input type="text" name="pit_number" id="pit_number" value="{{ form.get('pit_number','') }}" placeholder="e.g. 001" required>
+    </div>
+  </div>
+
+  <div class="grid-2">
+    <div class="field"><label for="max_depth_m">Max Depth (m)</label>
+      <input type="number" step="0.01" min="0.01" name="max_depth_m" id="max_depth_m" value="{{ form.get('max_depth_m','') }}" required></div>
+    <div class="field"><label for="planned_intervals">Planned number of intervals (n)</label>
+      <input type="number" step="1" min="1" name="planned_intervals" id="planned_intervals" value="{{ form.get('planned_intervals','') }}" required></div>
+  </div>
+
+  <div class="grid-2">
+    <div class="field"><label for="easting">Easting</label>
+      <input type="number" step="any" name="easting" id="easting" value="{{ form.get('easting','') }}" required></div>
+    <div class="field"><label for="northing">Northing</label>
+      <input type="number" step="any" name="northing" id="northing" value="{{ form.get('northing','') }}" required></div>
+  </div>
+  <div class="grid-2">
+    <div class="field"><label for="rl">RL (elevation)</label>
+      <input type="number" step="any" name="rl" id="rl" value="{{ form.get('rl','') }}" required></div>
+    <div class="field"><label for="date">Date (pit initialised for washing)</label>
+      <input type="date" name="date" id="date" value="{{ form.get('date','') }}" required></div>
+  </div>
+
+  <div class="field"><label for="logger">Logger / Geologist</label>
+    <input type="text" name="logger" id="logger" value="{{ form.get('logger','') }}" required></div>
+
+  <div class="grid-2">
+    <div class="field"><label for="landform">Landform</label>
+      <select name="landform" id="landform" required>
+        {% for opt in landform_options %}<option value="{{ opt }}" {{ "selected" if form.get("landform")==opt }}>{{ opt }}</option>{% endfor %}
+      </select></div>
+    <div class="field"><label for="comments">Comments (pit status)</label>
+      <select name="comments" id="comments" required>
+        {% for opt in comments_options %}<option value="{{ opt }}" {{ "selected" if form.get("comments")==opt }}>{{ opt }}</option>{% endfor %}
+      </select></div>
+  </div>
+
+  <div class="grid-2">
+    <div class="field"><label for="pit_type">Type <span class="muted">(needed for the 3D export; see Data Issues)</span></label>
+      <select name="pit_type" id="pit_type">
+        <option value="">-- none --</option>
+        {% for opt in pit_type_options %}<option value="{{ opt }}" {{ "selected" if form.get("pit_type")==opt }}>{{ opt }}</option>{% endfor %}
+      </select></div>
+    <div class="field"><label for="pit_condition">Pit Condition</label>
+      <select name="pit_condition" id="pit_condition">
+        <option value="">-- none --</option>
+        {% for opt in pit_condition_options %}<option value="{{ opt }}" {{ "selected" if form.get("pit_condition")==opt }}>{{ opt }}</option>{% endfor %}
+      </select></div>
+  </div>
+
+  <button type="submit">Initialise Pit</button>
+</form>
+</div>
+
+<div class="card">
+  <h3>Add a new Project</h3>
+  <form method="post" action="{{ url_for('project_new') }}" class="inline-form">
+    <input type="text" name="name" placeholder="Project name" required>
+    <input type="text" name="pit_prefix" placeholder="PitID prefix, e.g. PRN" required>
+    <button type="submit" class="btn-small">Add</button>
+  </form>
+</div>
+
+<div class="card">
+  <h3>Add a new Prospect</h3>
+  <form method="post" action="{{ url_for('prospect_new') }}" class="inline-form">
+    <input type="text" name="name" placeholder="Prospect name" required>
+    <select name="project_name" required>
+      <option value="">-- project --</option>
+      {% for p in projects %}<option value="{{ p.name }}">{{ p.name }}</option>{% endfor %}
+    </select>
+    <button type="submit" class="btn-small">Add</button>
+  </form>
+</div>
+{% endblock %}

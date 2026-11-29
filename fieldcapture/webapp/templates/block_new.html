@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}New Block{% endblock %}
+{% block content %}
+<h1>Create a Block</h1>
+<p class="muted">Area and Density are manual placeholders -- enter them yourself; everything else about this block
+  is computed automatically once pits are assigned.</p>
+<div class="card">
+<form method="post">
+  <div class="field"><label for="block_id">Block ID</label>
+    <input type="text" name="block_id" id="block_id" value="{{ form.get('block_id','') }}" required></div>
+  <div class="field"><label for="target_name">Target name <span class="muted">(optional)</span></label>
+    <input type="text" name="target_name" id="target_name" value="{{ form.get('target_name','') }}"></div>
+  <div class="grid-2">
+    <div class="field"><label for="area_sqm">Area (sqm) <span class="muted">manual placeholder</span></label>
+      <input type="number" step="any" min="0" name="area_sqm" id="area_sqm" value="{{ form.get('area_sqm','') }}" required></div>
+    <div class="field"><label for="density_t_m3">Density (t/m3) <span class="muted">manual placeholder</span></label>
+      <input type="number" step="any" min="0" name="density_t_m3" id="density_t_m3" value="{{ form.get('density_t_m3','1.5') }}" required></div>
+  </div>
+  <button type="submit">Create Block</button>
+</form>
+</div>
+{% endblock %}
