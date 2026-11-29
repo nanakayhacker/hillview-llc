@@ -16,8 +16,9 @@ from __future__ import annotations
 import datetime as dt
 from pathlib import Path
 
-from flask import Flask, flash, redirect, render_template, request, url_for
+from flask import Flask, flash, redirect, render_template, request, send_from_directory, url_for
 
+from core.export_excel import export_all
 from core.models import Block, IntervalInput, PitHeader
 from core.remarks_classifier import SIZE_CLASS_OPTIONS, SIGNIFICANCE_OPTIONS, CanonicalRemark
 from core.validation import (
@@ -30,9 +31,10 @@ from db.repository import Repository, RepositoryError
 from db.seed import seed_defaults
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "fieldcapture.db"
+DEFAULT_EXPORTS_DIR = Path(__file__).resolve().parent.parent / "data" / "exports"
 
 
-def create_app(db_path: str | None = None) -> Flask:
+def create_app(db_path: str | None = None, exports_dir: str | None = None) -> Flask:
     app = Flask(__name__)
     # Local, single-user, offline app with no login and no third-party
     # cookies -- the session key only needs to exist for flash messages.
@@ -44,6 +46,7 @@ def create_app(db_path: str | None = None) -> Flask:
     if is_new_db:
         seed_defaults(repo)
     app.repo = repo  # the one Repository this process uses; see module docstring
+    app.exports_dir = Path(exports_dir) if exports_dir is not None else DEFAULT_EXPORTS_DIR
 
     def _pit_form_options() -> dict:
         return {
@@ -368,6 +371,28 @@ def create_app(db_path: str | None = None) -> Flask:
         except (ValueError, KeyError) as exc:
             flash(f"Could not update Area/Density: {exc}", "error")
         return redirect(url_for("block_detail", block_id=block_id))
+
+    # ------------------------------------------------------------------
+    # Synthesis / export (Phase 3): one click regenerates all five
+    # workbook shapes from the current SQLite source of truth. This is
+    # the automation this whole system exists for -- replacing the
+    # end-of-day manual retype into Excel, not adding a new one.
+    # ------------------------------------------------------------------
+
+    @app.route("/export")
+    def export_page():
+        files = sorted(app.exports_dir.glob("*.xlsx")) if app.exports_dir.exists() else []
+        return render_template("export.html", files=[f.name for f in files])
+
+    @app.route("/export/generate", methods=["POST"])
+    def export_generate():
+        paths = export_all(repo, app.exports_dir)
+        flash(f"Regenerated {len(paths)} workbooks from the current data.", "success")
+        return redirect(url_for("export_page"))
+
+    @app.route("/export/download/<path:filename>")
+    def export_download(filename: str):
+        return send_from_directory(app.exports_dir, filename, as_attachment=True)
 
     # ------------------------------------------------------------------
     # Transparency: the known-defects doc, rendered in-app, not buried.

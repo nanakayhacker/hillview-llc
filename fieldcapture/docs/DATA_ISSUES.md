@@ -78,3 +78,10 @@ rounding-level difference). `Used_EST.!Minable (Oz)` gets this right
 mre.py` follows `Used_EST.`'s dimensionally correct shape, with the
 constant from #2 fixed too, and does not reproduce `raw_Sub Block
 Resources`'s tonnage-based version.
+
+## 7. `LOGGING_DATA_PURUNI_29NOV_Project.xlsx!SELECTORS` -- header typo
+
+The real header row reads `LITHOOGY` (missing an "L"), not `LITHOLOGY`.
+Cosmetic, not a data or formula defect -- noted for completeness since
+`core/export_excel.py` corrects it rather than reproducing it, same as
+every other divergence in this document.

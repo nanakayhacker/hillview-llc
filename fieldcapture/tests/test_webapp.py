@@ -11,8 +11,8 @@ from webapp.app import create_app
 
 
 @pytest.fixture
-def client():
-    app = create_app(":memory:")
+def client(tmp_path):
+    app = create_app(":memory:", exports_dir=str(tmp_path / "exports"))
     app.testing = True
     with app.test_client() as c:
         yield c
@@ -89,3 +89,20 @@ def test_data_issues_page_renders_the_real_doc(client):
     resp = client.get("/data-issues")
     assert resp.status_code == 200
     assert b"Nil in Gravels" in resp.data
+
+
+def test_export_generates_and_serves_the_five_workbooks(client):
+    resp = client.get("/export")
+    assert b"Nothing exported yet" in resp.data
+
+    resp = client.post("/export/generate", follow_redirects=True)
+    assert resp.status_code == 200
+    assert b"Regenerated 5 workbooks" in resp.data
+
+    resp = client.get("/export")
+    assert b"LOGGING_DATA.xlsx" in resp.data
+    assert b"3D_DATA_FORMAT.xlsx" in resp.data
+
+    resp = client.get("/export/download/FieldCapture_LOGGING_DATA.xlsx")
+    assert resp.status_code == 200
+    assert resp.data[:2] == b"PK"  # a real .xlsx (zip) payload, not an error page
