@@ -75,6 +75,18 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # Chaquopy needs a Python interpreter matching android/app/build.gradle's
+      # `chaquopy.defaultConfig.version` ("3.13") on THIS machine -- its
+      # "buildPython", used to run pip during the build -- which is a
+      # separate thing from the cross-compiled Python Chaquopy embeds in
+      # the APK itself. Confirmed directly: without this, the build got
+      # all the way through Chaquopy's own Copy/pre-build tasks and only
+      # failed at `installDebugPythonRequirements` with "Couldn't find
+      # Python 3.13" (https://chaquo.com/chaquopy/doc/current/android.html#buildpython).
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
       # GitHub's ubuntu-latest runner image already ships a full Android
       # SDK (confirmed directly, by a failed run of this workflow: its
       # cmdline-tools' sdkmanager was already present and working, at
