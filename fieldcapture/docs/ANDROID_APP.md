@@ -70,6 +70,18 @@ network access and the real Android SDK:**
   runner with the Android SDK, and uploads the resulting APK as a build
   artifact. Check that workflow's latest run for the actual current
   status -- this file is not updated retroactively to match it.
+- **This succeeded for real**, on the first clean real machine this
+  project ever ran on: [run
+  46313062123](https://github.com/nanakayhacker/hillview-llc/actions/runs/46313062123)
+  produced a genuine `fieldcapture-debug-apk` build artifact (23.3 MB).
+  Getting there took four iterations, each a real bug this sandbox could
+  not have caught -- `android-actions/setup-android@v3` crashing on a
+  legacy SDK package Google removed years ago; Chaquopy needing a real
+  Python 3.13 on the build machine itself (separate from the Python it
+  embeds in the APK); and `themes.xml`'s own comment containing a bare
+  `--`, which XML forbids anywhere inside a comment body, not only at its
+  delimiters. Each is now a permanent regression test or a documented
+  workflow step, not just a one-off fix.
 
 **Still NOT verified, and genuinely can't be without a device/emulator:**
 - **The native app itself, running.** No Android SDK, no
