@@ -85,3 +85,105 @@ The real header row reads `LITHOOGY` (missing an "L"), not `LITHOLOGY`.
 Cosmetic, not a data or formula defect -- noted for completeness since
 `core/export_excel.py` corrects it rather than reproducing it, same as
 every other divergence in this document.
+
+## Full-dataset audit (every one of the 137 real Puruni pits, not just the handful already golden-tested)
+
+Items 1-7 above came from reverse-engineering individual formulas. The
+items below came from a second pass: running every real pit's rows
+through `core/computations.py`, `core/validation.py`, and
+`core/intercepts.py`, and classifying every one of the 201 distinct real
+`Recovery REMARKS` values, to see what a full sweep turns up that a
+handful of worked examples wouldn't. Regression-guarded in
+`tests/test_real_data_audit.py`.
+
+### 8. `PRN089` -- every interval's FROM is logged as 0, never chained
+
+All four of PRN089's rows have `FROM = 0` (`0-0.3`, `0-0.8`, `0-1.3`,
+`0-1.7`) instead of chaining `FROM[i] = TO[i-1]` the way every other one
+of the 136 other real Puruni pits does. The workbook's own per-row
+formulas (THICKNESS, Box Volume, etc.) were built on these same `FROM=0`
+values, so they come out as *cumulative depth from surface* for that
+row, not that row's own layer thickness/volume/grade -- e.g. its SAPROLITE
+row's logged "thickness" is 1.7 m (its own `TO`), not the ~0.4 m the
+layer actually is. This is exactly the failure mode `validate_interval_
+chain` exists to catch; it does.
+
+### 9. `PRN071` rows 5-6 -- Box Volume (and everything downstream of it) references the *next* row's headpan count
+
+A classic spreadsheet row-insertion drag error: rows 5 and 6's cached Box
+Volume/Bank Volume/Block Au/grade cells were computed from the
+*following* row's `No. of Headpan`, not their own (row 5 shows a Box
+Volume matching row 6's headpan count; row 6 shows one matching row 7's).
+Row 7, the last one, is the only one of the three still wired correctly.
+`core/computations.py` always uses each row's own headpan count, so it
+does not reproduce rows 5-6's buggy cached values.
+
+### 10. `PRN093` rows 3-5 -- THICKNESS is anchored to the wrong row instead of dragging
+
+Rows 3-5's cached THICKNESS values equal `(this row's TO) - (row 2's TO,
+1.3 m)` -- a cumulative-since-the-GRAVEL-zone-started figure, not each
+row's own `TO - FROM`. The formula's FROM reference got anchored to row
+3 instead of dragging down relatively for rows 4 and 5. `core/
+computations.py` always computes `TO - FROM` for the row itself.
+
+### 11. Three real pits where TOTAL DEPTH/m does not tally with the pit's own logged max(TO)
+
+`PRN006` (declared 1.2 m, logged to 1.9 m), `PRN039` (declared 3.0 m,
+logged to 3.4 m), and `PRN071` (declared 2.5 m, logged to 2.8 m) all fail
+the Round-2 rule verbatim (`max(TO)` across a pit's intervals must equal
+`TOTAL DEPTH/m` exactly). `core/validation.check_total_depth_consistency`
+correctly flags all three; found by sweeping every pit rather than
+assuming the rule holds everywhere in practice.
+
+### 12. `DAM1` -- a real pit whose ID doesn't follow the project's `PRN` prefix convention
+
+One row group in the Puruni dataset is `DAM1` (Landform `Dam`, COMMENTS
+`Active dam excavation`) -- a water-dam excavation sample logged inside
+the same `Puruni 3 Blocks` project as every `PRN`-prefixed pit, but not
+itself `PRN`-prefixed. Confirms, with a real example, the plan's
+previously-unconfirmed flag that a project's Pit ID prefix is not a
+single fixed string every one of its pits must follow -- the UI/import
+path must not hard-code or validate against exactly one prefix per
+project.
+
+### 13. Recovery Remarks: 5 real values were missing their first letter or had two letters transposed
+
+A full classification of all 201 distinct real `Recovery REMARKS`
+values (not just the ones already in `docs/RECOVERY_REMARKS_TAXONOMY.md`)
+turned up 5 that fell through to the default "Recovered" significance
+purely from a typo obscuring the actual significance keyword: `"elics
+of..."`, `"elic of..."`, and `"relcis of..."` for `"relics of..."`;
+`"races of..."` for `"traces of..."`; `"ver fined grained..."` for
+`"over fine grained..."`. Fixed as explicit, auditable entries in
+`remarks_classifier._TYPO_FIXES`, the same way the five previously-known
+typos were handled -- not a fuzzy matcher, and not reclassifying anything
+whose significance word is actually absent.
+
+Three OTHER values genuinely are outside the two-axis taxonomy, not
+typos -- `"Auriferrous molten material"`, `"gold in laterite"`, `"nugget
+gold grains"` describe the *material*, not a significance-of-recovery
+statement. Left at the deliberate "Recovered" default rather than
+inventing a third classification axis to force a fit; flagged in
+`tests/test_real_data_audit.py` for a reviewer with domain knowledge to
+reclassify explicitly if a different significance was actually intended.
+
+### 14. The historical Asunafu pit log (`UPDATED_25_JULY_SUMMARY_ALLUVIAL_PROJECT_REPORT.xlsx!ASUNAFU SAMPLE DATA_LOGS1`) records qualitative calls in what should be a numeric assay column
+
+477 rows / 145 pits. Its `Au (g)` column -- the Asunafu-side equivalent
+of Puruni's `Au WEIGHT (g)` -- holds the literal text `"Traces"` or
+`"Nil"` in 138 of its 215 non-blank cells (64%); only 77 are an actual
+number. That's the same qualitative-observation information `Recovery
+REMARKS` already models on the Puruni side, but recorded in the
+quantitative assay field instead of a separate remarks field. `core.
+validation.validate_au_weight` requires a real number (or blank, for "not
+yet assayed") and would correctly reject `"Traces"`/`"Nil"` if someone
+tried to type them into Au WEIGHT through this app's Assay Entry screen
+-- the intended fix for exactly this historical pattern, not a gap to
+accommodate by loosening validation.
+
+Separately: this app has no bulk-import path for Asunafu's historical
+log data (only `db/seed.py`'s `ASUNAFU`/`AS` project/prospect lookup
+entry exists, so new Asunafu pits can be captured going forward). The
+477 historical rows stay in the old workbook; only the `UPDATED SUMMARY`
+sheet's own roll-up formulas (see item 1) were reverse-engineered for
+Module 2, not this raw per-interval log.

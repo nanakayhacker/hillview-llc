@@ -2,6 +2,8 @@
 
 201 distinct real raw values from `PITS DATA!Recovery REMARKS` collapse to 33 canonical dropdown entries, via core/remarks_classifier.py.
 
+Regenerated after `docs/DATA_ISSUES.md`'s item 13: a full-dataset audit found 5 of these 201 values falling through to the default "Recovered" significance purely from a typo obscuring the real significance word (missing first letter or a transposition), now fixed in `remarks_classifier._TYPO_FIXES`; 3 others are genuinely outside the taxonomy (describe material, not significance) and are left at the default deliberately, not guessed at.
+
 | Original text (real data) | Canonical ID | Canonical dropdown entry |
 |---|---|---|
 | Auriferrous  molten material | Recovered|none | Recovered |
@@ -34,7 +36,7 @@
 | <0.001 (bdl); Submicroscopic Au specks observed, relics of fine grained Au particles. | Below detection (<0.001 g/m3, insignificant mass)|3-5 | Below detection (<0.001 g/m3, insignificant mass) -- intermix of fine and submicroscopic (flour) grained Au particles observed |
 | <0.001 (bdl); Nil, no visible Au specks observed | Nil / no Au observed|none | Nil / no Au observed |
 | Relics of medium grained Au Particles | Relics|2 | Relics of medium grained Au particles observed |
-| ver fined grained Au observed | Recovered|none | Recovered |
+| ver fined grained Au observed | Recovered|3 | Fine grained Au particles observed |
 | Relics of fine grained Au particles observed | Relics|3 | Relics of fine grained Au particles observed |
 | <0.001 (bdl)- Relics of fine grained Au particles observed | Below detection (<0.001 g/m3, insignificant mass)|3 | Below detection (<0.001 g/m3, insignificant mass) -- fine grained Au particles observed |
 | <0.001 (bdl) - No Au recovered | Below detection (<0.001 g/m3, insignificant mass)|none | Below detection (<0.001 g/m3, insignificant mass) |
@@ -139,7 +141,7 @@
 | 1 Coarse grain with specks of fine Au grains  | Visible / specks|1-3 | Visible / specks of intermix of coarse and fine grained Au particles observed |
 | 1 coarse grain with 2 specks of Au particles observed | Visible / specks|1 | Visible / specks of coarse grained Au particles observed |
 | 1 coarse grained particle with specks of fine grained Au particles observed | Visible / specks|1-3 | Visible / specks of intermix of coarse and fine grained Au particles observed |
-| elics of fine grained observed | Recovered|3 | Fine grained Au particles observed |
+| elics of fine grained observed | Relics|3 | Relics of fine grained Au particles observed |
 | fine grained observed | Recovered|3 | Fine grained Au particles observed |
 | intermix of fine and medium grained observed- 1 coarse Au particles included | Recovered|1-2-3 | Intermix of coarse and medium and fine grained Au particles observed |
 | relics of fine grained Au observed | Relics|3 | Relics of fine grained Au particles observed |
@@ -156,7 +158,7 @@
 | Traces of fine grained Au particles observed- Insignificant mass | Traces (insignificant mass)|3 | Traces (insignificant mass) of fine grained Au particles observed |
 | Traces of fine grained Au particles- significant mass | Traces (significant mass)|3 | Traces (significant mass) of fine grained Au particles observed |
 |  Traces of fine grained Au particles- significant mass | Traces (significant mass)|3 | Traces (significant mass) of fine grained Au particles observed |
-| races of Au particles observed- Insignificant mass | Recovered|none | Recovered |
+| races of Au particles observed- Insignificant mass | Traces (insignificant mass)|none | Traces (insignificant mass) |
 | intermix of fine and coarse grained Au particles observed | Recovered|1-3 | Intermix of coarse and fine grained Au particles observed |
 | Traces of Au particles observed- Insignificant mass | Traces (insignificant mass)|none | Traces (insignificant mass) |
 | Traces of fine grained Au particles | Traces (insignificant mass)|3 | Traces (insignificant mass) of fine grained Au particles observed |
@@ -171,7 +173,7 @@
 | Traces of fine grained Au | Traces (insignificant mass)|3 | Traces (insignificant mass) of fine grained Au particles observed |
 | relics of a coarse grained Au | Relics|1 | Relics of coarse grained Au particles observed |
 |  Traces of fine grained Au | Traces (insignificant mass)|3 | Traces (insignificant mass) of fine grained Au particles observed |
-| elic of fine grained Au observed | Recovered|3 | Fine grained Au particles observed |
+| elic of fine grained Au observed | Relics|3 | Relics of fine grained Au particles observed |
 | Traces of grained Au observed- significant mass | Traces (significant mass)|none | Traces (significant mass) |
 | Speck of Au- significant mass | Visible / specks|none | Visible / specks |
 | intermix fine and medium grained Au observed | Recovered|2-3 | Intermix of medium and fine grained Au particles observed |
@@ -200,8 +202,8 @@
 |  fine grained Au particles observed | Recovered|3 | Fine grained Au particles observed |
 | fine of Au particles observed | Recovered|3 | Fine grained Au particles observed |
 | fine grained  Au particles observed | Recovered|3 | Fine grained Au particles observed |
-| elics of Au particles observed | Recovered|none | Recovered |
+| elics of Au particles observed | Relics|none | Relics |
 | Intermix of fine and medium grained Au particles observed | Recovered|2-3 | Intermix of medium and fine grained Au particles observed |
 | relics of coarse grained Au particles observed | Relics|1 | Relics of coarse grained Au particles observed |
-| relcis of fine grained Au particles observed | Recovered|3 | Fine grained Au particles observed |
+| relcis of fine grained Au particles observed | Relics|3 | Relics of fine grained Au particles observed |
 |  relics of fine grained Au particles observed | Relics|3 | Relics of fine grained Au particles observed |
