@@ -59,6 +59,12 @@ def _run_flask_server(port: int) -> None:
     app = create_app(
         db_path=os.path.join(data_dir, "fieldcapture.db"),
         exports_dir=os.path.join(data_dir, "exports"),
+        # Same reasoning as exports_dir just above: uploaded GIS layers and
+        # generated maps are the geologist's own data, not build output --
+        # they must live under ~/.fieldcapture/, never inside the frozen
+        # bundle itself (which create_app's own default would otherwise
+        # resolve to; see webapp/app.py's DEFAULT_LAYERS_DIR).
+        layers_dir=os.path.join(data_dir, "gis_layers"),
     )
     # threaded=True: safety here comes from db/repository.py's own RLock
     # around every public Repository call, not from Werkzeug serialising

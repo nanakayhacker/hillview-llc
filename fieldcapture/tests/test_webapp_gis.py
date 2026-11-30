@@ -1,0 +1,167 @@
+"""
+Route-level tests for Modules 6/7 through Flask's real test client -- the
+same real-HTTP-workflow standard tests/test_webapp.py already holds
+itself to, including a genuine zipped-shapefile upload (not a mocked
+file), the exact format the GIS Maps page asks a geologist to provide.
+"""
+import datetime as dt
+import io
+import json
+import zipfile
+
+import pytest
+
+gpd = pytest.importorskip("geopandas")
+from shapely.geometry import Polygon  # noqa: E402
+
+from core.models import Block, IntervalInput, PitHeader
+from webapp.app import create_app
+
+
+@pytest.fixture
+def app_and_client(tmp_path):
+    app = create_app(
+        ":memory:", exports_dir=str(tmp_path / "exports"), layers_dir=str(tmp_path / "layers")
+    )
+    app.testing = True
+    with app.test_client() as c:
+        yield app, c
+
+
+def _zipped_shapefile(tmp_path, name, geometry, epsg=32621):
+    build_dir = tmp_path / f"build_{name}"
+    build_dir.mkdir()
+    gpd.GeoDataFrame({"n": [name]}, geometry=[geometry], crs=f"EPSG:{epsg}").to_file(build_dir / f"{name}.shp")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for f in build_dir.iterdir():
+            zf.write(f, f.name)
+    buf.seek(0)
+    return buf
+
+
+def _seed_real_pit(app):
+    app.repo.add_project("Puruni 3 Blocks", "PRN")
+    app.repo.add_prospect("J87-1", "Puruni 3 Blocks")
+    pit = PitHeader(
+        pit_id="PRN001", project="Puruni 3 Blocks", prospect="J87-1", max_depth_m=2.0, planned_intervals=2,
+        easting=230279, northing=696988, rl=99, logger="Test", date=dt.date(2026, 1, 1),
+        landform="alluvial", comments="washing completed",
+    )
+    app.repo.create_pit(pit)
+    app.repo.save_interval(IntervalInput(pit_id="PRN001", seq=1, from_m=0, to_m=1, lithology="GRAVEL",
+                                          color="BR", zone="ORE", headpan_count=80, au_weight_g=0.1))
+    app.repo.save_interval(IntervalInput(pit_id="PRN001", seq=2, from_m=1, to_m=2, lithology="SAPROCK",
+                                          color="YE", zone="SAPROCK", headpan_count=80, au_weight_g=0.0))
+
+
+def test_gis_page_loads_with_the_seeded_projects(app_and_client):
+    """A fresh :memory: app seeds the real known projects (db/seed.py) --
+    the page picker lists them even before any pit/layer exists."""
+    app, client = app_and_client
+    resp = client.get("/gis")
+    assert resp.status_code == 200
+    assert b"ASUNAFU" in resp.data
+    assert b"No layers uploaded yet" in resp.data
+
+
+def test_full_gis_workflow_through_http(app_and_client, tmp_path):
+    app, client = app_and_client
+    _seed_real_pit(app)
+
+    resp = client.post("/gis/epsg", data={"project": "Puruni 3 Blocks", "epsg_code": "32621"})
+    assert resp.status_code == 302
+    assert app.repo.get_project_epsg_code("Puruni 3 Blocks") == 32621
+
+    boundary = Polygon([(229200, 699500), (231700, 700100), (232100, 697600), (229000, 696900)])
+    zip_buf = _zipped_shapefile(tmp_path, "boundary", boundary)
+    resp = client.post(
+        "/gis/upload",
+        data={"project": "Puruni 3 Blocks", "purpose": "boundary", "file": (zip_buf, "boundary.zip")},
+        content_type="multipart/form-data",
+    )
+    assert resp.status_code == 302
+    layers = app.repo.list_gis_layers("Puruni 3 Blocks")
+    assert len(layers) == 1
+    assert layers[0].purpose == "boundary"
+    assert layers[0].epsg_code == 32621
+
+    resp = client.post("/gis/generate/pit-grade-map", data={"project": "Puruni 3 Blocks"})
+    assert resp.status_code == 302
+    resp = client.get("/gis?project=Puruni 3 Blocks")
+    assert b".png" in resp.data
+
+    resp = client.post(f"/gis/layers/{layers[0].id}/delete", data={"project": "Puruni 3 Blocks"})
+    assert resp.status_code == 302
+    assert app.repo.list_gis_layers("Puruni 3 Blocks") == []
+
+
+def test_gis_upload_rejects_unsupported_file_type(app_and_client):
+    app, client = app_and_client
+    app.repo.add_project("Puruni 3 Blocks", "PRN")
+    resp = client.post(
+        "/gis/upload",
+        data={"project": "Puruni 3 Blocks", "purpose": "other", "file": (io.BytesIO(b"not geo"), "notes.txt")},
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    assert b"Unsupported file type" in resp.data
+
+
+def test_live_map_page_and_geojson_with_real_data(app_and_client):
+    app, client = app_and_client
+    _seed_real_pit(app)
+    app.repo.set_project_epsg_code("Puruni 3 Blocks", 32621)
+
+    resp = client.get("/map?project=Puruni 3 Blocks")
+    assert resp.status_code == 200
+
+    resp = client.get("/map/Puruni 3 Blocks.geojson")
+    assert resp.status_code == 200
+    geojson = json.loads(resp.data)
+    assert geojson["type"] == "FeatureCollection"
+    assert len(geojson["features"]) == 1
+    feature = geojson["features"][0]
+    assert feature["geometry"]["type"] == "Point"
+    lon, lat = feature["geometry"]["coordinates"]
+    assert -60 < lon < -59 and 6 < lat < 7  # the real pit's own real location, Guyana
+    assert feature["properties"]["pit_id"] == "PRN001"
+
+
+def test_live_map_geojson_has_no_features_without_an_epsg_code(app_and_client):
+    """No project EPSG set -- GisError is caught, the page still returns
+    valid (empty) GeoJSON rather than 500ing."""
+    app, client = app_and_client
+    _seed_real_pit(app)  # epsg_code deliberately left unset
+    resp = client.get("/map/Puruni 3 Blocks.geojson")
+    assert resp.status_code == 200
+    assert json.loads(resp.data)["features"] == []
+
+
+def test_analytics_page_renders_with_real_data(app_and_client):
+    app, client = app_and_client
+    _seed_real_pit(app)
+    resp = client.get("/analytics?project=Puruni 3 Blocks")
+    assert resp.status_code == 200
+    assert b"chart-0" in resp.data
+    assert b"chart-4" in resp.data  # all five figures present
+
+
+def test_resource_map_route_with_a_real_block(app_and_client, tmp_path):
+    app, client = app_and_client
+    _seed_real_pit(app)
+    app.repo.set_project_epsg_code("Puruni 3 Blocks", 32621)
+    app.repo.create_block(Block(block_id="B1", target_name=None, area_sqm=1000, density_t_m3=1.5, pit_ids=["PRN001"]))
+
+    block_poly = Polygon([(229400, 696950), (231000, 697300), (230800, 698200), (229300, 697800)])
+    zip_buf = _zipped_shapefile(tmp_path, "block", block_poly)
+    client.post(
+        "/gis/upload",
+        data={"project": "Puruni 3 Blocks", "purpose": "block", "file": (zip_buf, "block.zip")},
+        content_type="multipart/form-data",
+    )
+
+    resp = client.post("/gis/generate/resource-map", data={"project": "Puruni 3 Blocks", "block_id": "B1"})
+    assert resp.status_code == 302
+    resp = client.get("/gis?project=Puruni 3 Blocks")
+    assert b"resource_map" in resp.data

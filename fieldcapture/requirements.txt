@@ -3,3 +3,15 @@ openpyxl>=3.1
 pywebview>=5.0 ; sys_platform == "win32"
 pyinstaller>=6.0 ; sys_platform == "win32"
 pytest>=8.0
+# Module 7 (BI dashboard) -- pure Python, cross-platform; also in
+# requirements-android.txt.
+plotly>=7.0
+# Module 6 (GIS mapping) -- Desktop-only, see docs/GIS_MAPPING.md.
+# Deliberately NOT in requirements-android.txt: no confirmed Chaquopy
+# build path for the GDAL/GEOS/PROJ C extensions these wrap.
+geopandas>=1.2
+rasterio>=1.5
+shapely>=2.2
+fiona>=1.10
+pyproj>=3.8
+matplotlib>=3.11

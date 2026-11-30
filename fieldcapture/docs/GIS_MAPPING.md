@@ -1,0 +1,208 @@
+# Modules 6 & 7: GIS mapping and BI dashboard
+
+Two new modules, added on top of Modules 1-5 (pit capture through resource
+estimation), answering the geologist's own request for map generation,
+live pit tracking, and performance dashboards. They split cleanly along a
+real technical boundary rather than being bolted on as one feature:
+
+- **Module 6 -- GIS mapping** (`core/gis.py`, `core/mapping.py`): Desktop-
+  only. Lets a geologist upload their own georeferenced shapefiles/
+  GeoTIFFs and generate professional pit-grade and resource maps from
+  them.
+- **Module 7 -- BI dashboard** (`core/dashboard.py`): cross-platform
+  (Desktop + Android). Donut/trend/spider/KPI/3D charts built straight
+  from Module 1-5's own data, no file upload needed.
+
+## What the attached reference files were actually usable for
+
+Three files were supplied as references for this work: a geology map PDF,
+a property/block-overview PDF, and a zipped set of field photos/notes.
+None of the three is a machine-readable GIS file (a shapefile, a
+GeoPackage, a GeoTIFF) -- they're flattened PDF exports and photos. They
+were read directly and used for two things only, both honestly limited:
+
+- Confirming the real coordinate ranges and legend/symbology conventions
+  (graduated grade-class colouring, scale bar, north arrow, block
+  outlines) that `generate_pit_grade_map`/`generate_resource_map` were
+  then built to reproduce.
+- Confirming which project (Puruni vs. Asunafu) uses which real-world
+  UTM zone, cross-checked against each project's actual logged
+  coordinates (see "CRS / EPSG codes" below) -- not read off the PDFs
+  directly, since a flattened map image carries no embedded CRS.
+
+They were **not** usable as actual input data for the map generator --
+that needs a real shapefile/GeoTIFF with its coordinate reference system
+intact, which a PDF or photo cannot carry. Test coverage for Module 6
+therefore uses synthetic-but-realistic shapefiles (real coordinate
+ranges, real EPSG codes, built with the same `geopandas`/`shapely` the
+app itself uses), not the reference PDFs.
+
+Per the user's own explicit instruction, **Asunafu's logged pit data is
+not itself part of either module** -- it exists in this repo purely as a
+reference for the data-collection format/conventions (column layout,
+Recovery Remarks vocabulary, landform/comments enumerations) to be
+replicated for new projects the geologist will supply going forward. Both
+modules work identically for any project in the database, Asunafu
+included, but nothing here was built or tuned specifically around
+Asunafu's own numbers.
+
+## Module 6 -- GIS mapping (Desktop-only)
+
+### Why Desktop-only, and how that boundary is enforced
+
+Module 6 is built on `geopandas`/`rasterio`/`shapely`/`fiona`/`pyproj`
+(`requirements.txt`), which wrap the GDAL/GEOS/PROJ native C libraries.
+There is no confirmed Chaquopy (Android-embedded-Python) build path for
+that native toolchain -- this is a documented engineering judgment, not a
+verified fact, since this sandbox cannot actually attempt a Chaquopy
+build of GDAL. Rather than guess wrong silently, `requirements-android.txt`
+deliberately excludes all five packages, and the three Flask routes that
+need them (`/gis/upload`, `/gis/generate/pit-grade-map`,
+`/gis/generate/resource-map` in `webapp/app.py`) catch `ImportError`
+around the call and flash a plain "GIS Maps needs the Desktop app" message
+rather than crashing with a raw `ModuleNotFoundError`/500 error. The
+`/gis` page itself (listing projects/layers/maps) touches none of those
+five packages and works identically on both platforms -- only generating
+a *new* map needs the Desktop app.
+
+### Workflow
+
+1. **Set the project's CRS once** (`/gis/epsg`): an EPSG code, e.g.
+   `32621` for Puruni (UTM zone 21N, Guyana) or `32630` for Asunafu (UTM
+   zone 30N, Ghana). `core/gis.py`'s `KNOWN_PROJECT_EPSG` suggests the
+   right one for a recognised project name, but it is never assumed or
+   silently defaulted -- a project with no EPSG code set simply can't
+   generate a map or show pits on the live map yet, by design (a wrong
+   guessed CRS would silently place every pit kilometres from where it
+   actually is).
+2. **Upload vector/raster layers** (`/gis/upload`): a zipped shapefile
+   (`.shp`+`.shx`+`.dbf`+`.prj`+ optionally `.cpg` -- the full set a
+   shapefile actually needs to be valid, not just the `.shp` alone) for
+   boundary/geology/contour/block polygons, or a GeoTIFF/TIFF for raster
+   imagery. Each upload is inspected (`inspect_vector_file`/
+   `inspect_raster_file`) for a valid, present CRS and geometry type
+   before being catalogued; files are stored exactly as uploaded under
+   `<data dir>/gis_layers/<project>/`, never reprojected or rewritten on
+   disk (`db/schema.sql`'s own comment on `gis_layers`) -- reprojection
+   happens only in memory, at map-generation time, into the project's own
+   EPSG code.
+3. **Generate a pit-grade map** (`/gis/generate/pit-grade-map`,
+   `core/mapping.generate_pit_grade_map`): drapes every fully-logged pit
+   in the project onto the uploaded boundary/geology/imagery layers, each
+   pit coloured by its own average-grade class (`classify_grades`,
+   `GRADE_CLASS_COLORS`), with a legend, scale bar, and north arrow.
+4. **Generate a resource/prospecting map**
+   (`/gis/generate/resource-map`, `core/mapping.generate_resource_map`):
+   the alluvial ore resource demarcation map, built from a geologist-
+   supplied contour-line shapefile plus a chosen block's own alluvial
+   block polygon (Module 4's own block), again with full cartographic
+   dressing.
+
+### CRS / EPSG codes
+
+`KNOWN_PROJECT_EPSG` (`core/gis.py`) records the two real projects' own
+verified EPSG codes, derived by actually reprojecting each project's
+logged coordinates and checking the resulting latitude/longitude lands in
+the real country (not assumed from the raw coordinate magnitude, which
+can't distinguish UTM zones on its own):
+
+| Project | EPSG | UTM zone | Country |
+|---|---|---|---|
+| Puruni 3 Blocks (J87-1) | 32621 | 21N | Guyana |
+| ASUNAFU (Akrofufu) | 32630 | 30N | Ghana |
+
+A new project supplied later will need its own EPSG code set explicitly
+by the geologist (or added to `KNOWN_PROJECT_EPSG` once confirmed) --
+never guessed from coordinate magnitude alone, since several UTM zones
+can share similar-looking easting/northing ranges.
+
+## Live pit-location map (cross-platform)
+
+`/map` (`webapp/templates/live_map.html`) plots every logged pit plus the
+project's own boundary layer (if uploaded) over a Google Satellite
+basemap, using Leaflet.js -- vendored locally into
+`webapp/static/vendor/leaflet/` so the map library itself needs no
+network, only the satellite tile images do. Pit markers are coloured by
+the same grade thresholds as Module 6's maps, with a popup showing each
+pit's grade/status, so "anybody with access can see the status of the
+pitting project in realtime" (the user's own requirement) without needing
+the Desktop GIS stack at all.
+
+This is the one Module 6-adjacent feature built to run on Android too,
+specifically because it needs no `geopandas`/`pyproj`: `core/gis.py`'s
+`utm_to_wgs84()` is a pure-Python inverse UTM-to-WGS84 transverse-Mercator
+formula (Snyder, 1987), verified against `pyproj`'s own real PROJ-backed
+transform to ~1e-9 degrees, used only for this one feature so the live
+map's pit coordinates can be converted to lat/lon without the native GIS
+dependencies.
+
+**Two things flagged honestly, not glossed over:**
+- The satellite imagery itself always needs internet -- tile images
+  cannot be bundled offline at any reasonable size. With no connection,
+  the page still renders every pit marker and the boundary on a plain
+  background; only the satellite photo layer is missing.
+- On Android, `MainActivity.java`'s navigation guard
+  (`shouldOverrideUrlLoading`) only intercepts top-level page navigation,
+  not sub-resource loads -- so it should not block the WebView's own
+  requests for Leaflet's satellite tile images, which are sub-resource
+  fetches, not page navigations. This is based on the documented Android
+  `WebViewClient` API contract, not confirmed on a real device -- flagged
+  the same way the rest of this project's Android-side claims are, per
+  `docs/ANDROID_APP.md`'s own "what's verified vs. what needs a real
+  device" distinction.
+
+## Module 7 -- BI dashboard (cross-platform)
+
+`/analytics` (`webapp/templates/analytics.html`, `core/dashboard.py`)
+renders five chart types straight from Module 1-5's own data, needing
+only `plotly` (pure Python, no C extension -- unlike Module 6's GIS
+stack, this works on Android too, and is listed in both
+`requirements.txt` and `requirements-android.txt`):
+
+- **Lithology donut** (`build_lithology_donut`): share of logged interval
+  thickness by lithology.
+- **Grade trend** (`build_grade_trend`): pit-by-pit average grade over
+  time.
+- **Team KPI spider/radar** (`build_team_spider`): per-logger comparison
+  across pits logged, average grade, washing throughput.
+- **Washing KPI bar** (`build_washing_kpi_bar`): washed volume by team/
+  logger, the "pit washing functionalities measurements based on output
+  volumes" the user asked for.
+- **3D significant intersections** (`build_significant_intercepts_3d`):
+  Module 3's own intercepts plotted in 3D easting/northing/depth space,
+  with an honestly-disclosed vertical exaggeration factor (real alluvial
+  intercepts are a few metres deep against a survey grid spanning
+  hundreds of metres; `aspectmode="manual"` + a computed, labelled "Nx
+  vertical exaggeration" in the z-axis title, not a silently hidden
+  distortion).
+
+Chart colours/fonts/layout follow the `dataviz` skill's validated
+categorical/sequential palettes and design rules (fixed hue order, one
+axis, a legend for 2+ series, recessive gridlines) rather than Plotly's
+own defaults. Plotly's JS bundle is extracted locally
+(`plotly.offline.get_plotlyjs()`) into
+`webapp/static/vendor/plotly.min.js` at build time, so the dashboard
+needs no CDN and works fully offline on both platforms.
+
+The user's request referenced "Tableau and Power BI functionalities" as
+the kind of chart quality/variety wanted (donut, trend, spider, KPI, 3D)
+-- this was read as a description of the desired output, not a literal
+requirement to integrate those commercial products (which would also be
+incompatible with this app's fully offline, embedded-Python
+architecture on both platforms). Plotly was chosen specifically because
+it delivers that same chart variety while staying cross-platform and
+network-free.
+
+## `requirements.txt` vs. `requirements-android.txt`
+
+| Package | Desktop | Android | Why |
+|---|---|---|---|
+| `plotly` | yes | yes | pure Python, Module 7 |
+| `geopandas`, `rasterio`, `shapely`, `fiona`, `pyproj`, `matplotlib` | yes | **no** | wrap GDAL/GEOS/PROJ native C libraries; no confirmed Chaquopy build path -- Module 6 |
+
+Adding any of the five GIS packages to `requirements-android.txt` without
+first confirming a real Chaquopy build succeeds would be worse than
+leaving the boundary as documented here: the three guarded routes already
+fail gracefully, but a native-extension build failure inside a Gradle/
+Chaquopy pipeline is a much harder thing to diagnose after the fact than
+a clear "Desktop-only" message at runtime.

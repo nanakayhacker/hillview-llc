@@ -12,7 +12,7 @@ from webapp.app import create_app
 
 @pytest.fixture
 def client(tmp_path):
-    app = create_app(":memory:", exports_dir=str(tmp_path / "exports"))
+    app = create_app(":memory:", exports_dir=str(tmp_path / "exports"), layers_dir=str(tmp_path / "layers"))
     app.testing = True
     with app.test_client() as c:
         yield c
