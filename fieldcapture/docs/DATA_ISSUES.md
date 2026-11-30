@@ -181,12 +181,12 @@ tried to type them into Au WEIGHT through this app's Assay Entry screen
 -- the intended fix for exactly this historical pattern, not a gap to
 accommodate by loosening validation.
 
-Separately: this app has no bulk-import path for Asunafu's historical
-log data (only `db/seed.py`'s `ASUNAFU`/`AS` project/prospect lookup
-entry exists, so new Asunafu pits can be captured going forward). The
-477 historical rows stay in the old workbook; only the `UPDATED SUMMARY`
-sheet's own roll-up formulas (see item 1) were reverse-engineered for
-Module 2, not this raw per-interval log.
+Separately, at the time this item was first written, this app had no
+bulk-import path for Asunafu's historical log data at all (only
+`db/seed.py`'s `ASUNAFU`/`AS` project/prospect lookup entry existed, so
+new Asunafu pits could be captured going forward, but the 477 historical
+rows stayed in the old workbook). `scripts/import_asunafu_historical.py`
+now exists and does this -- see "Built" below.
 
 **Follow-up check**: the same workbook's `ASUNAFU COLLAR DATA` sheet
 (145 rows, one per pit -- Easting/Northing/Elevation/Depth/Starting
@@ -226,7 +226,57 @@ was checked (item 11) surfaced more of the same real-world pattern:
   never actually logged.
 
 None of this blocks capturing *new* Asunafu pits going forward through
-the normal UI (which asks for all of this directly) -- it's specifically
-what would need resolving, with the user's own input rather than a
-guess, before any one-way historical backfill of these 477 rows into the
-new schema.
+the normal UI (which asks for all of this directly).
+
+**Built**: `scripts/import_asunafu_historical.py` resolves every gap
+above with an explicit, loudly-flagged placeholder rather than invented
+data, going through `Repository.create_pit`/`save_interval` -- the same
+write path and the same real validation the Flask UI itself uses, not a
+bulk `INSERT` that bypasses it:
+
+- Missing `LITHOLOGY`/`COLOR` -> an unmistakable placeholder string on
+  every interval, never a guessed geological observation.
+- Missing `ELEVATION` (31 of 145 pits) -> a `-9999.0` sentinel, never a
+  plausible-looking `0`.
+- Missing `Comment` (`AS116`, `AS118`, `AS121`) -> a placeholder string.
+- `"Aluvial"` -> `"alluvial"`; `"Floodplain"` is now a real
+  `LANDFORM_OPTIONS` entry (added for this import, not Puruni-derived).
+- `Comment`'s free narrative text is written directly into `pits.
+  comments` (typo-fixed: `"Pittied"`->`"Pitted"`, `"cound"`->`"could"`)
+  rather than forced into the Puruni-built, every-project-shared
+  `COMMENTS_OPTIONS` dropdown, which would otherwise show Asunafu-only
+  one-off sentences to a Puruni geologist too.
+- A qualitative `Au (g)` value (`"Traces"`/`"Nil"`/`"Nill"`/`"Nugget"`)
+  is routed through `core.remarks_classifier.classify` into
+  `recovery_remarks`, with `au_weight_g` left `None` -- `None` means
+  "not yet assayed", which would misrepresent a value that genuinely
+  *was* observed, just not as a lab number. (`"Nill"` needed one more
+  typo-fix entry in `remarks_classifier._TYPO_FIXES`.)
+- `LOGS1`'s rows are not reliably in depth order within a pit (`AS103`'s
+  four rows are stored 4th, 1st, 2nd, 3rd) -- sorted by `FROM` before
+  assigning `seq`, so a pit is only flagged as a genuine chaining defect
+  when it actually is one.
+- `AS021` -- found only once rows are correctly sorted by `FROM` -- has
+  the exact same real defect as Puruni's `PRN089` (item 8): both of its
+  rows log `FROM = 0` instead of chaining. `validate_interval_chain`
+  correctly rejects it, same as it does for `PRN089`.
+- The 6 `DEPTH`-vs-`max(TO)` mismatches above are imported with
+  `max_depth_m` set to the sheet's own declared `DEPTH`, verbatim --
+  `would_exceed_max_depth` then correctly rejects whichever interval
+  would overshoot it (`AS012`, `AS103`, `AS116`: `max(TO)` is *larger*
+  than declared, so their final interval is rejected; `AS023`, `AS102`,
+  `AS150`: `max(TO)` is *smaller*, so nothing overshoots and every
+  interval imports cleanly -- the pit just logs short of its own
+  declared depth, which isn't itself a write the validator blocks).
+
+Run against the real workbook: all 145 pits created; 473 of 477
+intervals imported; the other 4 genuinely rejected by real validation
+(`AS012`, `AS021`, `AS103`, `AS116`, one each) and recorded in the
+importer's own report, not silently dropped. Separately worth knowing:
+**zero** of the 145 imported pits are "fully assayed" by `core.
+computations.is_fully_assayed` (every one has at least one never-washed
+Overburden interval with no Au Weight at all) -- so Module 3
+(significant intercepts) never fires for any pit from this import. Real
+field practice, not an importer defect; regression-tested in `tests/
+test_import_asunafu_historical.py` so an empty `significant_intercepts`
+table here isn't later mistaken for a broken recompute cascade.
