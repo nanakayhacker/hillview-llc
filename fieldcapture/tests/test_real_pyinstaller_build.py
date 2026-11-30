@@ -55,7 +55,8 @@ def test_real_pyinstaller_build_serves_a_real_page(tmp_path):
     )
     assert result.returncode == 0, f"PyInstaller build failed:\n{result.stdout}\n{result.stderr}"
 
-    exe = dist_dir / "FieldCapture" / "FieldCapture"
+    exe_name = "FieldCapture.exe" if sys.platform == "win32" else "FieldCapture"
+    exe = dist_dir / "FieldCapture" / exe_name
     assert exe.exists(), f"built executable not found at {exe}"
 
     proc = subprocess.Popen(

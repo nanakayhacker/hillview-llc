@@ -4,43 +4,73 @@ This packages the Flask app into a real native window (via `pywebview`) --
 no browser tabs, no address bar, no typing commands after the one-time
 build step below.
 
-## What's actually verified, and what still needs a real Windows machine
+## What's actually verified, and what still needs YOUR real machine
 
-This was built and tested in a Linux sandbox with no Windows machine
-available. Being honest about exactly what that does and doesn't prove,
-rather than claiming more than was actually checked:
+This was built in a Linux sandbox with no Windows machine of its own, but
+`.github/workflows/windows-build.yml` now runs the real build on GitHub's
+own `windows-latest` runners -- a genuine Windows machine, not a
+cross-compile or an emulation. Being honest about exactly what that does
+and doesn't prove, rather than claiming more than was actually checked:
 
-**Verified here, for real, not just by inspection:**
-- A real `pyinstaller desktop/launcher.spec` build completes successfully
-  (producing a Linux executable in this sandbox, since PyInstaller itself
-  is cross-platform -- the spec file and its logic are identical to what
-  a Windows build would run).
-- The built, frozen executable actually starts: its Flask server comes
-  up, serves the real dashboard page over HTTP, with its templates and
-  stylesheet found correctly, its SQLite schema loaded correctly, and the
-  one cross-project import (`core/remarks_classifier.py`'s use of
-  `amop/alluvial_mcp/core/grade.py`) resolving correctly -- all three of
-  which depend on the frozen-vs-source path-resolution fixes in
-  `webapp/app.py`, `db/repository.py` and `core/remarks_classifier.py`,
-  and all three of which would otherwise be exactly the kind of bug that
-  only shows up after a real build, with no earlier signal.
-  (`tests/test_real_pyinstaller_build.py`, skipped automatically if
-  PyInstaller isn't installed; `tests/test_launcher_spec.py` additionally
-  checks every file the spec lists as data actually exists on disk,
-  without needing PyInstaller at all.)
+**Verified for real, on a real Windows machine (CI), not just by
+inspection:**
+- `pip install -r requirements.txt` succeeds on real Windows with the
+  full dependency set, GIS stack included -- `geopandas`/`rasterio`/
+  `fiona`/`pyproj`/`shapely` all have real Windows wheels with GDAL/PROJ
+  bundled; this was a real open question going in, not assumed.
+- The full test suite (`pytest -q -m "not slow"`) passes on real Windows.
+- A real `pyinstaller desktop/launcher.spec` build produces a real
+  `FieldCapture.exe` (confirmed: `dist\FieldCapture\FieldCapture.exe`
+  exists, ~336 MB with all dependencies, including Module 6's GIS stack
+  and Module 7's Plotly).
+- That real `.exe`, run for real, starts its Flask server, which serves
+  the real dashboard page over HTTP, with templates/stylesheet found
+  correctly, SQLite schema loaded correctly, and the cross-project
+  `amop/alluvial_mcp/core/grade.py` import resolving correctly --
+  `tests/test_real_pyinstaller_build.py` run against the genuine Windows
+  binary for the first time (previously only ever run against this
+  sandbox's Linux stand-in). This also resolves a real open question:
+  PyInstaller's `console=False` (a windowed, no-console build, needed so
+  double-clicking the app never flashes a black terminal window) can
+  make `sys.stdout`/`sys.stderr` unusable in some configurations -- which
+  would have silently crashed the dev server's own startup banner. It
+  did not: the real `.exe`'s stdout, piped to the test, reported its port
+  correctly.
+- `webview.start()` (the actual WebView2 initialization) ran without
+  raising or crashing the process on a real Windows machine for the
+  first time -- strong evidence the native window itself initializes
+  correctly there, though this check (like the Linux one before it)
+  confirms the process survives and serves pages, not that the window
+  visually renders the page correctly end-to-end; nobody has looked at
+  the window with their own eyes yet.
 
-**NOT verified, and can't be from here -- needs confirming on a real
-Windows machine:**
-- The native window itself. `pywebview` on Windows uses the system's
-  WebView2 component; this sandbox has no Windows, no WebView2, and no
-  display at all, so `webview.start()` was never actually exercised past
-  being importable.
-- Windows-specific build behaviour: the 260-character path handling in
-  `build_windows.bat`, antivirus/Windows Defender flagging an unsigned
-  fresh build, the robocopy-based placement step.
+**Still NOT verified -- genuinely needs you, on your own machine:**
+- What the window actually looks like on screen, and whether it behaves
+  correctly through real day-to-day use (navigating pages, uploading a
+  GIS layer, generating a map, etc.) -- CI confirms the process runs and
+  serves correctly, not that using it feels right.
+- The exact `build_windows.bat` flow end-to-end on your own machine: its
+  260-character path handling, whether Windows Defender/antivirus flags
+  a fresh unsigned build (common for any small unsigned app -- see
+  Troubleshooting), the shortcut-creation prompts, and the robocopy-based
+  placement step -- CI's workflow builds the .exe directly rather than
+  running that exact batch script, since the script's own venv/scratch
+  bookkeeping is meant for a geologist's own machine, not a throwaway
+  runner.
 
 If the app doesn't open a window on the first try on your machine, see
 **Troubleshooting** below -- tell me the exact error and it gets fixed.
+
+## Already-built option
+
+Every push to `main` that touches the desktop build runs
+`.github/workflows/windows-build.yml` on a real Windows machine and
+uploads the result (`FieldCapture.exe` plus `desktop/`'s own install/
+uninstall/rebuild scripts, in the exact `dist\FieldCapture\...` layout
+below) as that workflow run's `fieldcapture-windows` artifact on GitHub
+Actions -- skipping the one-time build step entirely if you'd rather not
+run it yourself. Unzip it anywhere and double-click
+`dist\FieldCapture\FieldCapture.exe`.
 
 ## One-time build step (Windows)
 

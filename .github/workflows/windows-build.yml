@@ -1,0 +1,105 @@
+name: FieldCapture Windows build
+
+# Verifies the Windows desktop build on a REAL Windows machine
+# (GitHub's windows-latest runner) -- PyInstaller does not cross-compile,
+# so the Linux sandbox this project was built in can only build and run a
+# Linux executable from desktop/launcher.spec, never a real .exe. This
+# workflow is that real machine: it builds the actual .exe with the
+# project's own desktop/launcher.spec, runs it for real long enough to
+# confirm its bundled Flask server serves a real page (the same check
+# tests/test_real_pyinstaller_build.py already does on Linux, now also
+# run here against the real Windows binary), then packages the built
+# app together with desktop/'s own install/uninstall scripts into one
+# zip -- see fieldcapture/docs/DESKTOP_APP.md for the exact boundary
+# between what the Linux sandbox verified and what only a real Windows
+# build like this one can (principally: WebView2 itself, which this
+# runner does carry, unlike the sandbox's headless Linux container).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "fieldcapture/desktop/**"
+      - "fieldcapture/core/**"
+      - "fieldcapture/db/**"
+      - "fieldcapture/webapp/**"
+      - "fieldcapture/requirements.txt"
+      - "amop/alluvial_mcp/core/grade.py"
+      - ".github/workflows/windows-build.yml"
+  pull_request:
+    paths:
+      - "fieldcapture/desktop/**"
+      - "fieldcapture/core/**"
+      - "fieldcapture/db/**"
+      - "fieldcapture/webapp/**"
+      - "fieldcapture/requirements.txt"
+      - "amop/alluvial_mcp/core/grade.py"
+      - ".github/workflows/windows-build.yml"
+  workflow_dispatch: {}
+
+jobs:
+  python-tests:
+    name: FieldCapture Python test suite (Windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: fieldcapture
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run the test suite (fast -- the real PyInstaller *build* test runs separately below)
+        run: pytest -q -m "not slow"
+
+  windows-build:
+    name: Build and run the real Windows .exe
+    runs-on: windows-latest
+    needs: python-tests
+    defaults:
+      run:
+        working-directory: fieldcapture
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # The project's own tests/test_real_pyinstaller_build.py already does
+      # exactly this build-then-probe-a-real-page check; running it here
+      # (its @pytest.mark.slow is why it's excluded above) is the real,
+      # non-cross-compiled version of the same verification -- including,
+      # for the first time, the pywebview/WebView2 window actually having a
+      # real Windows desktop session to open in, which the Linux sandbox's
+      # headless container never had.
+      - name: Build the real .exe and confirm it serves a real page
+        run: pytest -q -m slow tests/test_real_pyinstaller_build.py
+
+      # The actual deliverable: build once more straight to desktop/dist --
+      # the exact layout build_windows.bat itself produces ("the FINISHED
+      # APP is placed in a folder named dist right NEXT TO THIS FILE",
+      # per that script's own header comment), skipping only its own
+      # venv/scratch-folder bookkeeping, which is irrelevant on a
+      # throwaway CI runner. Uploading desktop/dist alongside desktop/'s
+      # own install/uninstall/rebuild scripts (unchanged, already written
+      # to expect dist/ as their own sibling folder) means this zip IS
+      # what build_windows.bat would have handed a geologist -- just
+      # produced on a real machine instead of asked to be run on theirs.
+      - name: Build the distributable app
+        run: pyinstaller desktop/launcher.spec --noconfirm --distpath desktop/dist --workpath desktop/build
+
+      - name: Upload the Windows app bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: fieldcapture-windows
+          path: |
+            fieldcapture/desktop/dist/**
+            fieldcapture/desktop/build_windows.bat
+            fieldcapture/desktop/place_built_app.bat
+            fieldcapture/desktop/uninstall_windows.bat
+            fieldcapture/desktop/install_shortcuts.ps1
+          if-no-files-found: error
