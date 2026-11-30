@@ -1,0 +1,120 @@
+name: FieldCapture Android build
+
+# Verifies the Android build on a real machine with the Android SDK and
+# real network access to Google's Maven -- neither of which the
+# cloud sandbox this project was built in has (confirmed directly there:
+# `gradle tasks` fails resolving the Android Gradle Plugin before any of
+# this project's own code is even read). This workflow is that real
+# machine. It does not run the app (GitHub's runners have no emulator or
+# device), but it does run the actual Gradle/Chaquopy build this sandbox
+# could not even start -- see fieldcapture/docs/ANDROID_APP.md for the
+# exact boundary between what that sandbox verified and what only a real
+# build like this one can.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "fieldcapture/android/**"
+      - "fieldcapture/core/**"
+      - "fieldcapture/db/**"
+      - "fieldcapture/webapp/**"
+      - "fieldcapture/requirements.txt"
+      - "fieldcapture/requirements-android.txt"
+      - "amop/alluvial_mcp/core/grade.py"
+      - ".github/workflows/android-build.yml"
+  pull_request:
+    paths:
+      - "fieldcapture/android/**"
+      - "fieldcapture/core/**"
+      - "fieldcapture/db/**"
+      - "fieldcapture/webapp/**"
+      - "fieldcapture/requirements.txt"
+      - "fieldcapture/requirements-android.txt"
+      - "amop/alluvial_mcp/core/grade.py"
+      - ".github/workflows/android-build.yml"
+  workflow_dispatch: {}
+
+jobs:
+  python-tests:
+    name: FieldCapture Python test suite
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: fieldcapture
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          # requirements.txt only installs PyInstaller on win32 (it's a
+          # genuine Windows-only runtime dependency there) -- installed
+          # explicitly here too, on this Linux runner, so the Windows-
+          # packaging manifest-consistency tests actually run instead of
+          # skipping (they only need PyInstaller importable, not Windows
+          # itself; pywebview is not needed for any test in this suite).
+          pip install pyinstaller
+      - name: Run the test suite (fast -- the real PyInstaller *build* test is skipped here)
+        run: pytest -q -m "not slow"
+
+  android-build:
+    name: Build the Android APK
+    runs-on: ubuntu-latest
+    needs: python-tests
+    defaults:
+      run:
+        working-directory: fieldcapture/android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # Chaquopy needs a Python interpreter matching android/app/build.gradle's
+      # `chaquopy.defaultConfig.version` ("3.13") on THIS machine -- its
+      # "buildPython", used to run pip during the build -- which is a
+      # separate thing from the cross-compiled Python Chaquopy embeds in
+      # the APK itself. Confirmed directly: without this, the build got
+      # all the way through Chaquopy's own Copy/pre-build tasks and only
+      # failed at `installDebugPythonRequirements` with "Couldn't find
+      # Python 3.13" (https://chaquo.com/chaquopy/doc/current/android.html#buildpython).
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # GitHub's ubuntu-latest runner image already ships a full Android
+      # SDK (confirmed directly, by a failed run of this workflow: its
+      # cmdline-tools' sdkmanager was already present and working, at
+      # /usr/local/lib/android/sdk). `android-actions/setup-android@v3`
+      # was tried first and dropped -- it unconditionally runs
+      # `sdkmanager tools`, installing a legacy package Google removed
+      # from the SDK repository years ago, which crashes the action
+      # outright ("Failed to find package 'tools'"). Licenses and the
+      # exact platform/build-tools this build needs are accepted/
+      # installed directly instead, against whichever cmdline-tools
+      # version the image actually has, without going through that
+      # action at all.
+      - name: Accept Android SDK licenses and install the required SDK packages
+        run: |
+          SDKMANAGER="$(command -v sdkmanager || find "$ANDROID_HOME" "$ANDROID_SDK_ROOT" -name sdkmanager -path '*cmdline-tools*' 2>/dev/null | sort -V | tail -1)"
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Grant execute permission to the Gradle wrapper
+        run: chmod +x gradlew
+
+      - name: Build the debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload the built APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: fieldcapture-debug-apk
+          path: fieldcapture/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

@@ -1,6 +1,13 @@
 <resources>
-    <!-- Matches webapp/static/style.css's own palette (--accent / --accent-dark)
-         so the native window chrome doesn't clash with the Flask UI it wraps. -->
+    <!-- Matches webapp/static/style.css's own palette (the "accent" and
+         "accent-dark" CSS custom properties there) so the native window
+         chrome doesn't clash with the Flask UI it wraps. Written without
+         any literal double hyphen anywhere in this comment body on
+         purpose: an earlier version named those two properties with
+         their real leading double-hyphen CSS syntax, which a real Gradle
+         resource merge rejected outright, since XML comments may not
+         contain that sequence anywhere inside them, not only at the
+         delimiters. -->
     <style name="Theme.FieldCapture" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="colorPrimary">#2a6f4f</item>
         <item name="colorPrimaryDark">#1d4e37</item>

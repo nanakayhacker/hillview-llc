@@ -14,6 +14,17 @@ this test turns that into an ordinary, immediate CI failure instead.
 """
 from pathlib import Path
 
+import pytest
+
+# desktop/launcher.spec itself does `from PyInstaller.utils.hooks import
+# ...` -- executing it below needs that importable, same as
+# test_real_pyinstaller_build.py's own guard. Found the hard way: this
+# passed locally only because PyInstaller happened to already be
+# installed in that shell from earlier exploration in the same session;
+# a clean CI environment (requirements.txt only installs PyInstaller on
+# win32) hit a bare ModuleNotFoundError here instead of skipping.
+pytest.importorskip("PyInstaller")
+
 SPEC_PATH = Path(__file__).resolve().parent.parent / "desktop" / "launcher.spec"
 
 

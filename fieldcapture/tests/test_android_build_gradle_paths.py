@@ -63,3 +63,26 @@ def test_android_manifest_declares_internet_permission():
 def test_network_security_config_permits_cleartext_for_loopback():
     config = (ANDROID_APP_DIR / "src" / "main" / "res" / "xml" / "network_security_config.xml").read_text()
     assert 'cleartextTrafficPermitted="true"' in config
+
+
+def test_no_xml_resource_file_has_a_double_hyphen_inside_a_comment_body():
+    """A real Gradle build on CI caught this one, not this sandbox: XML
+    forbids `--` anywhere inside a comment's body, not only at its `<!--`/
+    `-->` delimiters. `themes.xml` named two CSS custom properties by
+    their real syntax (`--accent`, `--accent-dark`) inside a comment,
+    which `android-actions`' resource merge step rejected outright
+    (`Error: The string "--" is not permitted within comments.`). Checked
+    here for every XML file in the Android project, not just the one that
+    broke, since nothing about this is specific to themes.xml."""
+    import re
+
+    android_dir = Path(__file__).resolve().parent.parent / "android"
+    violations = []
+    for path in android_dir.rglob("*.xml"):
+        if ".gradle" in path.parts:
+            continue
+        text = path.read_text()
+        for match in re.finditer(r"<!--(.*?)-->", text, re.S):
+            if "--" in match.group(1):
+                violations.append(str(path.relative_to(android_dir)))
+    assert violations == [], f"XML comment(s) contain a bare '--' in their body: {violations}"
