@@ -358,3 +358,70 @@ computation full-dataset audit: 43/137 pits "fully assayed", 18 with
 zero significant intercepts, 2 with more than one -- identical numbers
 either way, confirming the importer's reactive recompute cascade
 reproduces the real engine faithfully, not just the row-level writes.
+
+## 16. `UPDATED_25_JULY_SUMMARY_ALLUVIAL_PROJECT_REPORT.xlsx!UPDATED SUMMARY` -- `EASTING`/`NORTHING`/`RL`/`DATE COMPLETED` use a self-referencing lookup, so they are NOT a usable fallback for `ASUNAFU COLLAR DATA`'s 31 missing-`ELEVATION` pits
+
+Asked directly: could `UPDATED SUMMARY`'s own `RL` column (and the
+others alongside it) fill in the 31 pits `ASUNAFU COLLAR DATA` has no
+`ELEVATION` for (item 14), the same way `PURUNI__3D_DATA_FORMAT_29NOV.
+xlsx!COLLAR` genuinely supplements `PITS DATA`'s own header gaps (item
+15)? **No -- and using it would make things WORSE, not better.**
+
+The real formula, read directly (`data_only=False`), for every one of
+these four columns:
+
+```
+=IFERROR(
+   INDEX('ASUNAFU COLLAR DATA'!$I$2:$I$1048576,
+         MATCH(A2, 'UPDATED SUMMARY'!$A$2:$A$1048576, 0)),
+   "Not Found"
+)
+```
+
+The `MATCH` looks up this row's Pit ID (`A2`) against **`UPDATED
+SUMMARY`'s own Pit ID column** (`'UPDATED SUMMARY'!$A$2:...`) instead
+of `'ASUNAFU COLLAR DATA'`'s (which would need to be `'ASUNAFU COLLAR
+DATA'!$F$2:...`, that sheet's own Pit ID column). Since a pit's row
+*position* is essentially always 1 (itself) within `UPDATED SUMMARY`'s
+own column, this always resolves to `INDEX(..., 1)`-style behaviour
+built on top of the WRONG row position relative to `ASUNAFU COLLAR
+DATA`'s own, different, Pit ID ordering -- so the formula returns
+whatever value happens to sit at *this row's own position* in `ASUNAFU
+COLLAR DATA`, not the value belonging to the Pit ID it's supposed to
+look up.
+
+Confirmed exhaustively, not just plausibly: for every one of the 114
+real rows where this could be checked, `UPDATED SUMMARY!RL` exactly
+equals `ASUNAFU COLLAR DATA`'s `ELEVATION` at the row position this
+pit occupies *within `UPDATED SUMMARY`'s own listing* -- 114/114, zero
+counterexamples. Concretely: `UPDATED SUMMARY` lists `AS012` at
+position 2 and `AS011` at position 3; `ASUNAFU COLLAR DATA` lists them
+in the opposite order (`AS011` at position 2, `AS012` at position 3).
+`UPDATED SUMMARY!RL` for `AS012` is `139` -- `AS011`'s real elevation,
+not `AS012`'s own (`128`). 33 of the 114 checkable rows disagree with
+`ASUNAFU COLLAR DATA`'s real value this way, several by a lot (`AS101`:
+`96` vs. `176`); one row, `AS088`, returns `0` -- not a separate
+glitch, but the exact same bug landing on a position that happens to
+belong to one of the 31 blank-`ELEVATION` rows (Excel's `INDEX` returns
+`0`, not an error, for a blank referenced cell, so `IFERROR` never
+triggers).
+
+This means `UPDATED SUMMARY`'s own `EASTING`/`NORTHING`/`RL`/`DATE
+COMPLETED` are unreliable **for any pit**, not just the 31 missing
+`ELEVATION` -- and specifically useless as a fallback for exactly those
+31, since there's no independent way to tell, for a pit `ASUNAFU COLLAR
+DATA` has no value for at all, whether this sheet's position-shifted
+answer happens to land on the right row by coincidence (roughly 2 in 3
+of the checkable rows do) or the wrong one (roughly 1 in 3). Using it
+would silently inject a plausible-looking but essentially random real
+number for about a third of those 31 pits -- a worse outcome than the
+honest `RL_SENTINEL` (`-9999.0`) `scripts/import_asunafu_historical.py`
+already uses, which at least cannot be mistaken for a real reading.
+`core/pit_summary.py` was never at risk of this bug itself: its own
+`PitSummary.easting`/`northing`/`rl` are read straight from each pit's
+own `PitHeader` record (the real captured collar data), never from a
+worksheet-style position-based lookup -- confirmed, not assumed, by
+reading that module's own source. No code change follows from this
+item; it's a boundary found and *not* crossed, documented so nobody
+builds the fallback this request asked about on the strength of this
+sheet looking plausible at a glance.

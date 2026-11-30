@@ -38,7 +38,7 @@ pytest -q                 # fast -- skips the real-build test if PyInstaller isn
 pip install pyinstaller pywebview && pytest -q   # also runs a real packaged Windows build
 ```
 
-114 tests. Most are golden tests replaying real rows from the five
+118 tests. Most are golden tests replaying real rows from the five
 workbooks in `data/workbooks/` through the engine and asserting
 bit-for-bit agreement with their own cached values, or reproducing the
 exact behaviour of a real worked example (the PRN001/Block 1A figures) by
