@@ -280,3 +280,81 @@ Overburden interval with no Au Weight at all) -- so Module 3
 field practice, not an importer defect; regression-tested in `tests/
 test_import_asunafu_historical.py` so an empty `significant_intercepts`
 table here isn't later mistaken for a broken recompute cascade.
+
+## 15. Building the Puruni historical importer turned up its own real gaps, distinct from items 1-13
+
+`scripts/import_puruni_historical.py` (mirrors the Asunafu importer,
+item 14) writes `LOGGING_DATA_PURUNI_29NOV_Project.xlsx!PITS DATA`'s 137
+real pits / 642 real rows into the schema via `Repository.create_pit`/
+`save_interval`. `PITS DATA` already carries real Lithology/Color/Zone/
+Au Weight/Recovery Remarks per interval -- unlike Asunafu, no
+placeholder was needed for any of those except 4 isolated rows (below).
+Building and running it for real against the actual workbook turned up
+several gaps the earlier full-dataset audit (items 8-13) hadn't:
+
+- **Pit-level header fields aren't always on a pit's first row.**
+  `PRN007` has Easting/Northing/RL/Total Depth/Project/Landform/Comments
+  on its first row but Prospect/Logger/Date on its *second*; `PRN101`
+  has everything on its first row except Easting, which is on its
+  second. The importer scans every one of a pit's rows for the first
+  non-null value per field; only `PRN074` (Landform, missing from every
+  one of its rows) is left genuinely missing after that -- filled with
+  a placeholder.
+- **5 real rows (`PRN015`, `PRN016`, `PRN017`, `PRN018`, `PRN023`) have
+  their `Date` cell formatted as a plain number**, not a date -- so
+  openpyxl returns the raw Excel serial day count (e.g. `46133`)
+  instead of a `datetime`. Converted with the standard `1899-12-30`
+  epoch (Excel's own, not `1900-01-01`, to match its incorrect
+  treatment of 1900 as a leap year) rather than left as a nonsense
+  integer or dropped. One of the five (`PRN016` -> 2024-04-29) lands
+  about two years earlier than its neighbouring Pit IDs' dates, which is
+  plausible but worth a human's eye -- flagged in the importer's own
+  report, not silently "corrected" to match its neighbours.
+- **4 real rows (`PRN002`, `PRN093`, `PRN094`, `PRN110`) have no
+  `COLOR` at all**, unlike every other row in the dataset (`LITHOLOGY`
+  and `ZONE` are always present) -- filled with a placeholder, flagged.
+- **`PURUNI__3D_DATA_FORMAT_29NOV.xlsx!COLLAR`'s own `RL`/`TOTAL
+  DEPTH/m` columns are corrupted for 6 real rows** (`PRN081`-`PRN086`):
+  `RL` holds what should be `TOTAL DEPTH/m`'s value (e.g. `PRN081`'s
+  `RL` cell shows `2.7`, its real `TOTAL DEPTH/m`), and `TOTAL DEPTH/m`
+  holds `Prospect`'s value (`"J87-1"`) -- a column-shift specific to
+  this hand-reshaped sheet, confirmed by comparing against `PITS DATA`'s
+  own (correct, already bit-for-bit-verified) values for the same 6
+  pits. This is why the importer uses `COLLAR` ONLY for `Pit Condition`/
+  `Type` (the two fields `PITS DATA` never captures at all, per the
+  original plan's flagged gap) -- never for Easting/Northing/RL/Total
+  Depth/Prospect/Project, which `PITS DATA` alone already covers
+  completely once every row of a pit is scanned (see above).
+- **`Landform` has 11 distinct real values outside `LANDFORM_OPTIONS`**
+  found by the earlier full-dataset audit (`tests/
+  test_real_data_audit.py` doesn't check this, the audit script that
+  produced it did): `"Alluvium"`/`"Colluvium"` are clear synonyms,
+  normalised to the existing `alluvial`/`colluvial` entries;
+  `"Marshy Land"`/`"Marshy land"`/`"Marshy land "`/`"Masrshy swamp"`
+  (26+ real rows) are a real, recurring, distinct category -> added as
+  a new `"marshy land"` entry (the same treatment `"floodplain"` got
+  for Asunafu); two compound values (`"Marshy Land; sources possibly
+  tailings"`, `"Marshy Land; Close to mined out zone"`) normalise their
+  landform to `"marshy land"` with the extra clause appended to
+  `comments` instead of dropped; `"Hillside"` (`PRN060`/`PRN061`),
+  `"Dam"` (`DAM1`'s own landform), and `"Bounding Hill Loop"`
+  (`PRN063`) are genuinely one-off and written verbatim, not forced
+  into the enum or guessed at -- flagged in the report.
+- **`COMMENTS` has its own typo drift**, distinct from Asunafu's
+  (`"rehabded"`, `"rehab"` with no `"ed"`, `"completedand"`, `"ans
+  pit"`) -- fixed the same deterministic way as `remarks_classifier.
+  _TYPO_FIXES`. `"Logging not completed and pit rehabed"` (a genuinely
+  different situation, 2 real rows) is left as-is, never forced to
+  match the "completed" enum entry.
+
+Run against the real workbooks: all 137 pits created; 636 of 642
+intervals imported; the other 6 genuinely rejected by real validation
+-- `PRN089`'s rows 2-4 (the `FROM`-always-0 defect, item 8: once row 2
+is rejected, row 3's candidate chain no longer includes it, so row 3 is
+rejected too, and the same for row 4 -- only the first row ever lands),
+and `PRN006`/`PRN039`/`PRN071`'s final interval (the declared-vs-logged
+depth mismatch, item 11). Cross-checked against the earlier direct-
+computation full-dataset audit: 43/137 pits "fully assayed", 18 with
+zero significant intercepts, 2 with more than one -- identical numbers
+either way, confirming the importer's reactive recompute cascade
+reproduces the real engine faithfully, not just the row-level writes.
