@@ -38,17 +38,20 @@ pytest -q                 # fast -- skips the real-build test if PyInstaller isn
 pip install pyinstaller pywebview && pytest -q   # also runs a real packaged Windows build
 ```
 
-118 tests. Most are golden tests replaying real rows from the five
+121 tests. Most are golden tests replaying real rows from the five
 workbooks in `data/workbooks/` through the engine and asserting
 bit-for-bit agreement with their own cached values, or reproducing the
 exact behaviour of a real worked example (the PRN001/Block 1A figures) by
 hand before trusting the code. A full-dataset sweep over every real
-Puruni/Asunafu pit (`tests/test_real_data_audit.py`) and real
-end-to-end runs of `scripts/import_asunafu_historical.py` and
-`scripts/import_puruni_historical.py` against the real workbooks
-(`tests/test_import_asunafu_historical.py`, `tests/
-test_import_puruni_historical.py`) go further, catching the real
-historical defects `docs/DATA_ISSUES.md` documents. A
+Puruni/Asunafu pit (`tests/test_real_data_audit.py`), real end-to-end
+runs of `scripts/import_asunafu_historical.py` and `scripts/
+import_puruni_historical.py` against the real workbooks (`tests/
+test_import_asunafu_historical.py`, `tests/test_import_puruni_
+historical.py`), and a full-dataset cross-check of `core/export_excel.
+py`'s 3D_DATA_FORMAT export against the real `PURUNI__3D_DATA_FORMAT_
+29NOV.xlsx` workbook (`tests/test_export_3d_data_format_against_real_
+import.py`) go further, catching the real historical defects `docs/
+DATA_ISSUES.md` documents. A
 handful simulate PyInstaller's frozen runtime and Chaquopy's Android
 layout (`sys.frozen`/`sys._MEIPASS`, `sys.platform == "android"`) to
 catch packaging path bugs before a real build would; one
