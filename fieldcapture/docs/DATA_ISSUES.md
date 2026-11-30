@@ -425,3 +425,40 @@ reading that module's own source. No code change follows from this
 item; it's a boundary found and *not* crossed, documented so nobody
 builds the fallback this request asked about on the strength of this
 sheet looking plausible at a glance.
+
+## 17. Verifying `core/export_excel.py`'s 3D_DATA_FORMAT export against ALL 137 real Puruni pits, not just one
+
+`export_3d_data_format_workbook` (built in Phase 3, before this
+session's importers existed) had only ever been checked against one
+hand-seeded pit, `PRN001`. Now that `scripts/import_puruni_historical.
+py` can load all 137 real pits for real, `tests/
+test_export_3d_data_format_against_real_import.py` cross-checks the
+FULL export against the real `PURUNI__3D_DATA_FORMAT_29NOV.xlsx`
+workbook itself, row by row. Five divergences were already expected
+(items 4, 8, 11, 15); building this exhaustive check found two more:
+
+- **`PRN002`**: `COLLAR`'s `RL` (`96`) disagrees with `PITS DATA`'s own
+  (`89`) -- an isolated one-off, unlike item 15's clear corruption
+  pattern or item 3's clean swap: there's no row-position or column-
+  shift mechanism behind this one, just a single wrong cell in one of
+  the two files. `PITS DATA` is this system's verified single source
+  of truth, so the export follows it, not `COLLAR`.
+- **`PRN123`**: the real `LITHOLOGY` sheet has this pit's 5 real rows
+  pasted in TWICE (10 rows total, byte-for-byte duplicates of each
+  other) -- specific to `LITHOLOGY`; the real `ASSAY` sheet correctly
+  has 5. Confirms the plan's own description of these sheets as
+  "static pasted values, not live formulas" extends to a real copy-
+  paste mistake, not just the sheets' general fragility in the
+  abstract. The export correctly emits 5 rows, never the duplicate.
+
+Also confirmed exhaustively (not just for `PRN001`): every one of the
+137 real pits' `SURVEY` stations are exactly 2, at depth `0` and `max(TO)`,
+`AZIMUTH 0`/`DIP -90` -- except `DAM1`, where the REAL `SURVEY` sheet's
+own second station is stuck at depth `0` instead of DAM1's real total
+depth (`3.6` m); the export correctly generates the real depth instead
+of reproducing that gap. No code change was needed in `core/
+export_excel.py` itself -- every divergence found traces to the
+SOURCE workbooks, and the export was already doing the correct thing
+in every one of these cases; this item exists to record that it was
+actually checked against the real, full dataset, not assumed correct
+from the one pit it had been checked against before.
