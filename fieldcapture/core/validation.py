@@ -32,6 +32,11 @@ LANDFORM_OPTIONS: tuple[str, ...] = (
     # a real, distinct landform observed in ASUNAFU COLLAR DATA that Puruni's own
     # data never produced, not a typo of anything already above -- see docs/DATA_ISSUES.md.
     "floodplain",
+    # Added for the Puruni historical import (scripts/import_puruni_historical.py):
+    # a real, recurring landform (26+ real rows across several spellings --
+    # "Marshy Land"/"Marshy land"/"Masrshy swamp") that doesn't match any
+    # entry above -- see docs/DATA_ISSUES.md.
+    "marshy land",
 )
 
 COMMENTS_OPTIONS: tuple[str, ...] = (
