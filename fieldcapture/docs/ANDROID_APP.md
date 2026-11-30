@@ -125,20 +125,27 @@ into `server_boot.start()`. That storage is cleared if the app is
 uninstalled (normal Android behaviour for any app's private data), but
 survives a plain app update/reinstall-over-itself.
 
-**Known gap, flagged rather than silently shipped**: the Export page's
-"Regenerate all exports now" button and its download links
-(`webapp/app.py`'s `/export/download/<filename>`, serving a
-`Content-Disposition: attachment` response) work as-is inside the desktop
-pywebview window, but a plain Android `WebView` does NOT automatically
-save such a response anywhere on its own -- that needs an explicit
-`WebView.setDownloadListener` on the Java side, which `MainActivity` does
-not yet have. Without one, tapping a download link inside the app very
-likely does nothing visible (or fails silently), even though the file is
-generated correctly inside the app's private storage. This was not
-guessed at and "probably fine"-d: it's flagged here specifically because
-implementing and getting a `DownloadListener` right (particularly writing
-into the public Downloads folder via `MediaStore` on modern Android)
-needs a real device to verify, which this sandbox doesn't have -- adding
-untested storage-permission code would be worse than being upfront that
-it's still missing. Whoever picks this up on real hardware next: this is
-the next concrete piece of Android-specific work, not a redesign.
+**Export downloads**: the Export page's "Regenerate all exports now"
+button and its download links (`webapp/app.py`'s
+`/export/download/<filename>`, serving a `Content-Disposition: attachment`
+response) work as-is inside the desktop pywebview window. A plain Android
+`WebView` does NOT automatically save such a response anywhere on its own,
+so `MainActivity` now registers a `WebView.setDownloadListener` that:
+recognises a download URL pointing at the app's own loopback
+`/export/download/<filename>` route, locates the already-generated file
+in `getFilesDir()/exports`, and copies it into the public Downloads
+folder -- via `MediaStore.Downloads` on Android 10+ (API 29, no
+permission needed, scoped storage handles it), or via the legacy
+`Environment.DIRECTORY_DOWNLOADS` path plus a runtime-requested
+`WRITE_EXTERNAL_STORAGE` permission on Android 9 and below (API 24-28).
+
+**Not yet verified on a real device**: this listener is new code, never
+exercised by an actual phone or emulator (only by this sandbox's
+PyInstaller-equivalent checks: brace/paren balance, the Python test
+suite, and the XML-comment regression test) -- the Gradle/Chaquopy
+compile itself can only be verified on a real machine or CI, same
+boundary as the rest of this document. Whoever has a real device next:
+confirm tapping an export link actually produces a file visible in the
+system Downloads app/folder, on both a modern (API 29+) and an older
+(API 24-28, where the permission prompt should appear) device if
+possible.

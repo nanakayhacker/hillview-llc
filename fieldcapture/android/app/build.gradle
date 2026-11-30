@@ -127,4 +127,7 @@ configurations.all {
 
 dependencies {
     implementation "androidx.appcompat:appcompat:1.7.0"
+    // ActivityCompat/ContextCompat (MainActivity's download-permission handling) -- already
+    // pulled in transitively by appcompat above, but named explicitly rather than relied upon.
+    implementation "androidx.core:core:1.13.1"
 }
