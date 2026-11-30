@@ -28,6 +28,10 @@ LANDFORM_OPTIONS: tuple[str, ...] = (
     "alluvial sheetwash",
     "terrace",
     "mottle zone",
+    # Added for the Asunafu historical import (scripts/import_asunafu_historical.py):
+    # a real, distinct landform observed in ASUNAFU COLLAR DATA that Puruni's own
+    # data never produced, not a typo of anything already above -- see docs/DATA_ISSUES.md.
+    "floodplain",
 )
 
 COMMENTS_OPTIONS: tuple[str, ...] = (

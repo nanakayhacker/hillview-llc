@@ -115,6 +115,10 @@ _TYPO_FIXES: tuple[tuple[str, str], ...] = (
     (r"\brelcis of\b", "relics of"),
     (r"^races of", "traces of"),
     (r"\bver fined grained\b", "over fine grained"),
+    # Found while mapping the Asunafu historical log's "Grade Comment"
+    # column (scripts/import_asunafu_historical.py) -- a single real
+    # "Nill" typo for "Nil".
+    (r"\bnill\b", "nil"),
 )
 
 

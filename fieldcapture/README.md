@@ -38,19 +38,24 @@ pytest -q                 # fast -- skips the real-build test if PyInstaller isn
 pip install pyinstaller pywebview && pytest -q   # also runs a real packaged Windows build
 ```
 
-87 tests. Most are golden tests replaying real rows from the five
+103 tests. Most are golden tests replaying real rows from the five
 workbooks in `data/workbooks/` through the engine and asserting
 bit-for-bit agreement with their own cached values, or reproducing the
 exact behaviour of a real worked example (the PRN001/Block 1A figures) by
-hand before trusting the code. A handful simulate PyInstaller's frozen
-runtime and Chaquopy's Android layout (`sys.frozen`/`sys._MEIPASS`,
-`sys.platform == "android"`) to catch packaging path bugs before a real
-build would; one (`test_real_pyinstaller_build.py`, marked `slow`)
-actually runs PyInstaller and the resulting executable, skipped
-automatically wherever PyInstaller isn't installed. `server_boot.py` (the
-Android/Chaquopy glue) is tested directly too, the same way --
-`tests/test_android_server_boot.py` caught a real port-fallback bug this
-way before any device ever could have.
+hand before trusting the code. A full-dataset sweep over every real
+Puruni/Asunafu pit (`tests/test_real_data_audit.py`) and a real
+end-to-end run of `scripts/import_asunafu_historical.py` against the
+real workbook (`tests/test_import_asunafu_historical.py`) go further,
+catching the real historical defects `docs/DATA_ISSUES.md` documents. A
+handful simulate PyInstaller's frozen runtime and Chaquopy's Android
+layout (`sys.frozen`/`sys._MEIPASS`, `sys.platform == "android"`) to
+catch packaging path bugs before a real build would; one
+(`test_real_pyinstaller_build.py`, marked `slow`) actually runs
+PyInstaller and the resulting executable, skipped automatically wherever
+PyInstaller isn't installed. `server_boot.py` (the Android/Chaquopy
+glue) is tested directly too, the same way -- `tests/
+test_android_server_boot.py` caught a real port-fallback bug this way
+before any device ever could have.
 
 ## What's where
 
@@ -83,6 +88,10 @@ android/
   app/build.gradle        Chaquopy plugin config; copies core/db/webapp + the amop grade.py dependency
   app/src/main/java/.../MainActivity.java   WebView shell (same proven pattern as desktop)
   app/src/main/python/server_boot.py         starts webapp/app.py's Flask app, loopback only
+scripts/
+  import_asunafu_historical.py  one-off backfill of the 477 real historical
+                                 Asunafu rows via the normal create_pit/save_interval
+                                 API -- see docs/DATA_ISSUES.md item 14
 docs/
   DATA_ISSUES.md         real defects found in the source workbooks, fixed not reproduced
   RECOVERY_REMARKS_TAXONOMY.md  full audit trail of the text-classification mapping
