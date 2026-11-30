@@ -93,6 +93,14 @@ network access and the real Android SDK:**
   loopback socket on a real device; the network security config actually
   permitting the WebView's `http://127.0.0.1` request; Chaquopy actually
   finding and running the copied Python source at all.
+- **Device-verified: pending.** The Export page's `WebView.
+  DownloadListener` (see "Export downloads" below) -- CI has confirmed it
+  compiles and the APK builds (`android-build.yml`, run on the PR that
+  added it), but nobody has yet tapped a download link on an actual
+  phone/emulator and confirmed a file lands in the system Downloads app.
+  Needs checking on both a modern (API 29+, `MediaStore` path) and an
+  older (API 24-28, `WRITE_EXTERNAL_STORAGE` permission-prompt path)
+  device, if both are available.
 
 ## Building it (needs a real machine)
 
@@ -139,13 +147,7 @@ permission needed, scoped storage handles it), or via the legacy
 `Environment.DIRECTORY_DOWNLOADS` path plus a runtime-requested
 `WRITE_EXTERNAL_STORAGE` permission on Android 9 and below (API 24-28).
 
-**Not yet verified on a real device**: this listener is new code, never
-exercised by an actual phone or emulator (only by this sandbox's
-PyInstaller-equivalent checks: brace/paren balance, the Python test
-suite, and the XML-comment regression test) -- the Gradle/Chaquopy
-compile itself can only be verified on a real machine or CI, same
-boundary as the rest of this document. Whoever has a real device next:
-confirm tapping an export link actually produces a file visible in the
-system Downloads app/folder, on both a modern (API 29+) and an older
-(API 24-28, where the permission prompt should appear) device if
-possible.
+**Device-verified: pending** -- see "What's actually verified" above.
+CI (`android-build.yml`) confirmed this listener's Java compiles and the
+APK builds; what's still missing is an actual phone/emulator tap-through
+confirming a file lands in the system Downloads app.
