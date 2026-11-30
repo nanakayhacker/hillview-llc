@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% block title %}GIS Maps{% endblock %}
+{% block content %}
+<h1>GIS Maps</h1>
+<p class="muted">Desktop-only (geopandas/rasterio need a native toolchain Android's Chaquopy build doesn't provide
+  -- see docs/GIS_MAPPING.md). Upload a zipped shapefile (.shp + .shx + .dbf + .prj, zipped together) or a GeoTIFF
+  with a real coordinate reference system; nothing here is reprojected or rewritten on disk, ever.</p>
+
+{% if projects %}
+<div class="card">
+  <form method="get" class="inline-form">
+    <label for="project">Project</label>
+    <select name="project" id="project" onchange="this.form.submit()">
+      {% for p in projects %}
+        <option value="{{ p }}" {% if p == project %}selected{% endif %}>{{ p }}</option>
+      {% endfor %}
+    </select>
+  </form>
+</div>
+
+<div class="card">
+  <h3>Coordinate reference system</h3>
+  {% if epsg_code %}
+    <p>Set to <strong>EPSG:{{ epsg_code }}</strong>.</p>
+  {% else %}
+    <p class="muted">Not set -- maps and the live view can't place this project's pits until it is.
+      {% if suggested_epsg %}A likely match, confirmed against this project's own real coordinates:
+      <strong>EPSG:{{ suggested_epsg }}</strong>. Confirm it or set the real one.{% endif %}</p>
+  {% endif %}
+  <form method="post" action="{{ url_for('gis_set_epsg') }}" class="inline-form">
+    <input type="hidden" name="project" value="{{ project }}">
+    <input type="number" name="epsg_code" placeholder="{{ suggested_epsg or 'e.g. 32621' }}" required>
+    <button type="submit" class="btn-small">Set CRS</button>
+  </form>
+</div>
+
+<div class="card">
+  <h3>Upload a layer</h3>
+  <form method="post" action="{{ url_for('gis_upload') }}" enctype="multipart/form-data">
+    <input type="hidden" name="project" value="{{ project }}">
+    <div class="field">
+      <label for="purpose">Purpose</label>
+      <select name="purpose" id="purpose">
+        <option value="boundary">Property boundary</option>
+        <option value="geology">Regional geology</option>
+        <option value="contour">Contour lines</option>
+        <option value="block">Alluvial block polygon</option>
+        <option value="imagery">Imagery (raster)</option>
+        <option value="other">Other</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="file">File (.zip of a shapefile, or .tif/.tiff)</label>
+      <input type="file" name="file" id="file" accept=".zip,.tif,.tiff" required>
+    </div>
+    <button type="submit">Upload</button>
+  </form>
+</div>
+
+<div class="card">
+  <h3>Uploaded layers</h3>
+  {% if layers %}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Name</th><th>Purpose</th><th>Kind</th><th>CRS</th><th>Geometry</th><th></th></tr>
+    {% for l in layers %}
+    <tr>
+      <td>{{ l.display_name }}</td><td>{{ l.purpose }}</td><td>{{ l.kind }}</td>
+      <td>EPSG:{{ l.epsg_code }}</td><td>{{ l.geometry_type or '-' }}</td>
+      <td>
+        <form method="post" action="{{ url_for('gis_layer_delete', layer_id=l.id) }}">
+          <input type="hidden" name="project" value="{{ project }}">
+          <button type="submit" class="btn-small btn-secondary">Remove</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">No layers uploaded yet.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h3>Generate a pit-grade map</h3>
+  <p class="muted">Drapes every fully-logged pit, classed by Pit Block Grade, over the layers above.</p>
+  <form method="post" action="{{ url_for('gis_generate_pit_grade_map') }}">
+    <input type="hidden" name="project" value="{{ project }}">
+    <button type="submit">Generate pit-grade map</button>
+  </form>
+</div>
+
+{% if blocks %}
+<div class="card">
+  <h3>Generate a resource map</h3>
+  <p class="muted">Drapes one block's computed resource estimate onto its own polygon (needs a `block`-purpose layer
+    uploaded above) and the contour-line layer, if any.</p>
+  <form method="post" action="{{ url_for('gis_generate_resource_map') }}" class="inline-form">
+    <input type="hidden" name="project" value="{{ project }}">
+    <select name="block_id">
+      {% for b in blocks %}<option value="{{ b.block_id }}">{{ b.block_id }}</option>{% endfor %}
+    </select>
+    <button type="submit" class="btn-small">Generate</button>
+  </form>
+</div>
+{% endif %}
+
+<div class="card">
+  <h3>Generated maps</h3>
+  {% if maps %}
+    {% for m in maps %}
+      <p><a href="{{ url_for('gis_map_file', project=project, filename=m) }}">{{ m }}</a></p>
+      <img src="{{ url_for('gis_map_file', project=project, filename=m) }}" style="max-width:100%;border:1px solid var(--border);border-radius:6px;margin-bottom:12px;">
+    {% endfor %}
+  {% else %}
+    <p class="muted">Nothing generated yet.</p>
+  {% endif %}
+</div>
+{% else %}
+<p class="muted">No projects yet -- add one from the New Pit page first.</p>
+{% endif %}
+{% endblock %}

@@ -5,3 +5,8 @@
 # pywebview/pyinstaller are Windows-desktop-only in the first place.
 flask>=3.0
 openpyxl>=3.1
+# Module 7 (BI dashboard) -- pure Python, no C extension, unlike Module 6
+# (GIS mapping: geopandas/rasterio/fiona/pyproj/matplotlib), which is
+# deliberately NOT listed here -- no confirmed Chaquopy build path for
+# the GDAL/GEOS/PROJ native toolchain those wrap. See docs/GIS_MAPPING.md.
+plotly>=7.0

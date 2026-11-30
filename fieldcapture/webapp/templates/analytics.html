@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Analytics{% endblock %}
+{% block content %}
+<h1>Analytics</h1>
+<p class="muted">Donut/trend/team-profile/KPI/3D views computed live from the current data -- Plotly, bundled
+  locally (no CDN), so this page works fully offline, including on Android.</p>
+
+{% if projects %}
+<form method="get" class="inline-form" style="margin-bottom:12px;">
+  <label for="project">Project</label>
+  <select name="project" id="project" onchange="this.form.submit()">
+    {% for p in projects %}
+      <option value="{{ p }}" {% if p == project %}selected{% endif %}>{{ p }}</option>
+    {% endfor %}
+  </select>
+</form>
+
+<script src="{{ url_for('static', filename='vendor/plotly.min.js') }}"></script>
+<div class="grid-2">
+{% for fragment in fragments %}
+  <div class="card">{{ fragment | safe }}</div>
+{% endfor %}
+</div>
+{% else %}
+<p class="muted">No projects yet -- add one from the New Pit page first.</p>
+{% endif %}
+{% endblock %}

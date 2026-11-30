@@ -131,3 +131,25 @@ class BlockEstimate:
     tonnage_t: float
     resource_oz: float
     recoverable_90pct_oz: float
+
+
+GisPurpose = Literal["boundary", "geology", "contour", "block", "imagery", "other"]
+GisKind = Literal["vector", "raster"]
+
+
+@dataclass(frozen=True)
+class GisLayer:
+    """Module 6's catalogue entry for one geologist-uploaded vector or
+    raster file -- the file itself is stored as-is on disk (never
+    reprojected or rewritten); this is only core/mapping.py's index of
+    what's available to drape a map with."""
+
+    id: int | None  # None before insertion, set by Repository.add_gis_layer
+    project: str
+    purpose: GisPurpose
+    kind: GisKind
+    file_path: str  # relative to the layers directory
+    display_name: str
+    epsg_code: int  # read from the file's own CRS metadata at upload time
+    geometry_type: str | None  # Point / LineString / Polygon / MultiPoint / ...; None for raster
+    uploaded_at: _dt.datetime

@@ -8,7 +8,14 @@ PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS projects (
     name       TEXT PRIMARY KEY,
-    pit_prefix TEXT NOT NULL  -- e.g. "PRN" for Puruni, "AS" for Asunafu
+    pit_prefix TEXT NOT NULL,  -- e.g. "PRN" for Puruni, "AS" for Asunafu
+    -- The EPSG code of the CRS the project's own EASTING/NORTHING/RL were
+    -- surveyed in (e.g. 32621 for WGS 84 / UTM zone 21N). NULL until the
+    -- geologist sets it explicitly -- Module 6 (core/gis.py, core/mapping.py)
+    -- refuses to reproject or drape a pit's coordinates without one rather
+    -- than guessing a zone from the numbers, since two real projects on file
+    -- already use two different zones (Guyana vs. Ghana).
+    epsg_code  INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS prospects (
@@ -99,6 +106,24 @@ CREATE TABLE IF NOT EXISTS block_estimates (
     resource_oz           REAL NOT NULL,
     recoverable_90pct_oz  REAL NOT NULL,
     updated_at            TEXT NOT NULL
+);
+
+-- Module 6 (GIS mapping): a geologist-uploaded vector or raster layer --
+-- regional geology, property boundary, contour lines, alluvial block
+-- polygons, imagery -- stored as-is (the on-disk file, not reprojected or
+-- otherwise rewritten) so the original survey data is never silently
+-- altered; core/mapping.py reprojects a working COPY in memory per map,
+-- on demand, and never overwrites what was uploaded.
+CREATE TABLE IF NOT EXISTS gis_layers (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    project      TEXT NOT NULL REFERENCES projects(name),
+    purpose      TEXT NOT NULL,  -- boundary / geology / contour / block / imagery / other
+    kind         TEXT NOT NULL,  -- vector / raster
+    file_path    TEXT NOT NULL,  -- relative to the layers directory
+    display_name TEXT NOT NULL,
+    epsg_code    INTEGER NOT NULL,  -- read from the file's own .prj/CRS metadata at upload time
+    geometry_type TEXT,  -- Point / LineString / Polygon / MultiPoint / ... ; NULL for raster
+    uploaded_at  TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS audit_log (

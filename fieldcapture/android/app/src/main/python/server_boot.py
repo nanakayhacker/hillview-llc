@@ -58,10 +58,17 @@ def start(data_dir: str = "") -> int:
         if data_dir:
             db_path = os.path.join(data_dir, "fieldcapture.db")
             exports_dir = os.path.join(data_dir, "exports")
+            # Module 6 (GIS mapping) itself is Desktop-only -- geopandas/
+            # rasterio aren't in requirements-android.txt (see docs/
+            # GIS_MAPPING.md) -- but the /gis page still lists whatever
+            # layers a desktop session already catalogued for this
+            # project, so this still needs a real, writable path here too.
+            layers_dir = os.path.join(data_dir, "gis_layers")
         else:
             db_path = None  # create_app()'s own default -- only hit if called without data_dir, e.g. ad-hoc testing
             exports_dir = None
-        app = create_app(db_path=db_path, exports_dir=exports_dir)
+            layers_dir = None
+        app = create_app(db_path=db_path, exports_dir=exports_dir, layers_dir=layers_dir)
 
         server = None
         failure = None

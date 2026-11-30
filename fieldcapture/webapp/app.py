@@ -15,12 +15,17 @@ from __future__ import annotations
 
 import datetime as dt
 import sys
+import uuid
+import zipfile
 from pathlib import Path
 
 from flask import Flask, flash, redirect, render_template, request, send_from_directory, url_for
 
+from core.dashboard import render_dashboard_fragments
 from core.export_excel import export_all
-from core.models import Block, IntervalInput, PitHeader
+from core.gis import GisError, KNOWN_PROJECT_EPSG, epsg_to_utm_zone, inspect_raster_file, inspect_vector_file, utm_to_wgs84
+from core.mapping import generate_pit_grade_map, generate_resource_map
+from core.models import Block, GisLayer, IntervalInput, PitHeader
 from core.remarks_classifier import SIZE_CLASS_OPTIONS, SIGNIFICANCE_OPTIONS, CanonicalRemark
 from core.validation import (
     COMMENTS_OPTIONS,
@@ -33,6 +38,10 @@ from db.seed import seed_defaults
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "fieldcapture.db"
 DEFAULT_EXPORTS_DIR = Path(__file__).resolve().parent.parent / "data" / "exports"
+# Module 6 (GIS mapping, Desktop-only -- see docs/GIS_MAPPING.md): uploaded
+# vector/raster files are kept here exactly as uploaded; generated map
+# images live alongside the Excel exports, under their own subfolder.
+DEFAULT_LAYERS_DIR = Path(__file__).resolve().parent.parent / "data" / "gis_layers"
 
 
 def _webapp_dir() -> Path:
@@ -50,7 +59,7 @@ def _webapp_dir() -> Path:
     return Path(__file__).resolve().parent
 
 
-def create_app(db_path: str | None = None, exports_dir: str | None = None) -> Flask:
+def create_app(db_path: str | None = None, exports_dir: str | None = None, layers_dir: str | None = None) -> Flask:
     webapp_dir = _webapp_dir()
     app = Flask(
         __name__,
@@ -68,6 +77,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None) -> Fl
         seed_defaults(repo)
     app.repo = repo  # the one Repository this process uses; see module docstring
     app.exports_dir = Path(exports_dir) if exports_dir is not None else DEFAULT_EXPORTS_DIR
+    app.layers_dir = Path(layers_dir) if layers_dir is not None else DEFAULT_LAYERS_DIR
 
     def _pit_form_options() -> dict:
         return {
@@ -414,6 +424,226 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None) -> Fl
     @app.route("/export/download/<path:filename>")
     def export_download(filename: str):
         return send_from_directory(app.exports_dir, filename, as_attachment=True)
+
+    # ------------------------------------------------------------------
+    # Module 6 -- GIS mapping. Desktop-only: geopandas/rasterio/fiona/
+    # pyproj have no confirmed Chaquopy/Android build path (docs/
+    # GIS_MAPPING.md). Uploaded files are kept exactly as uploaded,
+    # under app.layers_dir/<project>/ (schema.sql's own comment).
+    # ------------------------------------------------------------------
+
+    def _current_project() -> str | None:
+        name = request.args.get("project") or request.form.get("project")
+        projects = [r["name"] for r in repo.list_projects()]
+        if name in projects:
+            return name
+        return projects[0] if projects else None
+
+    @app.route("/gis")
+    def gis_page():
+        project = _current_project()
+        layers = repo.list_gis_layers(project) if project else []
+        maps_dir = app.layers_dir / (project or "") / "maps"
+        maps = sorted(maps_dir.glob("*.png")) if maps_dir.exists() else []
+        return render_template(
+            "gis.html",
+            projects=[r["name"] for r in repo.list_projects()],
+            project=project,
+            epsg_code=repo.get_project_epsg_code(project) if project else None,
+            suggested_epsg=KNOWN_PROJECT_EPSG.get(project) if project else None,
+            layers=layers,
+            blocks=repo.list_blocks() if project else [],
+            maps=[m.name for m in maps],
+        )
+
+    @app.route("/gis/epsg", methods=["POST"])
+    def gis_set_epsg():
+        project = request.form.get("project", "")
+        raw = request.form.get("epsg_code", "").strip()
+        try:
+            repo.set_project_epsg_code(project, int(raw))
+            flash(f"{project}: CRS set to EPSG:{raw}.", "success")
+        except (ValueError, TypeError):
+            flash(f"{raw!r} is not a valid EPSG code (an integer, e.g. 32621).", "error")
+        return redirect(url_for("gis_page", project=project))
+
+    @app.route("/gis/upload", methods=["POST"])
+    def gis_upload():
+        project = request.form.get("project", "")
+        purpose = request.form.get("purpose", "other")
+        upload = request.files.get("file")
+        if not upload or not upload.filename:
+            flash("No file selected.", "error")
+            return redirect(url_for("gis_page", project=project))
+
+        project_dir = app.layers_dir / project
+        project_dir.mkdir(parents=True, exist_ok=True)
+        token = uuid.uuid4().hex[:8]
+        suffix = Path(upload.filename).suffix.lower()
+
+        try:
+            if suffix == ".zip":
+                # A vector layer: a zipped shapefile (.shp + .shx + .dbf +
+                # .prj + optionally .cpg) -- the "associated files which
+                # make it valid" a shapefile actually needs, not just the
+                # .shp alone.
+                extract_dir = project_dir / f"layer_{token}"
+                extract_dir.mkdir()
+                zip_path = extract_dir / upload.filename
+                upload.save(zip_path)
+                with zipfile.ZipFile(zip_path) as zf:
+                    zf.extractall(extract_dir)
+                zip_path.unlink()
+                shp_files = list(extract_dir.glob("*.shp"))
+                if not shp_files:
+                    raise GisError("the uploaded zip has no .shp file in it")
+                file_path = shp_files[0]
+                info = inspect_vector_file(file_path)
+                kind, geometry_type = "vector", info.geometry_type
+                epsg_code = info.epsg_code
+                rel_path = str(file_path.relative_to(app.layers_dir))
+            elif suffix in (".tif", ".tiff"):
+                file_path = project_dir / f"layer_{token}{suffix}"
+                upload.save(file_path)
+                info = inspect_raster_file(file_path)
+                kind, geometry_type = "raster", None
+                epsg_code = info.epsg_code
+                rel_path = str(file_path.relative_to(app.layers_dir))
+            else:
+                flash(f"Unsupported file type {suffix!r} -- upload a zipped shapefile (.zip) or GeoTIFF (.tif).", "error")
+                return redirect(url_for("gis_page", project=project))
+        except GisError as exc:
+            flash(f"Could not use that file: {exc}", "error")
+            return redirect(url_for("gis_page", project=project))
+        except ImportError:
+            # geopandas/rasterio etc. are Desktop-only (requirements-android.txt
+            # deliberately excludes them -- see docs/GIS_MAPPING.md); on Android
+            # this route must say so, not crash with a bare ModuleNotFoundError.
+            flash("GIS Maps needs the Desktop app -- this feature isn't available on Android.", "error")
+            return redirect(url_for("gis_page", project=project))
+
+        repo.add_gis_layer(
+            GisLayer(
+                id=None, project=project, purpose=purpose, kind=kind, file_path=rel_path,
+                display_name=Path(upload.filename).stem, epsg_code=epsg_code, geometry_type=geometry_type,
+                uploaded_at=dt.datetime.now(),
+            )
+        )
+        flash(f"Uploaded {upload.filename!r} (EPSG:{epsg_code}, {kind}).", "success")
+        return redirect(url_for("gis_page", project=project))
+
+    @app.route("/gis/layers/<int:layer_id>/delete", methods=["POST"])
+    def gis_layer_delete(layer_id: int):
+        layer = repo.get_gis_layer(layer_id)
+        if layer:
+            repo.delete_gis_layer(layer_id)
+            flash(f"Removed layer {layer.display_name!r}.", "success")
+        return redirect(url_for("gis_page", project=request.form.get("project", "")))
+
+    @app.route("/gis/generate/pit-grade-map", methods=["POST"])
+    def gis_generate_pit_grade_map():
+        project = request.form.get("project", "")
+        maps_dir = app.layers_dir / project / "maps"
+        maps_dir.mkdir(parents=True, exist_ok=True)
+        out_path = maps_dir / f"pit_grade_map_{dt.datetime.now():%Y%m%d_%H%M%S}.png"
+        try:
+            generate_pit_grade_map(repo, project, app.layers_dir, out_path)
+            flash(f"Generated {out_path.name}.", "success")
+        except GisError as exc:
+            flash(f"Could not generate the map: {exc}", "error")
+        except ImportError:
+            flash("GIS Maps needs the Desktop app -- this feature isn't available on Android.", "error")
+        return redirect(url_for("gis_page", project=project))
+
+    @app.route("/gis/generate/resource-map", methods=["POST"])
+    def gis_generate_resource_map():
+        project = request.form.get("project", "")
+        block_id = request.form.get("block_id", "")
+        maps_dir = app.layers_dir / project / "maps"
+        maps_dir.mkdir(parents=True, exist_ok=True)
+        out_path = maps_dir / f"resource_map_{block_id}_{dt.datetime.now():%Y%m%d_%H%M%S}.png"
+        try:
+            generate_resource_map(repo, project, block_id, app.layers_dir, out_path)
+            flash(f"Generated {out_path.name}.", "success")
+        except GisError as exc:
+            flash(f"Could not generate the map: {exc}", "error")
+        except ImportError:
+            flash("GIS Maps needs the Desktop app -- this feature isn't available on Android.", "error")
+        return redirect(url_for("gis_page", project=project))
+
+    @app.route("/gis/maps/<project>/<path:filename>")
+    def gis_map_file(project: str, filename: str):
+        return send_from_directory(app.layers_dir / project / "maps", filename)
+
+    # ------------------------------------------------------------------
+    # Live pit-location map -- Leaflet + (when reachable) a Google
+    # Satellite basemap. Pure-Python UTM->WGS84 (core.gis.utm_to_wgs84),
+    # no geopandas/pyproj -- the one Module 6 feature that works on
+    # Android too. The basemap imagery itself always needs internet
+    # (satellite tiles cannot be bundled offline at any size); with none,
+    # the page still renders every pit marker and the property boundary
+    # on a plain background. See docs/GIS_MAPPING.md.
+    # ------------------------------------------------------------------
+
+    @app.route("/map")
+    def live_map_page():
+        project = _current_project()
+        return render_template(
+            "live_map.html", projects=[r["name"] for r in repo.list_projects()], project=project,
+            epsg_code=repo.get_project_epsg_code(project) if project else None,
+        )
+
+    @app.route("/map/<project>.geojson")
+    def live_map_data(project: str):
+        epsg_code = repo.get_project_epsg_code(project)
+        features = []
+        if epsg_code is not None:
+            try:
+                zone, northern = epsg_to_utm_zone(epsg_code)
+                for pit in repo.list_pits():
+                    if pit.project != project:
+                        continue
+                    lon, lat = utm_to_wgs84(pit.easting, pit.northing, zone, northern)
+                    _, block_grade, _ = repo.get_pit_aggregates(pit.pit_id)
+                    features.append(
+                        {
+                            "type": "Feature",
+                            "geometry": {"type": "Point", "coordinates": [lon, lat]},
+                            "properties": {"pit_id": pit.pit_id, "grade_g_m3": block_grade, "status": pit.status},
+                        }
+                    )
+                # The property boundary, if the geologist uploaded one --
+                # this part DOES need geopandas (vector reprojection of an
+                # arbitrary polygon isn't reducible to the pure-point
+                # formula above), so it's wrapped to degrade gracefully
+                # rather than crash where geopandas isn't importable.
+                for layer in repo.list_gis_layers(project, purpose="boundary"):
+                    try:
+                        import geopandas as gpd
+
+                        gdf = gpd.read_file(app.layers_dir / layer.file_path).to_crs(epsg=4326)
+                        for geom in gdf.geometry:
+                            features.append(
+                                {"type": "Feature", "geometry": geom.__geo_interface__, "properties": {"layer": layer.display_name}}
+                            )
+                    except ImportError:
+                        pass  # Android: no geopandas -- pit markers alone still render.
+            except GisError:
+                pass
+        return {"type": "FeatureCollection", "features": features}
+
+    # ------------------------------------------------------------------
+    # Module 7 -- BI dashboard (donut/trend/spider/KPI/3D). Plotly is
+    # pure Python: this runs on Android too, unlike Module 6 above.
+    # ------------------------------------------------------------------
+
+    @app.route("/analytics")
+    def analytics_page():
+        project = _current_project()
+        fragments = render_dashboard_fragments(repo, project) if project else []
+        return render_template(
+            "analytics.html", projects=[r["name"] for r in repo.list_projects()], project=project, fragments=fragments,
+        )
 
     # ------------------------------------------------------------------
     # Transparency: the known-defects doc, rendered in-app, not buried.

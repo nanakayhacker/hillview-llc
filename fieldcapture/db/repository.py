@@ -29,7 +29,7 @@ from pathlib import Path
 from core.computations import compute_interval, compute_pit_aggregates, is_fully_assayed
 from core.intercepts import compute_pit_intercepts
 from core.mre import compute_block_estimate
-from core.models import Block, BlockEstimate, IntervalInput, PitHeader, SignificantIntercept
+from core.models import Block, BlockEstimate, GisLayer, IntervalInput, PitHeader, SignificantIntercept
 from core.pit_summary import PitSummary, compute_pit_summary
 from core.validation import (
     ValidationError,
@@ -399,6 +399,20 @@ class Repository:
         return self.conn.execute("SELECT * FROM projects ORDER BY name").fetchall()
 
     @_locked
+    def set_project_epsg_code(self, project_name: str, epsg_code: int) -> None:
+        """The CRS the project's own EASTING/NORTHING/RL were surveyed in --
+        set once, explicitly, by the geologist (see schema.sql's own
+        comment on why this is never guessed from the coordinate
+        magnitudes). Required before any Module 6 reprojection/draping."""
+        self.conn.execute("UPDATE projects SET epsg_code = ? WHERE name = ?", (epsg_code, project_name))
+        self.conn.commit()
+
+    @_locked
+    def get_project_epsg_code(self, project_name: str) -> int | None:
+        row = self.conn.execute("SELECT epsg_code FROM projects WHERE name = ?", (project_name,)).fetchone()
+        return row["epsg_code"] if row else None
+
+    @_locked
     def add_prospect(self, name: str, project_name: str) -> None:
         self.conn.execute(
             "INSERT OR IGNORE INTO prospects (name, project_name) VALUES (?, ?)", (name, project_name)
@@ -425,3 +439,53 @@ class Repository:
         if table not in ("lookup_lithology", "lookup_color", "lookup_zone"):
             raise ValueError(f"not a lookup table: {table!r}")
         return [r["value"] for r in self.conn.execute(f"SELECT value FROM {table} ORDER BY value").fetchall()]
+
+    # ------------------------------------------------------------------
+    # Module 6: GIS layers -- geologist-uploaded vector/raster files, kept
+    # as-is on disk (see schema.sql's own comment); this table is only the
+    # catalogue core/mapping.py reads to know what's available to drape.
+    # ------------------------------------------------------------------
+
+    @_locked
+    def add_gis_layer(self, layer: GisLayer) -> int:
+        cur = self.conn.execute(
+            """INSERT INTO gis_layers
+                   (project, purpose, kind, file_path, display_name, epsg_code, geometry_type, uploaded_at)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (
+                layer.project, layer.purpose, layer.kind, layer.file_path, layer.display_name,
+                layer.epsg_code, layer.geometry_type, layer.uploaded_at.isoformat(),
+            ),
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    @_locked
+    def list_gis_layers(self, project: str, purpose: str | None = None) -> list[GisLayer]:
+        if purpose:
+            rows = self.conn.execute(
+                "SELECT * FROM gis_layers WHERE project = ? AND purpose = ? ORDER BY uploaded_at", (project, purpose)
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM gis_layers WHERE project = ? ORDER BY uploaded_at", (project,)
+            ).fetchall()
+        return [_row_to_gis_layer(r) for r in rows]
+
+    @_locked
+    def get_gis_layer(self, layer_id: int) -> GisLayer | None:
+        row = self.conn.execute("SELECT * FROM gis_layers WHERE id = ?", (layer_id,)).fetchone()
+        return _row_to_gis_layer(row) if row else None
+
+    @_locked
+    def delete_gis_layer(self, layer_id: int) -> None:
+        self.conn.execute("DELETE FROM gis_layers WHERE id = ?", (layer_id,))
+        self.conn.commit()
+
+
+def _row_to_gis_layer(row: sqlite3.Row) -> GisLayer:
+    return GisLayer(
+        id=row["id"], project=row["project"], purpose=row["purpose"], kind=row["kind"],
+        file_path=row["file_path"], display_name=row["display_name"], epsg_code=row["epsg_code"],
+        geometry_type=row["geometry_type"], uploaded_at=dt.datetime.fromisoformat(row["uploaded_at"]),
+    )
