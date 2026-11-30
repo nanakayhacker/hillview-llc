@@ -17,6 +17,17 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!-- Only needed to save an exported workbook to the public Downloads
+         folder on Android 9 (API 28) and below, where that still requires
+         a declared, runtime-granted permission. On Android 10 (API 29,
+         Build.VERSION_CODES.Q) and above, MainActivity's download handler
+         uses MediaStore.Downloads instead, which needs no permission at
+         all, since scoped storage covers it; maxSdkVersion keeps this
+         from even being requested on those newer versions. minSdk is 24,
+         so this still matters for a real, if shrinking, slice of real
+         devices. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+
     <application
         android:name="com.chaquo.python.android.PyApplication"
         android:allowBackup="true"
