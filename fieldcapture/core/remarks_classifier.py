@@ -104,6 +104,17 @@ _TYPO_FIXES: tuple[tuple[str, str], ...] = (
     (r"oobserved", "observed"),
     (r"obeserved", "observed"),
     (r"masrshy", "marshy"),
+    # The next three are real rows missing their first letter (a one-off
+    # transcription/paste slip, not a fuzzy guess -- "elics"/"races" aren't
+    # words on their own, and "ver fined" isn't a size class): found by a
+    # full-dataset audit of all 201 distinct Recovery REMARKS values, where
+    # these were the only ones still falling through to the RECOVERED
+    # default with no particle-size words detected. See docs/DATA_ISSUES.md.
+    (r"^elics of", "relics of"),
+    (r"^elic of", "relic of"),
+    (r"\brelcis of\b", "relics of"),
+    (r"^races of", "traces of"),
+    (r"\bver fined grained\b", "over fine grained"),
 )
 
 
