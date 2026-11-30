@@ -187,3 +187,46 @@ entry exists, so new Asunafu pits can be captured going forward). The
 477 historical rows stay in the old workbook; only the `UPDATED SUMMARY`
 sheet's own roll-up formulas (see item 1) were reverse-engineered for
 Module 2, not this raw per-interval log.
+
+**Follow-up check**: the same workbook's `ASUNAFU COLLAR DATA` sheet
+(145 rows, one per pit -- Easting/Northing/Elevation/Depth/Starting
+Date/Geologist/Landform/Comment) is exactly the pit-header data
+`ASUNAFU SAMPLE DATA_LOGS1` itself is missing, and its 145 Pit IDs match
+`LOGS1`'s 145 Pit IDs exactly (no pit in either sheet without the other)
+-- so a historical importer, if ever built, has everywhere to join from.
+Checking it against `LOGS1` the same way `PITS DATA`'s own TOTAL DEPTH/m
+was checked (item 11) surfaced more of the same real-world pattern:
+
+- 6 pits where `COLLAR DATA!DEPTH` doesn't tally with `max(TO)` from
+  `LOGS1`'s own intervals: `AS012` (6.5 declared vs. 6.6 logged), `AS023`
+  (1.7 vs. 1.6), `AS102`/`AS150` (2.0 vs. 1.9 each), `AS103` (1.9 vs.
+  2.0), `AS116` (5.0 vs. 5.5).
+- `AS054`'s `DEPTH` cell is stored as the text `"2.60"`, not a number
+  (an Excel "number entered as text" slip -- harmless to a human reading
+  the sheet, but it would need an explicit cast before `max_depth_m`
+  could take it, which `check_total_depth_consistency` assumes is
+  already a float).
+- `Landform` has its own drift, distinct from Puruni's -- `"Aluvial"`
+  (missing an L) alongside `"Alluvial"`, and `"Floodplain"`, which isn't
+  in `LANDFORM_OPTIONS` at all (Puruni's real data never produced this
+  value, so the fixed enum was never extended to include it).
+- `COLLAR DATA`'s own free-text `Comment`/`Remarks` vocabulary
+  (`"Pittied and backfilled successfully"`, `"Pitted, Partly Washed"`,
+  `"Depth to bedrock could not be realised due to..."`) doesn't resemble
+  `COMMENTS_OPTIONS` at all -- that enum was built from Puruni's own
+  phrasing (`"Logging completed and pit rehabed"`, etc.) and has no
+  Asunafu-shaped entry a historical import could map onto without
+  inventing one.
+- `LOGS1` itself has no `LITHOLOGY` or `COLOR` columns at all, only
+  `SAMPLE_Type` (Overburden/Gravel/Saprock, with its own case/whitespace
+  drift -- `"saprock"` vs `"Saprock"`, a trailing space on `"Overburden
+  "`/`"Gravel "`), so even with the two sheets joined, there isn't
+  enough historical data to populate both of `IntervalInput`'s required
+  `lithology` and `color` fields without inventing values that were
+  never actually logged.
+
+None of this blocks capturing *new* Asunafu pits going forward through
+the normal UI (which asks for all of this directly) -- it's specifically
+what would need resolving, with the user's own input rather than a
+guess, before any one-way historical backfill of these 477 rows into the
+new schema.
