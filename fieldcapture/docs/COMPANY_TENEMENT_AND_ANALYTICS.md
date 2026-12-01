@@ -262,3 +262,42 @@ pressure): bulk multi-pit paste (parsing several pits' raw logs in one
 submission), an `audit_log` browser UI (the data already exists from
 the collar-edit feature; nothing reads it back yet), a pit-ID quick-
 search control in the nav.
+
+## Bug fix: a newly-initialised project didn't appear in the Pit module
+
+Reported and reproduced directly: `/pits/new`'s own selector is keyed
+by **Prospect**, not Project -- a project with zero prospects is
+invisible there no matter how correctly it was just initialised on the
+`/projects` page. A brand-new project (and, in practice, every project
+created through the Projects module, since nothing else ever added a
+prospect for it automatically) had exactly zero prospects, so it never
+showed up to be selected for pit capture at all -- confirmed by
+inspecting the actual `<option>` elements rendered, not just checking
+that the project's name appeared anywhere on the page (a flash message
+echoing the project name back would have passed that weaker check
+without the bug actually being fixed).
+
+Fixed in two parts:
+- `Repository.add_project` now guarantees at least one prospect exists
+  for the project it just wrote, defaulting to a prospect named after
+  the project itself -- the one write path every route that creates or
+  updates a project goes through, so "initialise a project -> it's
+  immediately pickable in the Pit module" needs no separate manual
+  step. `db/seed.py`'s own two-phase seeding (add the project, then add
+  its real named prospect) passes `ensure_default_prospect=False` on
+  its project-creation call, so the two real seeded projects don't end
+  up with a redundant same-named prospect alongside their real one --
+  a real regression caught while building this fix and covered by its
+  own test (`test_seed_defaults_does_not_get_duplicate_prospects`).
+- A startup self-heal (`Repository._repair_projects_with_no_prospect`,
+  run every time the app starts, not just once) finds and fixes any
+  project already sitting in an existing database with zero prospects
+  -- including ones created before this fix existed, so a geologist's
+  already-running app repairs itself the next time it starts, with no
+  manual step and no data migration script to run by hand.
+
+`/pits/new` and `/pits/paste`'s own Prospect dropdowns also now show
+the project's company, not just its name (e.g. "Acme Mining / Hopeful
+Hill / Hopeful Hill"), so the Company <-> Project <-> Prospect chain
+the Projects module sets up is visibly, not just functionally, in sync
+with the Pit module.

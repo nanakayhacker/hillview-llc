@@ -35,7 +35,7 @@ ZONE_OPTIONS: tuple[str, ...] = ("OVERBURDEN", "ORE", "CLAY", "SAPROLITE", "SAPR
 
 def seed_defaults(repo: Repository) -> None:
     for name, prefix, country in PROJECTS:
-        repo.add_project(name, prefix, country=country)
+        repo.add_project(name, prefix, country=country, ensure_default_prospect=False)
     for name, project in PROSPECTS:
         repo.add_prospect(name, project)
     for value in LITHOLOGY_OPTIONS:

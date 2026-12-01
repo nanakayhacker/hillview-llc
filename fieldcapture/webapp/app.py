@@ -125,9 +125,17 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
 
     def _pit_form_options() -> dict:
         eligible = _data_capture_eligible_project_names()
+        all_projects = repo.list_projects()
         return {
-            "projects": repo.list_projects(),
+            "projects": all_projects,
             "prospects": [p for p in repo.list_prospects() if p["project_name"] in eligible],
+            # So the Pit module's own selector can show which company a
+            # project belongs to, not just the project name -- the
+            # Projects module and the Pit module read from the exact
+            # same `projects` table, so this is always in sync with
+            # whatever was just initialised there, with no separate
+            # refresh step.
+            "project_company_by_name": {p["name"]: p["company"] for p in all_projects},
             "landform_options": LANDFORM_OPTIONS,
             "comments_options": COMMENTS_OPTIONS,
             "pit_type_options": PIT_TYPE_OPTIONS,

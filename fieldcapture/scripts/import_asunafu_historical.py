@@ -223,7 +223,7 @@ def _build_intervals(pit_id: str, log_rows: list[dict]) -> tuple[list[IntervalIn
 
 
 def import_asunafu_historical(repo: Repository, workbook_path: Path = WORKBOOK_PATH) -> ImportReport:
-    repo.add_project(PROJECT_NAME, PROJECT_PIT_PREFIX, country="Ghana")
+    repo.add_project(PROJECT_NAME, PROJECT_PIT_PREFIX, country="Ghana", ensure_default_prospect=False)
     repo.add_prospect(PROSPECT_NAME, PROJECT_NAME)
 
     collar_rows = _load_sheet_rows(workbook_path, "ASUNAFU COLLAR DATA")
