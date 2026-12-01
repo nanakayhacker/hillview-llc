@@ -9,7 +9,7 @@ import datetime as dt
 import pytest
 
 gpd = pytest.importorskip("geopandas")
-from shapely.geometry import Polygon, Point  # noqa: E402
+from shapely.geometry import MultiPolygon, Point, Polygon  # noqa: E402
 
 from core.gis import GisError
 from core.models import GisLayer, IntervalInput, MreTarget, PitHeader
@@ -77,6 +77,46 @@ def test_pits_in_boundary_keeps_only_pits_inside_the_polygon(tmp_path):
     layer = _boundary_layer(tmp_path)
     kept = pits_in_boundary(repo, "Puruni 3 Blocks", layer, tmp_path)
     assert [p.pit_id for p in kept] == ["PRN001"]
+
+
+def test_pits_in_boundary_and_block_grid_work_with_a_real_multipolygon_boundary(tmp_path):
+    """Module 4B's own most safety-critical geometry use -- deciding
+    which pits a resource estimate is scoped to -- must work correctly
+    for a disjoint, multi-part target boundary (e.g. two separate
+    alluvial splays reported as one target), not just a single simple
+    Polygon. shapely's `.contains()` on a MultiPolygon (and on the
+    `union_all()` of several Polygon/MultiPolygon features together)
+    already handles this correctly by construction; this proves it with
+    a real two-part boundary rather than assuming it."""
+    part_a = Polygon([(500000, 6000000), (500100, 6000000), (500100, 6000100), (500000, 6000100)])
+    part_b = Polygon([(501000, 6001000), (501100, 6001000), (501100, 6001100), (501000, 6001100)])
+    multi_boundary = MultiPolygon([part_a, part_b])
+
+    shp_dir = tmp_path / "multi_boundary_shp"
+    shp_dir.mkdir()
+    gpd.GeoDataFrame({"n": ["target"]}, geometry=[multi_boundary], crs=f"EPSG:{EPSG}").to_file(
+        shp_dir / "boundary.shp"
+    )
+    layer = GisLayer(
+        id=None, project="Puruni 3 Blocks", purpose="block", kind="vector",
+        file_path="multi_boundary_shp/boundary.shp", display_name="Multi-part target boundary",
+        epsg_code=EPSG, geometry_type="MultiPolygon", uploaded_at=dt.datetime.now(),
+    )
+    repo = _repo_with_pits(tmp_path, [
+        ("PRN001", 500050, 6000050),  # inside part A
+        ("PRN002", 501050, 6001050),  # inside part B
+        ("PRN003", 502000, 6002000),  # in neither part -- must be excluded
+        ("PRN004", 500550, 6000550),  # in the gap BETWEEN the two parts -- must be excluded
+    ])
+
+    kept = pits_in_boundary(repo, "Puruni 3 Blocks", layer, tmp_path)
+    assert sorted(p.pit_id for p in kept) == ["PRN001", "PRN002"]
+
+    centers = generate_block_grid(layer, tmp_path, target_epsg=EPSG, block_size_m=BLOCK_SIZE_M)
+    assert len(centers) == 2 * 25  # 100m/20m = 5x5 blocks in EACH of the two disjoint 100m x 100m parts
+    # no block center falls in the empty gap between the two parts
+    assert all((500000 <= x <= 500100 and 6000000 <= y <= 6000100) or
+               (501000 <= x <= 501100 and 6001000 <= y <= 6001100) for x, y in centers)
 
 
 def test_samples_from_pits_excludes_overburden_and_keeps_only_significant_interval(tmp_path):

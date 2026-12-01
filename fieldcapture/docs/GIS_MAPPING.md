@@ -88,6 +88,93 @@ upload against a real frozen build (the exact gap
 `test_real_pyinstaller_build_serves_a_real_page` alone never exercised,
 since hitting `/` needs none of this).
 
+### Supported vector formats: not ESRI Shapefile only
+
+Direct user request: every upload path here must accept MapInfo files
+(`.tab` and `.mif`/`.mid`) alongside ESRI Shapefiles, and must accept a
+single/multi-part mix of a geometry (Polygon next to MultiPolygon, e.g.
+a tenement boundary with a disjoint exclusion area, or a target split
+across two separate alluvial splays) -- not reject it as "mixed".
+
+Two real, distinct things were true here, found by testing rather than
+assumed:
+
+- **Reading a MapInfo file already worked, with zero code changes.**
+  `inspect_vector_file` calls `geopandas.read_file`, which is GDAL/OGR-
+  backed, and GDAL's own "MapInfo File" driver already handles both the
+  native `.tab`/`.dat`/`.map`/`.id` bundle and the plain-text `.mif`/
+  `.mid` interchange pair. Confirmed directly (`tests/test_gis.py`'s
+  `test_inspect_vector_file_reads_mapinfo_files`) -- this was a real
+  test of existing behaviour, not a fix.
+- **The web upload routes had a real, confirmed gap**: after extracting
+  an uploaded `.zip`, `/gis/upload` and the geological repository's own
+  upload route both hardcoded looking for `*.shp` only
+  (`shp_files = extract_dir.glob("*.shp"); if not shp_files: raise
+  GisError(...)`) -- so a zipped MapInfo `.tab` bundle, which has no
+  `.shp` inside at all, was wrongly rejected with "the uploaded zip has
+  no .shp file in it" even though GDAL could read the `.tab` file
+  perfectly well. Fixed with a shared `_find_extracted_vector_file`
+  helper (`webapp/app.py`) that looks for `*.shp`, else `*.tab`, else
+  `*.mif`, in that priority order -- used by both upload routes (they'd
+  been carrying duplicated copies of the same zip-extraction logic).
+- **`inspect_vector_file`'s own geometry-type check was too strict.**
+  It used to reject any file whose features weren't all the exact same
+  `geom_type` string, which wrongly caught the ordinary real-world case
+  of a Polygon feature next to a MultiPolygon one in the same file --
+  confirmed directly with a real geopandas-written shapefile mixing
+  both, which round-trips as `{"Polygon", "MultiPolygon"}` from
+  `gdf.geometry.geom_type`. Fixed via `_geometry_family`: `{Polygon,
+  MultiPolygon}`, `{LineString, MultiLineString}`, and `{Point,
+  MultiPoint}` are now recognised as the same underlying geometry's
+  single- and multi-part forms, not an incompatible mix -- a genuinely
+  incompatible mix (e.g. Point next to Polygon) is still rejected, per
+  `tests/test_gis.py`'s own pre-existing
+  `test_inspect_vector_file_rejects_mixed_geometry_types`.
+
+This fix lives in the shared validation/upload layer (`core/gis.py`,
+`webapp/app.py`), so it covers every module that goes through it, not
+just the one it was first reported against:
+
+- **Module 6 GIS Maps** (`/gis/upload`) -- fixed directly, as above.
+- **Geological Repository** (its own upload route) -- fixed directly,
+  as above; it had its own duplicated copy of the same zip-extraction
+  bug.
+- **Module 4B Geospatial MRE** -- has no upload route of its own at all
+  (`webapp/app.py`'s `mre_target_new` only *lists* existing `gis_layers`
+  rows with `purpose="block"` for the geologist to pick a target
+  boundary from -- see `db/schema.sql`'s own comment on why it reuses
+  Module 6's catalogue instead of a second upload mechanism), so it is
+  covered automatically. Its own most safety-critical geometry use --
+  `core/mre_geospatial.py`'s point-in-polygon pit filtering and 20m x
+  20m block-grid generation, which decide which pits a resource
+  estimate is even scoped to -- is additionally confirmed correct for a
+  real, disjoint two-part MultiPolygon target boundary
+  (`tests/test_mre_geospatial.py`'s
+  `test_pits_in_boundary_and_block_grid_work_with_a_real_multipolygon_boundary`):
+  pits in either part are kept, pits in the empty gap between the two
+  parts are excluded, and the block grid only populates inside the
+  parts, never the gap.
+
+Also confirmed correct, with real rendered-map/real-GeoJSON tests, not
+just assumed from the underlying libraries' reputations:
+
+- `core/mapping.py`'s `generate_pit_grade_map` and `generate_resource_map`
+  render real images with a MultiPolygon boundary/block layer and a
+  MultiLineString contour layer respectively (`tests/test_mapping.py`) --
+  geopandas/matplotlib's own `.plot()` already handles multi-part
+  geometries the same as single-part ones.
+- The live-map `.geojson` endpoint serializes a MultiPolygon boundary
+  layer correctly (both disjoint parts present in the output)
+  (`tests/test_webapp_gis.py`'s
+  `test_live_map_geojson_serializes_a_multipolygon_boundary_layer_correctly`)
+  -- shapely's own `__geo_interface__` protocol, which every GeoJSON-
+  producing route here uses, already serializes multi-part geometries
+  correctly.
+- `generate_target_resource_map` (Module 4B's own map) was not
+  separately re-tested with a multi-part fixture, since it shares the
+  exact same `_load_layer_gdf`/`.plot()` machinery already proven above
+  -- flagged here rather than silently assumed covered.
+
 ### Workflow
 
 1. **Set the project's CRS once** (`/gis/epsg`): an EPSG code, e.g.

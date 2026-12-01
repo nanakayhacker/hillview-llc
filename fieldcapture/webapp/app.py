@@ -114,6 +114,36 @@ def _import_error_message(feature: str, exc: Exception) -> str:
     )
 
 
+_VECTOR_GLOB_PRIORITY: tuple[str, ...] = ("*.shp", "*.tab", "*.mif")
+
+
+def _find_extracted_vector_file(extract_dir: Path) -> Path:
+    """Finds the one vector file a zipped upload actually contains, in
+    priority order: an ESRI shapefile's own `.shp` first (the original,
+    still most common case), else a MapInfo native `.tab` bundle, else
+    a MapInfo plain-text `.mif` (its companion `.mid` is expected right
+    alongside it in the same zip -- GDAL's "MapInfo File" driver reads
+    it automatically when both land in the same directory, exactly
+    like `.shp`'s own `.shx`/`.dbf`/`.prj` siblings). Confirmed directly
+    that `core.gis.inspect_vector_file` already reads both `.tab` and
+    `.mif` correctly via GDAL's own MapInfo driver with no changes
+    needed there -- this is the one real gap: this route used to look
+    for `*.shp` only, so a zipped MapInfo file (no `.shp` inside at
+    all) was wrongly rejected as "the uploaded zip has no .shp file in
+    it" even though it was perfectly readable. Raises GisError, the one
+    exception type every upload route already handles, if none of the
+    three are present."""
+    for pattern in _VECTOR_GLOB_PRIORITY:
+        matches = list(extract_dir.glob(pattern))
+        if matches:
+            return matches[0]
+    raise GisError(
+        "the uploaded zip has no .shp, .tab or .mif file in it -- zip a shapefile "
+        "(.shp/.shx/.dbf/.prj), a MapInfo TAB bundle (.tab/.dat/.map/.id), or a MapInfo "
+        "MIF/MID pair (.mif/.mid) together and try again"
+    )
+
+
 def _webapp_dir() -> Path:
     """This file's own directory (holding `templates/`/`static/`), whether
     running from source or from inside a PyInstaller-frozen bundle.
@@ -624,10 +654,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                 with zipfile.ZipFile(zip_path) as zf:
                     zf.extractall(extract_dir)
                 zip_path.unlink()
-                shp_files = list(extract_dir.glob("*.shp"))
-                if not shp_files:
-                    raise GisError("the uploaded zip has no .shp file in it")
-                file_path = shp_files[0]
+                file_path = _find_extracted_vector_file(extract_dir)
                 info = inspect_vector_file(file_path)
                 kind, geometry_type = "vector", info.geometry_type
                 epsg_code = info.epsg_code
@@ -640,13 +667,17 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                 epsg_code = info.epsg_code
                 rel_path = str(file_path.relative_to(app.layers_dir))
             else:
-                flash(f"Unsupported file type {suffix!r} -- upload a zipped shapefile (.zip) or GeoTIFF (.tif).", "error")
+                flash(
+                    f"Unsupported file type {suffix!r} -- upload a zipped shapefile, MapInfo file (.tab/.mif), "
+                    "or a GeoTIFF (.tif).",
+                    "error",
+                )
                 return redirect(url_for("geology_repository_page", country=country))
         except GisError as exc:
             flash(f"Could not use that file: {exc}", "error")
             return redirect(url_for("geology_repository_page", country=country))
         except zipfile.BadZipFile:
-            flash(f"{upload.filename!r} is not a valid zip file -- zip the .shp/.shx/.dbf/.prj files together and try again.", "error")
+            flash(f"{upload.filename!r} is not a valid zip file -- zip your vector file's own set of associated files (.shp/.shx/.dbf/.prj, or a MapInfo .tab/.mif bundle) together and try again.", "error")
             return redirect(url_for("geology_repository_page", country=country))
         except ImportError as exc:
             flash(_import_error_message("The geological repository", exc), "error")
@@ -1261,10 +1292,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                 with zipfile.ZipFile(zip_path) as zf:
                     zf.extractall(extract_dir)
                 zip_path.unlink()
-                shp_files = list(extract_dir.glob("*.shp"))
-                if not shp_files:
-                    raise GisError("the uploaded zip has no .shp file in it")
-                file_path = shp_files[0]
+                file_path = _find_extracted_vector_file(extract_dir)
                 info = inspect_vector_file(file_path)
                 kind, geometry_type = "vector", info.geometry_type
                 epsg_code = info.epsg_code
@@ -1277,7 +1305,11 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                 epsg_code = info.epsg_code
                 rel_path = str(file_path.relative_to(app.layers_dir))
             else:
-                flash(f"Unsupported file type {suffix!r} -- upload a zipped shapefile (.zip) or GeoTIFF (.tif).", "error")
+                flash(
+                    f"Unsupported file type {suffix!r} -- upload a zipped shapefile, MapInfo file (.tab/.mif), "
+                    "or a GeoTIFF (.tif).",
+                    "error",
+                )
                 return redirect(url_for("gis_page", project=project))
         except GisError as exc:
             flash(f"Could not use that file: {exc}", "error")
@@ -1287,7 +1319,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             # clicking the real Upload button against a malformed file
             # in a real browser and watching it crash uncaught into a
             # raw 500 instead of this clean message.
-            flash(f"{upload.filename!r} is not a valid zip file -- zip the .shp/.shx/.dbf/.prj files together and try again.", "error")
+            flash(f"{upload.filename!r} is not a valid zip file -- zip your vector file's own set of associated files (.shp/.shx/.dbf/.prj, or a MapInfo .tab/.mif bundle) together and try again.", "error")
             return redirect(url_for("gis_page", project=project))
         except ImportError as exc:
             # geopandas/rasterio etc. are Desktop-only (requirements-android.txt

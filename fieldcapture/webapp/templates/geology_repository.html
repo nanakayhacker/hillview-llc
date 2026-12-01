@@ -30,7 +30,7 @@
   <form method="post" action="{{ url_for('geology_repository_upload') }}" enctype="multipart/form-data">
     <input type="hidden" name="country" value="{{ country }}">
     <div class="field">
-      <label for="file">File (.zip of a shapefile, or .tif/.tiff)</label>
+      <label for="file">File (.zip of a shapefile or MapInfo .tab/.mif file, or .tif/.tiff)</label>
       <input type="file" name="file" id="file" accept=".zip,.tif,.tiff" required>
     </div>
     <button type="submit">Upload</button>
