@@ -313,6 +313,44 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             summary=summary,
         )
 
+    @app.route("/pits/<pit_id>/edit", methods=["GET", "POST"])
+    def pit_edit(pit_id: str):
+        pit = repo.get_pit(pit_id)
+        if pit is None:
+            flash(f"No such pit {pit_id!r}.", "error")
+            return redirect(url_for("dashboard"))
+        options = _pit_form_options()
+        if request.method == "POST":
+            try:
+                updates = {
+                    "easting": float(request.form["easting"]),
+                    "northing": float(request.form["northing"]),
+                    "rl": float(request.form["rl"]),
+                    "logger": request.form["logger"],
+                    "date": dt.date.fromisoformat(request.form["date"]),
+                    "landform": request.form["landform"],
+                    "comments": request.form["comments"],
+                    "pit_condition": request.form.get("pit_condition") or None,
+                    "pit_type": request.form.get("pit_type") or None,
+                    "max_depth_m": float(request.form["max_depth_m"]),
+                }
+            except (ValueError, KeyError) as exc:
+                flash(f"Could not save: {exc}", "error")
+                return render_template("pit_edit.html", pit=pit, form=request.form, **options)
+            errors = repo.update_pit_header(pit_id, updates)
+            if errors:
+                flash("; ".join(e.message for e in errors), "error")
+                return render_template("pit_edit.html", pit=pit, form=request.form, **options)
+            flash(f"Pit {pit_id} collar data updated.", "success")
+            return redirect(url_for("pit_detail", pit_id=pit_id))
+        form = {
+            "easting": pit.easting, "northing": pit.northing, "rl": pit.rl, "logger": pit.logger,
+            "date": pit.date.isoformat(), "landform": pit.landform, "comments": pit.comments,
+            "pit_condition": pit.pit_condition or "", "pit_type": pit.pit_type or "",
+            "max_depth_m": pit.max_depth_m,
+        }
+        return render_template("pit_edit.html", pit=pit, form=form, **options)
+
     @app.route("/pits/<pit_id>/complete", methods=["POST"])
     def pit_complete(pit_id: str):
         issues = repo.check_pit_total_depth(pit_id)

@@ -13,7 +13,7 @@
 
 <div class="grid-2">
   <div class="card">
-    <h3>Collar</h3>
+    <h3>Collar <a href="{{ url_for('pit_edit', pit_id=pit.pit_id) }}" class="btn-small">Edit</a></h3>
     <table>
       <tr><td>Easting</td><td>{{ pit.easting }}</td></tr>
       <tr><td>Northing</td><td>{{ pit.northing }}</td></tr>

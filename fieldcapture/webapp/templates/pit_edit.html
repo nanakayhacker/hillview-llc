@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Edit {{ pit.pit_id }}{% endblock %}
+{% block content %}
+<h1>Edit {{ pit.pit_id }} -- Collar</h1>
+<p class="muted">Project / Prospect / Planned intervals are not editable here -- they are fixed at pit
+  initialisation. Max Depth can be edited, but never below this pit's own already-logged max(TO).</p>
+
+<div class="card">
+<form method="post" action="{{ url_for('pit_edit', pit_id=pit.pit_id) }}">
+  <div class="grid-2">
+    <div class="field"><label for="easting">Easting</label>
+      <input type="number" step="any" name="easting" id="easting" value="{{ form.get('easting','') }}" required></div>
+    <div class="field"><label for="northing">Northing</label>
+      <input type="number" step="any" name="northing" id="northing" value="{{ form.get('northing','') }}" required></div>
+  </div>
+  <div class="grid-2">
+    <div class="field"><label for="rl">RL (elevation)</label>
+      <input type="number" step="any" name="rl" id="rl" value="{{ form.get('rl','') }}" required></div>
+    <div class="field"><label for="date">Date (pit initialised for washing)</label>
+      <input type="date" name="date" id="date" value="{{ form.get('date','') }}" required></div>
+  </div>
+  <div class="grid-2">
+    <div class="field"><label for="max_depth_m">Max Depth (m)</label>
+      <input type="number" step="0.01" min="0.01" name="max_depth_m" id="max_depth_m" value="{{ form.get('max_depth_m','') }}" required></div>
+    <div class="field"><label for="logger">Logger / Geologist</label>
+      <input type="text" name="logger" id="logger" value="{{ form.get('logger','') }}" required></div>
+  </div>
+
+  <div class="grid-2">
+    <div class="field"><label for="landform">Landform</label>
+      <select name="landform" id="landform" required>
+        {% for opt in landform_options %}<option value="{{ opt }}" {{ "selected" if form.get("landform")==opt }}>{{ opt }}</option>{% endfor %}
+      </select></div>
+    <div class="field"><label for="comments">Comments (pit status)</label>
+      <select name="comments" id="comments" required>
+        {% for opt in comments_options %}<option value="{{ opt }}" {{ "selected" if form.get("comments")==opt }}>{{ opt }}</option>{% endfor %}
+      </select></div>
+  </div>
+
+  <div class="grid-2">
+    <div class="field"><label for="pit_type">Type</label>
+      <select name="pit_type" id="pit_type">
+        <option value="">-- none --</option>
+        {% for opt in pit_type_options %}<option value="{{ opt }}" {{ "selected" if form.get("pit_type")==opt }}>{{ opt }}</option>{% endfor %}
+      </select></div>
+    <div class="field"><label for="pit_condition">Pit Condition</label>
+      <select name="pit_condition" id="pit_condition">
+        <option value="">-- none --</option>
+        {% for opt in pit_condition_options %}<option value="{{ opt }}" {{ "selected" if form.get("pit_condition")==opt }}>{{ opt }}</option>{% endfor %}
+      </select></div>
+  </div>
+
+  <button type="submit">Save collar data</button>
+  <a href="{{ url_for('pit_detail', pit_id=pit.pit_id) }}" class="btn-small btn-secondary">Cancel</a>
+</form>
+</div>
+{% endblock %}

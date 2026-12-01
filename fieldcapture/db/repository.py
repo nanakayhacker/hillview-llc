@@ -153,6 +153,72 @@ class Repository:
         )
 
     @_locked
+    def update_pit_header(self, pit_id: str, updates: dict) -> list[ValidationError]:
+        """Edits an existing pit's collar/header fields -- easting,
+        northing, rl, logger, date, landform, comments, pit_condition,
+        pit_type, max_depth_m. Deliberately NOT editable here: `pit_id`
+        (the identity every other table's foreign key points at),
+        `project`/`prospect` (would silently orphan this pit's own
+        pit-ID prefix from its new project) and `planned_intervals`
+        (a one-time capture-workflow parameter, not a collar fact).
+
+        Returns a list of ValidationErrors (empty = saved) rather than
+        raising, same convention as every other write path here. Every
+        changed field is written to `audit_log`, and a `max_depth_m`
+        edit is rejected outright if it would drop below this pit's own
+        already-logged max(TO) -- the same Total Depth consistency rule
+        `core.validation.check_total_depth_consistency` already enforces
+        at capture time, now enforced symmetrically on edit."""
+        current = self.get_pit(pit_id)
+        if current is None:
+            return [ValidationError(field="pit_id", pit_id=pit_id, message=f"No such pit {pit_id!r}")]
+
+        editable = {
+            "easting", "northing", "rl", "logger", "date", "landform", "comments",
+            "pit_condition", "pit_type", "max_depth_m",
+        }
+        unknown = set(updates) - editable
+        if unknown:
+            return [ValidationError(field=f, message=f"{f!r} is not an editable collar field") for f in sorted(unknown)]
+
+        if "max_depth_m" in updates:
+            logged_max_to = max(
+                (r["to_m"] for r in self.conn.execute("SELECT to_m FROM intervals WHERE pit_id = ?", (pit_id,)).fetchall()),
+                default=0.0,
+            )
+            if updates["max_depth_m"] < logged_max_to:
+                return [ValidationError(
+                    field="max_depth_m", pit_id=pit_id,
+                    message=(
+                        f"Max Depth ({updates['max_depth_m']:g}) cannot be set below this pit's own "
+                        f"already-logged max(TO) ({logged_max_to:g})."
+                    ),
+                )]
+
+        changed = {}
+        for field, new_value in updates.items():
+            old_value = getattr(current, field)
+            old_str = old_value.isoformat() if isinstance(old_value, dt.date) else old_value
+            new_str = new_value.isoformat() if isinstance(new_value, dt.date) else new_value
+            if old_str != new_str:
+                changed[field] = (old_str, new_str)
+        if not changed:
+            return []
+
+        set_clause = ", ".join(f"{f} = ?" for f in changed)
+        params = [v[1] for v in changed.values()] + [pit_id]
+        self.conn.execute(f"UPDATE pits SET {set_clause} WHERE pit_id = ?", params)
+        now = dt.datetime.now(dt.timezone.utc).isoformat()
+        for field, (old_value, new_value) in changed.items():
+            self.conn.execute(
+                "INSERT INTO audit_log (pit_id, field, old_value, new_value, user, at) VALUES (?,?,?,?,?,?)",
+                (pit_id, field, str(old_value) if old_value is not None else None,
+                 str(new_value) if new_value is not None else None, None, now),
+            )
+        self.conn.commit()
+        return []
+
+    @_locked
     def get_pit_aggregates(self, pit_id: str) -> tuple[float | None, float | None, float | None]:
         row = self.conn.execute(
             "SELECT pit_washed_grade_g_m3, pit_block_grade_g_m3, bulk_block_grade_g_t FROM pits WHERE pit_id=?",
