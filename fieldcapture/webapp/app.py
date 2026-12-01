@@ -427,23 +427,20 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             stage = row["tenement_stage"]
             color = TENEMENT_STAGE_COLORS.get(stage, "#9CA3AF")
             for layer in repo.list_gis_layers(project, purpose="boundary"):
-                try:
-                    import geopandas as gpd
-
-                    gdf = gpd.read_file(app.layers_dir / layer.file_path).to_crs(epsg=4326)
-                    for geom in gdf.geometry:
-                        features.append(
-                            {
-                                "type": "Feature", "geometry": geom.__geo_interface__,
-                                "properties": {
-                                    "project": project, "tenement_stage": stage,
-                                    "tenement_stage_label": TENEMENT_STAGE_LABELS.get(stage, "-- not set --"),
-                                    "color": color,
-                                },
-                            }
-                        )
-                except ImportError:
-                    pass  # Android: no geopandas -- the portfolio list still renders without the map.
+                gdf = _read_layer_as_wgs84(layer)
+                if gdf is None:
+                    continue
+                for geom in gdf.geometry:
+                    features.append(
+                        {
+                            "type": "Feature", "geometry": geom.__geo_interface__,
+                            "properties": {
+                                "project": project, "tenement_stage": stage,
+                                "tenement_stage_label": TENEMENT_STAGE_LABELS.get(stage, "-- not set --"),
+                                "color": color,
+                            },
+                        }
+                    )
         return {"type": "FeatureCollection", "features": features}
 
     # ------------------------------------------------------------------
@@ -579,33 +576,27 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
     def geology_repository_data(country: str):
         features = []
         for layer in repo.list_country_geology_layers(country):
-            try:
-                import geopandas as gpd
-
-                gdf = gpd.read_file(app.layers_dir / layer.file_path).to_crs(epsg=4326)
-                for geom in gdf.geometry:
-                    features.append(
-                        {"type": "Feature", "geometry": geom.__geo_interface__,
-                         "properties": {"layer": layer.display_name, "role": "base_geology"}}
-                    )
-            except ImportError:
-                pass
+            gdf = _read_layer_as_wgs84(layer)
+            if gdf is None:
+                continue
+            for geom in gdf.geometry:
+                features.append(
+                    {"type": "Feature", "geometry": geom.__geo_interface__,
+                     "properties": {"layer": layer.display_name, "role": "base_geology"}}
+                )
 
         project = request.args.get("project")
         if project and project in [r["name"] for r in repo.list_projects(country=country)]:
             # the project's own boundary, overlaid on the country's base layer
             for layer in repo.list_gis_layers(project, purpose="boundary"):
-                try:
-                    import geopandas as gpd
-
-                    gdf = gpd.read_file(app.layers_dir / layer.file_path).to_crs(epsg=4326)
-                    for geom in gdf.geometry:
-                        features.append(
-                            {"type": "Feature", "geometry": geom.__geo_interface__,
-                             "properties": {"layer": layer.display_name, "role": "project_boundary", "project": project}}
-                        )
-                except ImportError:
-                    pass
+                gdf = _read_layer_as_wgs84(layer)
+                if gdf is None:
+                    continue
+                for geom in gdf.geometry:
+                    features.append(
+                        {"type": "Feature", "geometry": geom.__geo_interface__,
+                         "properties": {"layer": layer.display_name, "role": "project_boundary", "project": project}}
+                    )
             # the agent's own loop: pull this project's pit log data, if
             # it has real logged coordinates, straight onto the same map --
             # the same CRS auto-detection the live map and GIS pages use.
@@ -947,6 +938,30 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         except GisError:
             return None
 
+    def _read_layer_as_wgs84(layer):
+        """Reads one catalogued vector layer and reprojects it to
+        WGS84, for the live map / portfolio / geological repository
+        .geojson endpoints. Returns None on ANY failure -- not just
+        ImportError (Android, no geopandas) -- so one unreadable layer
+        (a file moved/deleted by hand, a transient Windows file-sharing
+        lock on a just-extracted shapefile, a corrupt upload that
+        slipped past upload-time validation) skips gracefully instead
+        of raising uncaught out of a JSON endpoint. That gap was a real,
+        reproduced bug: the uncaught exception 500'd the whole
+        .geojson response, and every one of these pages' own client-
+        side JS swallows a failed fetch silently -- from the geologist's
+        side, an uploaded layer that fails to read this way looked
+        exactly like "nothing is visualized," with no error anywhere."""
+        try:
+            import geopandas as gpd
+
+            return gpd.read_file(app.layers_dir / layer.file_path).to_crs(epsg=4326)
+        except Exception:
+            # ImportError (Android, no geopandas) and every other read
+            # failure are handled identically here: every call site just
+            # skips this one layer either way.
+            return None
+
     @app.route("/gis")
     def gis_page():
         project = _current_project()
@@ -1155,19 +1170,17 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                 # this part DOES need geopandas (vector reprojection of an
                 # arbitrary polygon isn't reducible to the pure-point
                 # formula above), so it's wrapped to degrade gracefully
-                # rather than crash where geopandas isn't importable.
+                # rather than crash where geopandas isn't importable, or
+                # the file can't be read for any other reason.
                 for layer in repo.list_gis_layers(project, purpose="boundary"):
-                    try:
-                        import geopandas as gpd
-
-                        gdf = gpd.read_file(app.layers_dir / layer.file_path).to_crs(epsg=4326)
-                        for geom in gdf.geometry:
-                            features.append(
-                                {"type": "Feature", "geometry": geom.__geo_interface__,
-                                 "properties": {"layer": layer.display_name, "project": project}}
-                            )
-                    except ImportError:
-                        pass  # Android: no geopandas -- pit markers alone still render.
+                    gdf = _read_layer_as_wgs84(layer)
+                    if gdf is None:
+                        continue
+                    for geom in gdf.geometry:
+                        features.append(
+                            {"type": "Feature", "geometry": geom.__geo_interface__,
+                             "properties": {"layer": layer.display_name, "project": project}}
+                        )
             except GisError:
                 pass
         return {"type": "FeatureCollection", "features": features}

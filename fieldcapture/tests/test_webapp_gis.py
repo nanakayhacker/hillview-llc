@@ -276,3 +276,30 @@ def test_geology_repository_upload_handles_a_malformed_zip_without_crashing(app_
     )
     assert resp.status_code == 200
     assert b"is not a valid zip file" in resp.data
+
+
+def test_live_map_geojson_skips_an_unreadable_boundary_layer_instead_of_crashing(app_and_client):
+    """Real bug, found by reasoning about the Windows report "uploaded
+    file not visualized" and confirmed directly: a catalogued layer
+    whose on-disk file can no longer be read (moved, deleted, locked,
+    corrupted after the fact) used to crash this whole .geojson
+    endpoint with an unhandled 500 -- and the page's own client-side JS
+    swallowed that fetch failure completely silently, so nothing ever
+    appeared on the map with no error anywhere."""
+    from core.models import GisLayer
+    import datetime as dt
+
+    app, client = app_and_client
+    _seed_real_pit(app)
+    app.repo.set_project_epsg_code("Puruni 3 Blocks", 32621)
+    app.repo.add_gis_layer(GisLayer(
+        id=None, project="Puruni 3 Blocks", purpose="boundary", kind="vector",
+        file_path="Puruni 3 Blocks/missing/boundary.shp", display_name="boundary",
+        epsg_code=32621, geometry_type="Polygon", uploaded_at=dt.datetime.now(),
+    ))
+    resp = client.get("/map/Puruni 3 Blocks.geojson")
+    assert resp.status_code == 200
+    geojson = json.loads(resp.data)
+    # the pit point still renders even though the boundary layer couldn't be read
+    assert len(geojson["features"]) == 1
+    assert geojson["features"][0]["properties"]["pit_id"] == "PRN001"

@@ -25,6 +25,7 @@
   </form>
 </div>
 
+<div id="map-error" class="flash flash-error" style="display:none;margin-bottom:10px;"></div>
 <div id="live-map" style="height:65vh;border:1px solid var(--border);border-radius:8px;"></div>
 
 <div class="card" style="margin-top:12px;">
@@ -84,10 +85,24 @@
     });
   }
 
+  // A failed fetch here used to be swallowed completely silently --
+  // from the geologist's side, an uploaded layer that failed to load
+  // for ANY reason (including a real, since-fixed server-side bug)
+  // looked exactly like "nothing is visualized," with no error
+  // anywhere to act on. This always shows something instead.
+  function showMapError(project, detail) {
+    var el = document.getElementById('map-error');
+    el.style.display = 'block';
+    el.textContent = 'Could not load the map data for ' + project + ' (' + detail + ').';
+  }
+
   var allBounds = [];
   var fetches = selectedProjects.map(function (project) {
     return fetch('/map/' + encodeURIComponent(project) + '.geojson')
-      .then(function (r) { return r.json(); })
+      .then(function (r) {
+        if (!r.ok) { throw new Error('server returned HTTP ' + r.status); }
+        return r.json();
+      })
       .then(function (geojson) {
         L.geoJSON(geojson, {
           pointToLayer: function (feature, latlng) {
@@ -107,7 +122,7 @@
           style: { color: 'magenta', weight: 2, fill: false },
         }).addTo(map);
       })
-      .catch(function () {});
+      .catch(function (err) { showMapError(project, err.message); });
   });
 
   Promise.all(fetches).then(function () {
