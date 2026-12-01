@@ -231,3 +231,16 @@ def test_analytics_page_defaults_to_monthly_granularity_for_bad_input(app_and_cl
     resp = client.get("/analytics?project=Puruni 3 Blocks&granularity=not-a-real-one")
     assert resp.status_code == 200
     assert b"Monthly" in resp.data
+
+
+def test_analytics_export_csv_contains_the_period_and_pivot_tables(app_and_client):
+    app, client = app_and_client
+    _seed_real_pit(app)
+    resp = client.get("/analytics/export.csv?project=Puruni 3 Blocks&granularity=month&pivot_value=pits_logged")
+    assert resp.status_code == 200
+    assert resp.mimetype == "text/csv"
+    body = resp.data.decode()
+    assert "period-by-period" in body
+    assert "Pivot table" in body
+    assert "Test" in body  # the seeded pit's own logger name, as a pivot column
+    assert "attachment" in resp.headers.get("Content-Disposition", "")

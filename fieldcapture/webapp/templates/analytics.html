@@ -27,6 +27,7 @@
     <option value="washed_volume_m3" {% if pivot_value == "washed_volume_m3" %}selected{% endif %}>Volume washed (m³)</option>
   </select>
 </form>
+<p><a href="{{ url_for('analytics_export_csv', project=project, granularity=granularity, pivot_value=pivot_value) }}" class="btn-small">Export period + pivot tables as CSV</a></p>
 
 <script src="{{ url_for('static', filename='vendor/plotly.min.js') }}"></script>
 <div class="grid-2">

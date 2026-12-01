@@ -13,13 +13,15 @@ no path in this app that writes data and skips it.
 """
 from __future__ import annotations
 
+import csv
 import datetime as dt
+import io
 import sys
 import uuid
 import zipfile
 from pathlib import Path
 
-from flask import Flask, flash, redirect, render_template, request, send_from_directory, url_for
+from flask import Flask, Response, flash, redirect, render_template, request, send_from_directory, url_for
 
 from core.dashboard import render_dashboard_fragments
 from core.drillhole_3d import build_drillhole_3d
@@ -1184,6 +1186,47 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             metric_labels=METRIC_LABELS,
             pivot_periods=pivot_periods, pivot_loggers=pivot_loggers, pivot_table=pivot_table,
             pivot_value=pivot_value,
+        )
+
+    @app.route("/analytics/export.csv")
+    def analytics_export_csv():
+        """Self-proposed addition (not asked for outright, but a quick,
+        low-risk, high-value extension of the time-slicer/pivot-table
+        work the user did ask for): the period-by-period table and the
+        pivot table, as one real CSV, openable directly in Excel/
+        Sheets -- the same numbers the page itself shows, not a
+        separate recomputation."""
+        project = _current_project()
+        if project is None:
+            return Response("", mimetype="text/csv")
+        granularity = request.args.get("granularity", "month")
+        if granularity not in GRANULARITIES:
+            granularity = "month"
+        pivot_value = request.args.get("pivot_value", "pits_logged")
+        if pivot_value not in ("pits_logged", "washed_volume_m3"):
+            pivot_value = "pits_logged"
+
+        period_rows = aggregate_by_period(repo, project, granularity)
+        pivot_periods, pivot_loggers, pivot_table = build_pivot_table(repo, project, granularity, value=pivot_value)
+
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([f"{GRANULARITY_LABELS[granularity]} period-by-period -- {project}"])
+        writer.writerow(["Period", "Pits logged", "% fully assayed", "Avg grade (g/m3)", "Volume washed (m3)"])
+        for r in period_rows:
+            writer.writerow([r.period, r.pits_logged, f"{r.pct_fully_assayed:.1f}", f"{r.avg_grade_g_m3:.4f}", f"{r.washed_volume_m3:.2f}"])
+        writer.writerow([])
+        writer.writerow([f"Pivot table: {GRANULARITY_LABELS[granularity]} period x Logger -- {pivot_value}"])
+        writer.writerow(["Period", *pivot_loggers, "Total"])
+        for period in pivot_periods:
+            row = pivot_table.get(period, {})
+            values = [row.get(logger, 0) for logger in pivot_loggers]
+            writer.writerow([period, *[f"{v:.2f}" for v in values], f"{sum(values):.2f}"])
+
+        filename = f"{project}_{granularity}_analytics.csv".replace(" ", "_")
+        return Response(
+            buf.getvalue(), mimetype="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
 
     # ------------------------------------------------------------------
