@@ -36,6 +36,7 @@ from core.mapping import DEFAULT_GRADE_BREAKS_G_M3, GRADE_CLASS_COLORS, generate
 from core.models import Block, GisLayer, IntervalInput, PitHeader
 from core.project_setup import (
     DATA_CAPTURE_ELIGIBLE_STAGES,
+    TENEMENT_STAGE_COLORS,
     TENEMENT_STAGE_LABELS,
     TENEMENT_STAGES,
     normalize_country,
@@ -290,6 +291,64 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             repo.add_company(name)
             flash(f"Company {name!r} added.", "success")
         return redirect(url_for("projects_page"))
+
+    # ------------------------------------------------------------------
+    # Tenement portfolio: a company's projects, grouped by country, each
+    # colored on a map by its own tenement stage (core/project_setup.py's
+    # TENEMENT_STAGE_COLORS) -- the lifecycle-wide view across every
+    # title a company has acquired, not just the ones already at the
+    # data-capture-eligible stages _pit_form_options filters to.
+    # ------------------------------------------------------------------
+
+    @app.route("/portfolio")
+    def portfolio_page():
+        companies = [r["name"] for r in repo.list_companies()]
+        company = request.args.get("company")
+        if company not in companies:
+            company = companies[0] if companies else None
+        projects = repo.list_projects(company=company) if company else []
+        by_country: dict[str, list] = {}
+        for p in projects:
+            by_country.setdefault(p["country"] or "(no country set)", []).append(p)
+        return render_template(
+            "portfolio.html",
+            companies=companies, company=company,
+            by_country=dict(sorted(by_country.items())),
+            tenement_stage_labels=TENEMENT_STAGE_LABELS,
+            tenement_stage_colors=TENEMENT_STAGE_COLORS,
+        )
+
+    @app.route("/portfolio/<company>.geojson")
+    def portfolio_data(company: str):
+        """Every one of the company's projects that has an uploaded
+        boundary layer, reprojected to WGS84 and tagged with its own
+        tenement-stage color -- Desktop-only (geopandas), degrading to
+        an empty FeatureCollection on Android rather than crashing, same
+        pattern as every other Module 6 read path."""
+        features = []
+        for row in repo.list_projects(company=company):
+            project = row["name"]
+            stage = row["tenement_stage"]
+            color = TENEMENT_STAGE_COLORS.get(stage, "#9CA3AF")
+            for layer in repo.list_gis_layers(project, purpose="boundary"):
+                try:
+                    import geopandas as gpd
+
+                    gdf = gpd.read_file(app.layers_dir / layer.file_path).to_crs(epsg=4326)
+                    for geom in gdf.geometry:
+                        features.append(
+                            {
+                                "type": "Feature", "geometry": geom.__geo_interface__,
+                                "properties": {
+                                    "project": project, "tenement_stage": stage,
+                                    "tenement_stage_label": TENEMENT_STAGE_LABELS.get(stage, "-- not set --"),
+                                    "color": color,
+                                },
+                            }
+                        )
+                except ImportError:
+                    pass  # Android: no geopandas -- the portfolio list still renders without the map.
+        return {"type": "FeatureCollection", "features": features}
 
     @app.route("/prospects/new", methods=["POST"])
     def prospect_new():
