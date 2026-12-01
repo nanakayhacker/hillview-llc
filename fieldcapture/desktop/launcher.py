@@ -97,6 +97,23 @@ def main() -> None:
             "Try running `python -m webapp.app` directly to see the error."
         )
 
+    if os.environ.get("FIELDCAPTURE_SKIP_NATIVE_WINDOW") == "1":
+        # Test-harness-only escape hatch (tests/test_real_pyinstaller_
+        # build.py): a headless Linux sandbox has no GTK/QT, so
+        # `webview.start()` below always raises and brings down this
+        # whole process (a daemon thread dies with it) -- a real,
+        # pre-existing race against whatever HTTP check a test makes
+        # right after seeing Flask's own "Running on ..." line, with
+        # NOTHING to do with Flask/webapp.app itself. Skipping straight
+        # to just keeping the server thread alive here lets a test
+        # verify the bundled Flask app for real (including routes that
+        # actually exercise geopandas, Module 6's own real packaging
+        # gap found on a real Windows build) without that unrelated
+        # race. Never set by the real shipped app -- a geologist always
+        # gets the native window below.
+        server_thread.join()
+        return
+
     import webview
 
     webview.create_window(
