@@ -158,6 +158,26 @@ CREATE TABLE IF NOT EXISTS gis_layers (
     uploaded_at  TEXT NOT NULL
 );
 
+-- Geological repository module: a country-level base geology shapefile
+-- (scoped to a COUNTRY, not any one project -- several companies'
+-- projects in the same country all overlay the same base layer),
+-- uploaded manually per country. "else, the user must provide this" is
+-- the honest, built design here: this app has no live, verified access
+-- to a global archive of every country's real geological survey data
+-- (see docs/COMPANY_TENEMENT_AND_ANALYTICS.md) -- a company supplies
+-- its own country's base layer, if it has one, the same way a project's
+-- own boundary/geology/contour layers are supplied in gis_layers above.
+CREATE TABLE IF NOT EXISTS country_geology_layers (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    country      TEXT NOT NULL,
+    kind         TEXT NOT NULL,  -- vector / raster
+    file_path    TEXT NOT NULL,  -- relative to the layers directory
+    display_name TEXT NOT NULL,
+    epsg_code    INTEGER NOT NULL,
+    geometry_type TEXT,
+    uploaded_at  TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     pit_id     TEXT NOT NULL,

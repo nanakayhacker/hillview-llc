@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% block title %}Geological Repository{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{{ url_for('static', filename='vendor/leaflet/leaflet.css') }}">
+<h1>Geological Repository</h1>
+<p class="muted">A country-level base geology layer, so a company can overlay its own tenement boundaries on the
+  wider geological setting. This app has no verified, live connection to any country's real geological survey
+  archive -- a company supplies its own country's base shapefile here, the same as any other Module 6 layer.
+  Desktop-only to upload/inspect; the map still renders on Android from whatever's already been uploaded.</p>
+
+{% if countries %}
+<div class="card">
+  <form method="get" class="inline-form">
+    <label for="country">Country</label>
+    <select name="country" id="country" onchange="this.form.submit()">
+      {% for c in countries %}<option value="{{ c }}" {% if c == country %}selected{% endif %}>{{ c }}</option>{% endfor %}
+    </select>
+    {% if country_projects %}
+    <label for="project">Overlay project boundary + pits</label>
+    <select name="project" id="project" onchange="this.form.submit()">
+      <option value="">-- none --</option>
+      {% for p in country_projects %}<option value="{{ p }}" {% if p == selected_project %}selected{% endif %}>{{ p }}</option>{% endfor %}
+    </select>
+    {% endif %}
+  </form>
+</div>
+
+<div class="card">
+  <h3>Upload {{ country }}'s base geology layer</h3>
+  <form method="post" action="{{ url_for('geology_repository_upload') }}" enctype="multipart/form-data">
+    <input type="hidden" name="country" value="{{ country }}">
+    <div class="field">
+      <label for="file">File (.zip of a shapefile, or .tif/.tiff)</label>
+      <input type="file" name="file" id="file" accept=".zip,.tif,.tiff" required>
+    </div>
+    <button type="submit">Upload</button>
+  </form>
+</div>
+
+<div class="card">
+  <h3>Uploaded layers for {{ country }}</h3>
+  {% if layers %}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Name</th><th>Kind</th><th>CRS</th><th>Geometry</th><th></th></tr>
+    {% for l in layers %}
+    <tr>
+      <td>{{ l.display_name }}</td><td>{{ l.kind }}</td><td>EPSG:{{ l.epsg_code }}</td><td>{{ l.geometry_type or '-' }}</td>
+      <td>
+        <form method="post" action="{{ url_for('geology_repository_layer_delete', layer_id=l.id) }}" class="inline-form">
+          <input type="hidden" name="country" value="{{ country }}">
+          <button type="submit" class="btn-small btn-secondary">Remove</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">No base geology layer uploaded yet for {{ country }}.</p>
+  {% endif %}
+</div>
+
+<div id="geology-map" style="height:60vh;border:1px solid var(--border);border-radius:8px;"></div>
+<script src="{{ url_for('static', filename='vendor/leaflet/leaflet.js') }}"></script>
+<script>
+(function () {
+  var map = L.map('geology-map').setView([0, 0], 2);
+  L.tileLayer('https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', { maxZoom: 20, attribution: 'Imagery (c) Google' }).addTo(map);
+  var url = '/geology-repository/{{ country }}.geojson' + ('{{ selected_project }}' ? '?project={{ selected_project }}' : '');
+  fetch(url)
+    .then(function (r) { return r.json(); })
+    .then(function (geojson) {
+      if (!geojson.features.length) return;
+      var layer = L.geoJSON(geojson, {
+        pointToLayer: function (feature, latlng) {
+          return L.circleMarker(latlng, { radius: 5, color: '#191919', weight: 1, fillColor: '#f47230', fillOpacity: 0.9 });
+        },
+        style: function (feature) {
+          if (feature.properties.role === 'project_boundary') return { color: 'magenta', weight: 2, fill: false };
+          return { color: '#666666', weight: 0.6, fillOpacity: 0.25 };
+        },
+        onEachFeature: function (feature, lyr) {
+          if (feature.properties.pit_id) lyr.bindPopup('<b>' + feature.properties.pit_id + '</b>');
+          else if (feature.properties.layer) lyr.bindPopup(feature.properties.layer);
+        },
+      }).addTo(map);
+      map.fitBounds(layer.getBounds(), { padding: [20, 20] });
+    })
+    .catch(function () {});
+})();
+</script>
+
+{% else %}
+<p class="muted">No projects with a country set yet -- initialise one on the <a href="{{ url_for('projects_page') }}">Projects</a> page first.</p>
+{% endif %}
+{% endblock %}

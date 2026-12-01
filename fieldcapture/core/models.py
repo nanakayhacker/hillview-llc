@@ -153,3 +153,22 @@ class GisLayer:
     epsg_code: int  # read from the file's own CRS metadata at upload time
     geometry_type: str | None  # Point / LineString / Polygon / MultiPoint / ...; None for raster
     uploaded_at: _dt.datetime
+
+
+@dataclass(frozen=True)
+class CountryGeologyLayer:
+    """The geological repository module's own catalogue entry: a
+    country-level base geology layer (manually uploaded -- see
+    db/schema.sql's own comment on why this is never auto-fetched from
+    an external archive), scoped to a country rather than any one
+    project, so every project any company has in that country can
+    overlay its own tenement boundary on the same base layer."""
+
+    id: int | None
+    country: str
+    kind: GisKind
+    file_path: str
+    display_name: str
+    epsg_code: int
+    geometry_type: str | None
+    uploaded_at: _dt.datetime

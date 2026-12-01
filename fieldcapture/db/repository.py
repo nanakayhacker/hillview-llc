@@ -29,7 +29,7 @@ from pathlib import Path
 from core.computations import compute_interval, compute_pit_aggregates, is_fully_assayed
 from core.intercepts import compute_pit_intercepts
 from core.mre import compute_block_estimate
-from core.models import Block, BlockEstimate, GisLayer, IntervalInput, PitHeader, SignificantIntercept
+from core.models import Block, BlockEstimate, CountryGeologyLayer, GisLayer, IntervalInput, PitHeader, SignificantIntercept
 from core.pit_summary import PitSummary, compute_pit_summary
 from core.validation import (
     ValidationError,
@@ -654,10 +654,48 @@ class Repository:
         self.conn.execute("DELETE FROM gis_layers WHERE id = ?", (layer_id,))
         self.conn.commit()
 
+    # ------------------------------------------------------------------
+    # Geological repository module: country-level base geology layers.
+    # ------------------------------------------------------------------
+
+    @_locked
+    def add_country_geology_layer(self, layer: CountryGeologyLayer) -> int:
+        cur = self.conn.execute(
+            """INSERT INTO country_geology_layers
+                   (country, kind, file_path, display_name, epsg_code, geometry_type, uploaded_at)
+               VALUES (?,?,?,?,?,?,?)""",
+            (
+                layer.country, layer.kind, layer.file_path, layer.display_name,
+                layer.epsg_code, layer.geometry_type, layer.uploaded_at.isoformat(),
+            ),
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    @_locked
+    def list_country_geology_layers(self, country: str) -> list[CountryGeologyLayer]:
+        rows = self.conn.execute(
+            "SELECT * FROM country_geology_layers WHERE country = ? ORDER BY uploaded_at", (country,)
+        ).fetchall()
+        return [_row_to_country_geology_layer(r) for r in rows]
+
+    @_locked
+    def delete_country_geology_layer(self, layer_id: int) -> None:
+        self.conn.execute("DELETE FROM country_geology_layers WHERE id = ?", (layer_id,))
+        self.conn.commit()
+
 
 def _row_to_gis_layer(row: sqlite3.Row) -> GisLayer:
     return GisLayer(
         id=row["id"], project=row["project"], purpose=row["purpose"], kind=row["kind"],
         file_path=row["file_path"], display_name=row["display_name"], epsg_code=row["epsg_code"],
         geometry_type=row["geometry_type"], uploaded_at=dt.datetime.fromisoformat(row["uploaded_at"]),
+    )
+
+
+def _row_to_country_geology_layer(row: sqlite3.Row) -> CountryGeologyLayer:
+    return CountryGeologyLayer(
+        id=row["id"], country=row["country"], kind=row["kind"], file_path=row["file_path"],
+        display_name=row["display_name"], epsg_code=row["epsg_code"], geometry_type=row["geometry_type"],
+        uploaded_at=dt.datetime.fromisoformat(row["uploaded_at"]),
     )

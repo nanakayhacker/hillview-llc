@@ -34,7 +34,7 @@ from core.gis import (
     utm_to_wgs84,
 )
 from core.mapping import DEFAULT_GRADE_BREAKS_G_M3, GRADE_CLASS_COLORS, generate_pit_grade_map, generate_resource_map
-from core.models import Block, GisLayer, IntervalInput, PitHeader
+from core.models import Block, CountryGeologyLayer, GisLayer, IntervalInput, PitHeader
 from core.project_setup import (
     DATA_CAPTURE_ELIGIBLE_STAGES,
     TENEMENT_STAGE_COLORS,
@@ -386,6 +386,148 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             pits_in_project=pits_in_project, selected_pits=selected_pits,
             fragment=fragment,
         )
+
+    # ------------------------------------------------------------------
+    # Geological repository module: a country-level base geology layer
+    # (manually uploaded -- see db/schema.sql's own comment on the
+    # honest "else, the user must provide this" fallback design), with a
+    # selected project's own boundary overlaid on it, and that project's
+    # own pit log data pulled onto it automatically if it has any with
+    # real coordinates. Desktop-only for the upload/inspect step
+    # (geopandas), same as every other Module 6 write path.
+    # ------------------------------------------------------------------
+
+    @app.route("/geology-repository")
+    def geology_repository_page():
+        countries = sorted({r["country"] for r in repo.list_projects() if r["country"]})
+        country = request.args.get("country")
+        if country not in countries:
+            country = countries[0] if countries else None
+        country_projects = [r["name"] for r in repo.list_projects(country=country)] if country else []
+        selected_project = request.args.get("project")
+        if selected_project not in country_projects:
+            selected_project = None
+        return render_template(
+            "geology_repository.html",
+            countries=countries, country=country,
+            layers=repo.list_country_geology_layers(country) if country else [],
+            country_projects=country_projects, selected_project=selected_project,
+        )
+
+    @app.route("/geology-repository/upload", methods=["POST"])
+    def geology_repository_upload():
+        country = request.form.get("country", "")
+        upload = request.files.get("file")
+        if not upload or not upload.filename:
+            flash("No file selected.", "error")
+            return redirect(url_for("geology_repository_page", country=country))
+
+        country_dir = app.layers_dir / "_country_geology" / country
+        country_dir.mkdir(parents=True, exist_ok=True)
+        token = uuid.uuid4().hex[:8]
+        suffix = Path(upload.filename).suffix.lower()
+        try:
+            if suffix == ".zip":
+                extract_dir = country_dir / f"layer_{token}"
+                extract_dir.mkdir()
+                zip_path = extract_dir / upload.filename
+                upload.save(zip_path)
+                with zipfile.ZipFile(zip_path) as zf:
+                    zf.extractall(extract_dir)
+                zip_path.unlink()
+                shp_files = list(extract_dir.glob("*.shp"))
+                if not shp_files:
+                    raise GisError("the uploaded zip has no .shp file in it")
+                file_path = shp_files[0]
+                info = inspect_vector_file(file_path)
+                kind, geometry_type = "vector", info.geometry_type
+                epsg_code = info.epsg_code
+                rel_path = str(file_path.relative_to(app.layers_dir))
+            elif suffix in (".tif", ".tiff"):
+                file_path = country_dir / f"layer_{token}{suffix}"
+                upload.save(file_path)
+                info = inspect_raster_file(file_path)
+                kind, geometry_type = "raster", None
+                epsg_code = info.epsg_code
+                rel_path = str(file_path.relative_to(app.layers_dir))
+            else:
+                flash(f"Unsupported file type {suffix!r} -- upload a zipped shapefile (.zip) or GeoTIFF (.tif).", "error")
+                return redirect(url_for("geology_repository_page", country=country))
+        except GisError as exc:
+            flash(f"Could not use that file: {exc}", "error")
+            return redirect(url_for("geology_repository_page", country=country))
+        except ImportError:
+            flash("The geological repository needs the Desktop app -- this feature isn't available on Android.", "error")
+            return redirect(url_for("geology_repository_page", country=country))
+
+        repo.add_country_geology_layer(
+            CountryGeologyLayer(
+                id=None, country=country, kind=kind, file_path=rel_path,
+                display_name=Path(upload.filename).stem, epsg_code=epsg_code, geometry_type=geometry_type,
+                uploaded_at=dt.datetime.now(),
+            )
+        )
+        flash(f"Uploaded {upload.filename!r} as {country}'s base geology layer.", "success")
+        return redirect(url_for("geology_repository_page", country=country))
+
+    @app.route("/geology-repository/<int:layer_id>/delete", methods=["POST"])
+    def geology_repository_layer_delete(layer_id: int):
+        country = request.form.get("country", "")
+        repo.delete_country_geology_layer(layer_id)
+        flash("Layer removed.", "success")
+        return redirect(url_for("geology_repository_page", country=country))
+
+    @app.route("/geology-repository/<country>.geojson")
+    def geology_repository_data(country: str):
+        features = []
+        for layer in repo.list_country_geology_layers(country):
+            try:
+                import geopandas as gpd
+
+                gdf = gpd.read_file(app.layers_dir / layer.file_path).to_crs(epsg=4326)
+                for geom in gdf.geometry:
+                    features.append(
+                        {"type": "Feature", "geometry": geom.__geo_interface__,
+                         "properties": {"layer": layer.display_name, "role": "base_geology"}}
+                    )
+            except ImportError:
+                pass
+
+        project = request.args.get("project")
+        if project and project in [r["name"] for r in repo.list_projects(country=country)]:
+            # the project's own boundary, overlaid on the country's base layer
+            for layer in repo.list_gis_layers(project, purpose="boundary"):
+                try:
+                    import geopandas as gpd
+
+                    gdf = gpd.read_file(app.layers_dir / layer.file_path).to_crs(epsg=4326)
+                    for geom in gdf.geometry:
+                        features.append(
+                            {"type": "Feature", "geometry": geom.__geo_interface__,
+                             "properties": {"layer": layer.display_name, "role": "project_boundary", "project": project}}
+                        )
+                except ImportError:
+                    pass
+            # the agent's own loop: pull this project's pit log data, if
+            # it has real logged coordinates, straight onto the same map --
+            # the same CRS auto-detection the live map and GIS pages use.
+            epsg_code = repo.get_project_epsg_code(project) or _suggested_epsg(project)
+            if epsg_code is not None:
+                try:
+                    zone, northern = epsg_to_utm_zone(epsg_code)
+                    for pit in repo.list_pits():
+                        if pit.project != project:
+                            continue
+                        lon, lat = utm_to_wgs84(pit.easting, pit.northing, zone, northern)
+                        features.append(
+                            {
+                                "type": "Feature", "geometry": {"type": "Point", "coordinates": [lon, lat]},
+                                "properties": {"pit_id": pit.pit_id, "project": project, "role": "pit"},
+                            }
+                        )
+                except GisError:
+                    pass
+        return {"type": "FeatureCollection", "features": features}
 
     @app.route("/prospects/new", methods=["POST"])
     def prospect_new():
