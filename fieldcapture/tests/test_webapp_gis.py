@@ -213,3 +213,21 @@ def test_live_map_page_supports_selecting_multiple_projects(app_and_client):
     feature = json.loads(resp.data)["features"][0]
     lon, lat = feature["geometry"]["coordinates"]
     assert -1 < lon < 1 and 5 < lat < 7  # the real pit's own real location, Ghana
+
+
+def test_analytics_page_shows_time_slicer_and_pivot_table(app_and_client):
+    app, client = app_and_client
+    _seed_real_pit(app)
+    resp = client.get("/analytics?project=Puruni 3 Blocks&granularity=month&pivot_value=pits_logged")
+    assert resp.status_code == 200
+    assert b"Monthly comparison" in resp.data
+    assert b"Pivot table" in resp.data
+    assert b"Test" in resp.data  # the seeded pit's own logger name, as a pivot column
+
+
+def test_analytics_page_defaults_to_monthly_granularity_for_bad_input(app_and_client):
+    app, client = app_and_client
+    _seed_real_pit(app)
+    resp = client.get("/analytics?project=Puruni 3 Blocks&granularity=not-a-real-one")
+    assert resp.status_code == 200
+    assert b"Monthly" in resp.data

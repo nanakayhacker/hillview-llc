@@ -93,6 +93,8 @@ button:hover, .btn:hover { background: var(--accent-dark); }
 .badge-open { background: #fff3cd; color: #8a6a00; }
 .badge-complete { background: #e4f3ea; color: var(--accent-dark); }
 .badge-locked { background: #e4e6ea; color: var(--muted); }
+.badge-up { background: #e4f3ea; color: var(--accent-dark); }
+.badge-down { background: #fbeceb; color: var(--error); }
 
 .muted { color: var(--muted); font-size: 0.9rem; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }

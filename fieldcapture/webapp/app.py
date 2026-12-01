@@ -44,6 +44,15 @@ from core.project_setup import (
     validate_project_code,
 )
 from core.remarks_classifier import SIZE_CLASS_OPTIONS, SIGNIFICANCE_OPTIONS, CanonicalRemark
+from core.time_series import (
+    GRANULARITIES,
+    GRANULARITY_LABELS,
+    METRIC_LABELS,
+    aggregate_by_period,
+    build_pivot_table,
+    compare_consecutive_periods,
+    current_period_comparison,
+)
 from core.validation import (
     COMMENTS_OPTIONS,
     LANDFORM_OPTIONS,
@@ -829,8 +838,29 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
     def analytics_page():
         project = _current_project()
         fragments = render_dashboard_fragments(repo, project) if project else []
+
+        granularity = request.args.get("granularity", "month")
+        if granularity not in GRANULARITIES:
+            granularity = "month"
+        pivot_value = request.args.get("pivot_value", "pits_logged")
+        if pivot_value not in ("pits_logged", "washed_volume_m3"):
+            pivot_value = "pits_logged"
+
+        period_rows = aggregate_by_period(repo, project, granularity) if project else []
+        comparisons = compare_consecutive_periods(period_rows)
+        current_comparisons = current_period_comparison(period_rows)
+        pivot_periods, pivot_loggers, pivot_table = (
+            build_pivot_table(repo, project, granularity, value=pivot_value) if project else ([], [], {})
+        )
+
         return render_template(
-            "analytics.html", projects=[r["name"] for r in repo.list_projects()], project=project, fragments=fragments,
+            "analytics.html",
+            projects=[r["name"] for r in repo.list_projects()], project=project, fragments=fragments,
+            granularities=GRANULARITIES, granularity_labels=GRANULARITY_LABELS, granularity=granularity,
+            period_rows=period_rows, comparisons=comparisons, current_comparisons=current_comparisons,
+            metric_labels=METRIC_LABELS,
+            pivot_periods=pivot_periods, pivot_loggers=pivot_loggers, pivot_table=pivot_table,
+            pivot_value=pivot_value,
         )
 
     # ------------------------------------------------------------------
