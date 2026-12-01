@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}New MRE Target{% endblock %}
+{% block content %}
+<h1>Create a geospatially-constrained target</h1>
+
+{% if not boundary_layers %}
+<div class="card">
+  <p>{{ project }} has no uploaded boundary polygon yet. Upload one on the
+    <a href="{{ url_for('gis_page', project=project) }}">GIS Maps</a> page first, with purpose
+    "Alluvial block polygon" -- this is the exact boundary the geologist wants simulated.</p>
+</div>
+{% else %}
+<div class="card">
+<form method="post">
+  <input type="hidden" name="project" value="{{ project }}">
+  <div class="field"><label for="target_id">Target ID</label>
+    <input type="text" name="target_id" id="target_id" value="{{ form.get('target_id','') }}" required></div>
+  <div class="field"><label for="boundary_layer_id">Boundary polygon</label>
+    <select name="boundary_layer_id" id="boundary_layer_id" required>
+      {% for layer in boundary_layers %}
+        <option value="{{ layer.id }}">{{ layer.display_name }} (EPSG:{{ layer.epsg_code }})</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="grid-2">
+    <div class="field"><label for="dilution_pct">Dilution % <span class="muted">({{ dilution_range[0] }}-{{ dilution_range[1] }})</span></label>
+      <input type="number" step="any" min="{{ dilution_range[0] }}" max="{{ dilution_range[1] }}" name="dilution_pct" id="dilution_pct" value="{{ form.get('dilution_pct','10') }}" required></div>
+    <div class="field"><label for="specific_gravity">Specific gravity (t/m³) <span class="muted">({{ sg_range[0] }}-{{ sg_range[1] }})</span></label>
+      <input type="number" step="any" min="{{ sg_range[0] }}" max="{{ sg_range[1] }}" name="specific_gravity" id="specific_gravity" value="{{ form.get('specific_gravity','1.35') }}" required></div>
+  </div>
+  <button type="submit">Create Target</button>
+</form>
+</div>
+{% endif %}
+<a href="{{ url_for('mre_targets_list', project=project) }}">&larr; back to targets</a>
+{% endblock %}

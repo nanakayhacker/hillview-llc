@@ -15,3 +15,9 @@ shapely>=2.2
 fiona>=1.10
 pyproj>=3.8
 matplotlib>=3.11
+# Module 4B (geospatially-constrained MRE/kriging) report generation --
+# Desktop-only, same reasoning as the GIS block above: no confirmed
+# Chaquopy build path, and these are reports a geologist generates on a
+# desktop workstation, not a field-capture action needed on the APK.
+python-docx>=1.2
+reportlab>=5.0

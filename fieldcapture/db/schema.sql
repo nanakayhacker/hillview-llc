@@ -178,6 +178,52 @@ CREATE TABLE IF NOT EXISTS country_geology_layers (
     uploaded_at  TEXT NOT NULL
 );
 
+-- Module 4B: geospatially-constrained alluvial resource estimation.
+-- A "target" is a geologist-uploaded boundary polygon (gis_layers,
+-- purpose='block' -- reusing Module 6's existing "Alluvial block
+-- polygon" purpose rather than adding a new, near-duplicate one)
+-- scoping one 3D kriging estimation run to one project. Deliberately
+-- separate from the simple, manually-scoped
+-- `blocks`/`block_estimates` tables above (Module 4) -- that simpler,
+-- Area/Density-placeholder path keeps working exactly as it always
+-- has; this is a second, more sophisticated path alongside it, not a
+-- replacement.
+CREATE TABLE IF NOT EXISTS mre_targets (
+    target_id         TEXT PRIMARY KEY,
+    project           TEXT NOT NULL REFERENCES projects(name),
+    boundary_layer_id INTEGER NOT NULL REFERENCES gis_layers(id),
+    dilution_pct      REAL NOT NULL,   -- 8-12, validated in core/mre_geospatial.py
+    specific_gravity  REAL NOT NULL,   -- 1.2-1.5 t/m3, validated in core/mre_geospatial.py
+    variogram_model   TEXT,            -- set once estimated: spherical/exponential/gaussian
+    nugget            REAL,
+    sill              REAL,
+    range_m           REAL,
+    anisotropy_ratio  REAL,
+    azimuth_deg       REAL,
+    created_at        TEXT NOT NULL,
+    estimated_at       TEXT           -- NULL until the kriging run has completed at least once
+);
+
+-- One row per 20m x 20m block in a target's own block model -- the
+-- real, inspectable output of the kriging run (every map/report this
+-- module produces is generated straight from these rows, never from a
+-- single rolled-up number).
+CREATE TABLE IF NOT EXISTS mre_target_blocks (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    target_id        TEXT NOT NULL REFERENCES mre_targets(target_id),
+    block_x          REAL NOT NULL,  -- block centre easting
+    block_y          REAL NOT NULL,  -- block centre northing
+    grade_g_m3       REAL NOT NULL,  -- kriged, un-diluted
+    diluted_grade_g_m3 REAL NOT NULL,
+    kriging_variance REAL NOT NULL,
+    n_samples_used   INTEGER NOT NULL,
+    thickness_m      REAL NOT NULL,  -- IDW-averaged from nearby significant-intercept thicknesses
+    volume_m3        REAL NOT NULL,
+    tonnage_t        REAL NOT NULL,  -- after dilution + specific gravity
+    resource_oz      REAL NOT NULL,
+    classification   TEXT NOT NULL   -- Measured / Indicated / Inferred -- indicative, see docs
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     pit_id     TEXT NOT NULL,

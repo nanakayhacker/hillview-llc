@@ -29,7 +29,17 @@ from pathlib import Path
 from core.computations import compute_interval, compute_pit_aggregates, is_fully_assayed
 from core.intercepts import compute_pit_intercepts
 from core.mre import compute_block_estimate
-from core.models import Block, BlockEstimate, CountryGeologyLayer, GisLayer, IntervalInput, PitHeader, SignificantIntercept
+from core.models import (
+    Block,
+    BlockEstimate,
+    CountryGeologyLayer,
+    GisLayer,
+    IntervalInput,
+    MreTarget,
+    MreTargetBlock,
+    PitHeader,
+    SignificantIntercept,
+)
 from core.pit_summary import PitSummary, compute_pit_summary
 from core.validation import (
     ValidationError,
@@ -727,6 +737,85 @@ class Repository:
         self.conn.execute("DELETE FROM country_geology_layers WHERE id = ?", (layer_id,))
         self.conn.commit()
 
+    # ------------------------------------------------------------------
+    # Module 4B: geospatially-constrained MRE targets. A target's own
+    # variogram fields and `estimated_at` stay NULL until
+    # `save_target_estimation` runs at least once (see
+    # core/mre_geospatial.py's `estimate_target`) -- a target can exist,
+    # be referenced and re-run, long before it has a result.
+    # ------------------------------------------------------------------
+
+    @_locked
+    def create_mre_target(self, target: MreTarget) -> None:
+        self.conn.execute(
+            """INSERT INTO mre_targets
+                   (target_id, project, boundary_layer_id, dilution_pct, specific_gravity, created_at)
+               VALUES (?,?,?,?,?,?)""",
+            (
+                target.target_id, target.project, target.boundary_layer_id,
+                target.dilution_pct, target.specific_gravity, target.created_at.isoformat(),
+            ),
+        )
+        self.conn.commit()
+
+    @_locked
+    def get_mre_target(self, target_id: str) -> MreTarget | None:
+        row = self.conn.execute("SELECT * FROM mre_targets WHERE target_id = ?", (target_id,)).fetchone()
+        return _row_to_mre_target(row) if row else None
+
+    @_locked
+    def list_mre_targets(self, project: str | None = None) -> list[MreTarget]:
+        if project:
+            rows = self.conn.execute(
+                "SELECT * FROM mre_targets WHERE project = ? ORDER BY created_at", (project,)
+            ).fetchall()
+        else:
+            rows = self.conn.execute("SELECT * FROM mre_targets ORDER BY created_at").fetchall()
+        return [_row_to_mre_target(r) for r in rows]
+
+    @_locked
+    def delete_mre_target(self, target_id: str) -> None:
+        self.conn.execute("DELETE FROM mre_target_blocks WHERE target_id = ?", (target_id,))
+        self.conn.execute("DELETE FROM mre_targets WHERE target_id = ?", (target_id,))
+        self.conn.commit()
+
+    @_locked
+    def save_target_estimation(self, target_id: str, variogram, blocks: list[MreTargetBlock]) -> None:
+        """Overwrites this target's own block model wholesale (one row
+        per 20x20m block) and records the variogram it was fitted
+        against -- the same "recomputed in place, no stale separate
+        report table" convention as `block_estimates` (Module 4)."""
+        self.conn.execute("DELETE FROM mre_target_blocks WHERE target_id = ?", (target_id,))
+        for b in blocks:
+            self.conn.execute(
+                """INSERT INTO mre_target_blocks
+                       (target_id, block_x, block_y, grade_g_m3, diluted_grade_g_m3, kriging_variance,
+                        n_samples_used, thickness_m, volume_m3, tonnage_t, resource_oz, classification)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    b.target_id, b.block_x, b.block_y, b.grade_g_m3, b.diluted_grade_g_m3, b.kriging_variance,
+                    b.n_samples_used, b.thickness_m, b.volume_m3, b.tonnage_t, b.resource_oz, b.classification,
+                ),
+            )
+        self.conn.execute(
+            """UPDATE mre_targets
+                   SET variogram_model = ?, nugget = ?, sill = ?, range_m = ?,
+                       anisotropy_ratio = ?, azimuth_deg = ?, estimated_at = ?
+                 WHERE target_id = ?""",
+            (
+                variogram.model, variogram.nugget, variogram.sill, variogram.range_m,
+                variogram.anisotropy_ratio, variogram.azimuth_deg, dt.datetime.now().isoformat(), target_id,
+            ),
+        )
+        self.conn.commit()
+
+    @_locked
+    def get_mre_target_blocks(self, target_id: str) -> list[MreTargetBlock]:
+        rows = self.conn.execute(
+            "SELECT * FROM mre_target_blocks WHERE target_id = ? ORDER BY block_x, block_y", (target_id,)
+        ).fetchall()
+        return [_row_to_mre_target_block(r) for r in rows]
+
 
 def _row_to_gis_layer(row: sqlite3.Row) -> GisLayer:
     return GisLayer(
@@ -741,4 +830,25 @@ def _row_to_country_geology_layer(row: sqlite3.Row) -> CountryGeologyLayer:
         id=row["id"], country=row["country"], kind=row["kind"], file_path=row["file_path"],
         display_name=row["display_name"], epsg_code=row["epsg_code"], geometry_type=row["geometry_type"],
         uploaded_at=dt.datetime.fromisoformat(row["uploaded_at"]),
+    )
+
+
+def _row_to_mre_target(row: sqlite3.Row) -> MreTarget:
+    return MreTarget(
+        target_id=row["target_id"], project=row["project"], boundary_layer_id=row["boundary_layer_id"],
+        dilution_pct=row["dilution_pct"], specific_gravity=row["specific_gravity"],
+        created_at=dt.datetime.fromisoformat(row["created_at"]),
+        variogram_model=row["variogram_model"], nugget=row["nugget"], sill=row["sill"], range_m=row["range_m"],
+        anisotropy_ratio=row["anisotropy_ratio"], azimuth_deg=row["azimuth_deg"],
+        estimated_at=dt.datetime.fromisoformat(row["estimated_at"]) if row["estimated_at"] else None,
+    )
+
+
+def _row_to_mre_target_block(row: sqlite3.Row) -> MreTargetBlock:
+    return MreTargetBlock(
+        target_id=row["target_id"], block_x=row["block_x"], block_y=row["block_y"],
+        grade_g_m3=row["grade_g_m3"], diluted_grade_g_m3=row["diluted_grade_g_m3"],
+        kriging_variance=row["kriging_variance"], n_samples_used=row["n_samples_used"],
+        thickness_m=row["thickness_m"], volume_m3=row["volume_m3"], tonnage_t=row["tonnage_t"],
+        resource_oz=row["resource_oz"], classification=row["classification"],
     )

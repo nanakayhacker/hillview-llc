@@ -36,8 +36,22 @@ from core.gis import (
     utm_to_wgs84,
 )
 from core.log_parser import LogParseError, parse_raw_pit_log
-from core.mapping import DEFAULT_GRADE_BREAKS_G_M3, GRADE_CLASS_COLORS, generate_pit_grade_map, generate_resource_map
-from core.models import Block, CountryGeologyLayer, GisLayer, IntervalInput, PitHeader
+from core.mapping import (
+    DEFAULT_GRADE_BREAKS_G_M3,
+    GRADE_CLASS_COLORS,
+    generate_pit_grade_map,
+    generate_resource_map,
+    generate_target_resource_map,
+)
+from core.models import Block, CountryGeologyLayer, GisLayer, IntervalInput, MreTarget, PitHeader
+from core.mre_geospatial import (
+    DILUTION_PCT_RANGE,
+    SPECIFIC_GRAVITY_RANGE,
+    estimate_target,
+    validate_dilution_pct,
+    validate_specific_gravity,
+)
+from core.mre_report import generate_target_docx, generate_target_pdf, generate_target_xlsx
 from core.project_setup import (
     DATA_CAPTURE_ELIGIBLE_STAGES,
     TENEMENT_STAGE_COLORS,
@@ -880,6 +894,153 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         except (ValueError, KeyError) as exc:
             flash(f"Could not update Area/Density: {exc}", "error")
         return redirect(url_for("block_detail", block_id=block_id))
+
+    # ------------------------------------------------------------------
+    # Module 4B -- geospatially-constrained MRE/kriging targets.
+    # Desktop-only (reuses Module 6's geopandas/shapely boundary-polygon
+    # reading, see core/mre_geospatial.py). A target reuses an existing
+    # uploaded `gis_layers` row (purpose='block') as its boundary
+    # polygon rather than a second, parallel upload mechanism.
+    # ------------------------------------------------------------------
+
+    @app.route("/mre-targets")
+    def mre_targets_list():
+        project = _current_project()
+        targets = repo.list_mre_targets(project) if project else []
+        return render_template(
+            "mre_targets_list.html",
+            projects=[r["name"] for r in repo.list_projects()], project=project, targets=targets,
+        )
+
+    @app.route("/mre-targets/new", methods=["GET", "POST"])
+    def mre_target_new():
+        project = _current_project()
+        boundary_layers = repo.list_gis_layers(project, purpose="block") if project else []
+        if request.method == "POST":
+            project = request.form.get("project", "")
+            target_id = request.form.get("target_id", "").strip()
+            try:
+                boundary_layer_id = int(request.form["boundary_layer_id"])
+                dilution_pct = float(request.form["dilution_pct"])
+                specific_gravity = float(request.form["specific_gravity"])
+                validate_dilution_pct(dilution_pct)
+                validate_specific_gravity(specific_gravity)
+                repo.create_mre_target(MreTarget(
+                    target_id=target_id, project=project, boundary_layer_id=boundary_layer_id,
+                    dilution_pct=dilution_pct, specific_gravity=specific_gravity, created_at=dt.datetime.now(),
+                ))
+            except (KeyError, ValueError) as exc:
+                flash(f"Could not create target: {exc}", "error")
+                return render_template(
+                    "mre_target_new.html", projects=[r["name"] for r in repo.list_projects()], project=project,
+                    boundary_layers=boundary_layers, form=request.form,
+                    dilution_range=DILUTION_PCT_RANGE, sg_range=SPECIFIC_GRAVITY_RANGE,
+                )
+            except Exception as exc:  # sqlite IntegrityError (duplicate/missing FK), etc.
+                flash(f"Could not create target: {exc}", "error")
+                return redirect(url_for("mre_target_new", project=project))
+            flash(f"Target {target_id} created. Run its estimation next.", "success")
+            return redirect(url_for("mre_target_detail", target_id=target_id))
+        return render_template(
+            "mre_target_new.html", projects=[r["name"] for r in repo.list_projects()], project=project,
+            boundary_layers=boundary_layers, form={}, dilution_range=DILUTION_PCT_RANGE, sg_range=SPECIFIC_GRAVITY_RANGE,
+        )
+
+    @app.route("/mre-targets/<target_id>")
+    def mre_target_detail(target_id: str):
+        target = repo.get_mre_target(target_id)
+        if target is None:
+            flash(f"No such target {target_id!r}.", "error")
+            return redirect(url_for("mre_targets_list"))
+        boundary_layer = repo.get_gis_layer(target.boundary_layer_id)
+        blocks = repo.get_mre_target_blocks(target_id)
+        totals = None
+        if blocks:
+            totals = {
+                "n_blocks": len(blocks),
+                "tonnage_t": sum(b.tonnage_t for b in blocks),
+                "resource_oz": sum(b.resource_oz for b in blocks),
+                "by_class": {
+                    cls: sum(1 for b in blocks if b.classification == cls)
+                    for cls in ("Measured", "Indicated", "Inferred")
+                },
+            }
+        return render_template(
+            "mre_target_detail.html", target=target, boundary_layer=boundary_layer, blocks=blocks, totals=totals,
+        )
+
+    @app.route("/mre-targets/<target_id>/estimate", methods=["POST"])
+    def mre_target_estimate(target_id: str):
+        target = repo.get_mre_target(target_id)
+        if target is None:
+            flash(f"No such target {target_id!r}.", "error")
+            return redirect(url_for("mre_targets_list"))
+        boundary_layer = repo.get_gis_layer(target.boundary_layer_id)
+        try:
+            result = estimate_target(repo, target, boundary_layer, app.layers_dir)
+            repo.save_target_estimation(target_id, result.variogram, result.blocks)
+            flash(
+                f"Estimated {len(result.blocks)} blocks from {result.n_samples} samples across "
+                f"{result.n_pits} pits. Classification is INDICATIVE pending Competent Person review.",
+                "success",
+            )
+        except GisError as exc:
+            flash(f"Could not estimate target: {exc}", "error")
+        except ImportError:
+            flash("Geospatial MRE needs the Desktop app -- this feature isn't available on Android.", "error")
+        return redirect(url_for("mre_target_detail", target_id=target_id))
+
+    def _mre_target_or_none(target_id: str):
+        target = repo.get_mre_target(target_id)
+        if target is None or target.estimated_at is None:
+            return None, None, None
+        boundary_layer = repo.get_gis_layer(target.boundary_layer_id)
+        blocks = repo.get_mre_target_blocks(target_id)
+        return target, boundary_layer, blocks
+
+    @app.route("/mre-targets/<target_id>/map.jpg")
+    def mre_target_map(target_id: str):
+        target, boundary_layer, blocks = _mre_target_or_none(target_id)
+        if target is None:
+            flash(f"Target {target_id!r} has not been estimated yet.", "error")
+            return redirect(url_for("mre_target_detail", target_id=target_id))
+        maps_dir = app.layers_dir / target.project / "mre_maps"
+        maps_dir.mkdir(parents=True, exist_ok=True)
+        out_path = maps_dir / f"{target_id}.jpg"
+        try:
+            generate_target_resource_map(repo, target, boundary_layer, app.layers_dir, out_path)
+        except GisError as exc:
+            flash(f"Could not generate the map: {exc}", "error")
+            return redirect(url_for("mre_target_detail", target_id=target_id))
+        return send_from_directory(maps_dir, out_path.name)
+
+    @app.route("/mre-targets/<target_id>/report.<fmt>")
+    def mre_target_report(target_id: str, fmt: str):
+        target, boundary_layer, blocks = _mre_target_or_none(target_id)
+        if target is None:
+            flash(f"Target {target_id!r} has not been estimated yet.", "error")
+            return redirect(url_for("mre_target_detail", target_id=target_id))
+        if fmt not in ("xlsx", "docx", "pdf"):
+            flash(f"Unsupported report format {fmt!r}.", "error")
+            return redirect(url_for("mre_target_detail", target_id=target_id))
+
+        reports_dir = app.layers_dir / target.project / "mre_reports"
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            if fmt == "xlsx":
+                out_path = generate_target_xlsx(target, blocks, reports_dir / f"{target_id}.xlsx")
+            else:
+                map_path = app.layers_dir / target.project / "mre_maps" / f"{target_id}.jpg"
+                if not map_path.exists():
+                    generate_target_resource_map(repo, target, boundary_layer, app.layers_dir, map_path)
+                if fmt == "docx":
+                    out_path = generate_target_docx(target, blocks, map_path, reports_dir / f"{target_id}.docx")
+                else:
+                    out_path = generate_target_pdf(target, blocks, map_path, reports_dir / f"{target_id}.pdf")
+        except (GisError, ImportError) as exc:
+            flash(f"Could not generate the {fmt.upper()} report: {exc}", "error")
+            return redirect(url_for("mre_target_detail", target_id=target_id))
+        return send_from_directory(reports_dir, out_path.name, as_attachment=True)
 
     # ------------------------------------------------------------------
     # Synthesis / export (Phase 3): one click regenerates all five

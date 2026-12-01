@@ -172,3 +172,51 @@ class CountryGeologyLayer:
     epsg_code: int
     geometry_type: str | None
     uploaded_at: _dt.datetime
+
+
+MreClassification = Literal["Measured", "Indicated", "Inferred"]
+
+
+@dataclass
+class MreTarget:
+    """Module 4B's own target definition -- a project scoped to one
+    uploaded boundary polygon, with the dilution/specific-gravity
+    choices the geologist is responsible for picking within the
+    validated ranges (core/mre_geospatial.py), and the fitted
+    variogram once an estimation run has completed. `variogram_model`
+    and friends stay `None` until `estimated_at` is set -- a target
+    can exist, referenced and re-run, long before it has a result."""
+
+    target_id: str
+    project: str
+    boundary_layer_id: int
+    dilution_pct: float
+    specific_gravity: float
+    created_at: _dt.datetime
+    variogram_model: str | None = None
+    nugget: float | None = None
+    sill: float | None = None
+    range_m: float | None = None
+    anisotropy_ratio: float | None = None
+    azimuth_deg: float | None = None
+    estimated_at: _dt.datetime | None = None
+
+
+@dataclass(frozen=True)
+class MreTargetBlock:
+    """One 20m x 20m block of a target's own kriged block model -- the
+    real, inspectable unit every map/report this module produces is
+    built from."""
+
+    target_id: str
+    block_x: float
+    block_y: float
+    grade_g_m3: float
+    diluted_grade_g_m3: float
+    kriging_variance: float
+    n_samples_used: int
+    thickness_m: float
+    volume_m3: float
+    tonnage_t: float
+    resource_oz: float
+    classification: MreClassification
