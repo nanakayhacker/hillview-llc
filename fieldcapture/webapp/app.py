@@ -23,8 +23,16 @@ from flask import Flask, flash, redirect, render_template, request, send_from_di
 
 from core.dashboard import render_dashboard_fragments
 from core.export_excel import export_all
-from core.gis import GisError, KNOWN_PROJECT_EPSG, epsg_to_utm_zone, inspect_raster_file, inspect_vector_file, utm_to_wgs84
-from core.mapping import generate_pit_grade_map, generate_resource_map
+from core.gis import (
+    GisError,
+    KNOWN_PROJECT_EPSG,
+    detect_epsg_for_project,
+    epsg_to_utm_zone,
+    inspect_raster_file,
+    inspect_vector_file,
+    utm_to_wgs84,
+)
+from core.mapping import DEFAULT_GRADE_BREAKS_G_M3, GRADE_CLASS_COLORS, generate_pit_grade_map, generate_resource_map
 from core.models import Block, GisLayer, IntervalInput, PitHeader
 from core.project_setup import (
     DATA_CAPTURE_ELIGIBLE_STAGES,
@@ -573,6 +581,27 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             return name
         return projects[0] if projects else None
 
+    def _suggested_epsg(project: str) -> int | None:
+        """Module 6's CRS-detection agent: KNOWN_PROJECT_EPSG by name
+        first (the two real, hand-confirmed projects), else
+        core.gis.detect_epsg_for_project using the project's own country
+        (set at initialisation -- core/project_setup.py) and one of its
+        own already-logged pits' raw coordinates. Returns None rather
+        than raising if nothing can be detected -- this is always a
+        suggestion for the geologist to confirm, never applied on its
+        own (schema.sql's own comment on epsg_code)."""
+        if project in KNOWN_PROJECT_EPSG:
+            return KNOWN_PROJECT_EPSG[project]
+        pits = [p for p in repo.list_pits() if p.project == project]
+        if not pits:
+            return None
+        project_row = next((r for r in repo.list_projects() if r["name"] == project), None)
+        country = project_row["country"] if project_row else None
+        try:
+            return detect_epsg_for_project(country, pits[0].easting, pits[0].northing, project_name=project)
+        except GisError:
+            return None
+
     @app.route("/gis")
     def gis_page():
         project = _current_project()
@@ -584,7 +613,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             projects=[r["name"] for r in repo.list_projects()],
             project=project,
             epsg_code=repo.get_project_epsg_code(project) if project else None,
-            suggested_epsg=KNOWN_PROJECT_EPSG.get(project) if project else None,
+            suggested_epsg=_suggested_epsg(project) if project else None,
             layers=layers,
             blocks=repo.list_blocks() if project else [],
             maps=[m.name for m in maps],
@@ -721,15 +750,36 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
 
     @app.route("/map")
     def live_map_page():
-        project = _current_project()
+        """Multiple initialised, coordinate-logged projects can be
+        selected at once (`?project=A&project=B`, repeated query args) --
+        the user's own explicit requirement. Only projects with at
+        least one logged pit are offered, since there is nothing to
+        plot and nothing to auto-detect a CRS from otherwise."""
+        all_projects = [r["name"] for r in repo.list_projects()]
+        logged_pit_projects = {p.project for p in repo.list_pits()}
+        selectable = [p for p in all_projects if p in logged_pit_projects]
+        selected = [p for p in request.args.getlist("project") if p in selectable]
+        if not selected and selectable:
+            selected = [selectable[0]]
         return render_template(
-            "live_map.html", projects=[r["name"] for r in repo.list_projects()], project=project,
-            epsg_code=repo.get_project_epsg_code(project) if project else None,
+            "live_map.html",
+            projects=selectable,
+            selected_projects=selected,
+            grade_breaks=DEFAULT_GRADE_BREAKS_G_M3,
+            grade_colors=GRADE_CLASS_COLORS,
         )
 
     @app.route("/map/<project>.geojson")
     def live_map_data(project: str):
-        epsg_code = repo.get_project_epsg_code(project)
+        """One project's pits + (if uploaded) boundary, as WGS84 GeoJSON
+        -- plain point geometries (never circles; styling by grade is the
+        front-end's job, see live_map.html) with the pit's own ID and
+        grade as properties, so the map can label and color each point.
+        The project's CRS is used if explicitly set, else the same
+        auto-detection agent `_suggested_epsg` uses -- transiently, for
+        this view only; never silently persisted to projects.epsg_code
+        without the geologist confirming it on the GIS Maps page."""
+        epsg_code = repo.get_project_epsg_code(project) or _suggested_epsg(project)
         features = []
         if epsg_code is not None:
             try:
@@ -743,7 +793,10 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                         {
                             "type": "Feature",
                             "geometry": {"type": "Point", "coordinates": [lon, lat]},
-                            "properties": {"pit_id": pit.pit_id, "grade_g_m3": block_grade, "status": pit.status},
+                            "properties": {
+                                "pit_id": pit.pit_id, "project": project,
+                                "grade_g_m3": block_grade, "status": pit.status,
+                            },
                         }
                     )
                 # The property boundary, if the geologist uploaded one --
@@ -758,7 +811,8 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                         gdf = gpd.read_file(app.layers_dir / layer.file_path).to_crs(epsg=4326)
                         for geom in gdf.geometry:
                             features.append(
-                                {"type": "Feature", "geometry": geom.__geo_interface__, "properties": {"layer": layer.display_name}}
+                                {"type": "Feature", "geometry": geom.__geo_interface__,
+                                 "properties": {"layer": layer.display_name, "project": project}}
                             )
                     except ImportError:
                         pass  # Android: no geopandas -- pit markers alone still render.

@@ -55,6 +55,114 @@ class GisError(Exception):
     type. Never silently defaulted."""
 
 
+# Approximate (lon_min, lon_max, lat_min, lat_max) bounding boxes for the
+# countries this app has real projects in, or is most likely to next
+# (alluvial-gold-bearing jurisdictions), PLUS a handful of other large,
+# commonly-used countries -- not every country on earth. Deliberately
+# partial: `detect_epsg_for_project` raises a clear GisError for any
+# country not listed here rather than silently guessing a zone, exactly
+# the same "never guess past what's verifiable" rule every other
+# function in this module already follows. Extend this table as real
+# new-project countries are added.
+_COUNTRY_BBOX_DEG: dict[str, tuple[float, float, float, float]] = {
+    "Guyana": (-61.4, -56.5, 1.2, 8.6),
+    "Ghana": (-3.3, 1.2, 4.7, 11.2),
+    "Mali": (-12.3, 4.3, 10.0, 25.0),
+    "Burkina Faso": (-5.6, 2.4, 9.4, 15.1),
+    "Côte D'ivoire": (-8.6, -2.5, 4.3, 10.8),
+    "Cote D'ivoire": (-8.6, -2.5, 4.3, 10.8),
+    "Sierra Leone": (-13.3, -10.2, 6.9, 10.0),
+    "Liberia": (-11.5, -7.4, 4.3, 8.6),
+    "Senegal": (-17.6, -11.3, 12.3, 16.7),
+    "Mauritania": (-17.1, -4.8, 14.7, 27.3),
+    "Tanzania": (29.3, 40.5, -11.8, -0.9),
+    "South Africa": (16.4, 32.9, -34.9, -22.1),
+    "Zimbabwe": (25.2, 33.1, -22.4, -15.6),
+    "Zambia": (21.9, 33.7, -18.1, -8.2),
+    "Democratic Republic Of The Congo": (12.2, 31.3, -13.5, 5.4),
+    "Sudan": (21.8, 39.0, 8.6, 22.2),
+    "Ethiopia": (33.0, 48.0, 3.4, 14.9),
+    "Namibia": (11.7, 25.3, -29.0, -16.9),
+    "Botswana": (19.9, 29.4, -26.9, -17.8),
+    "Suriname": (-58.1, -53.9, 1.8, 6.0),
+    "French Guiana": (-54.6, -51.6, 2.1, 5.8),
+    "Peru": (-81.4, -68.7, -18.4, -0.0),
+    "Brazil": (-74.0, -34.8, -33.8, 5.3),
+    "Indonesia": (95.0, 141.0, -11.0, 6.1),
+    "Papua New Guinea": (140.8, 155.6, -11.7, -0.9),
+    "Philippines": (116.9, 126.6, 4.6, 21.1),
+    "Mongolia": (87.7, 119.9, 41.6, 52.2),
+    "Australia": (112.9, 153.6, -43.7, -10.1),
+    "Canada": (-141.0, -52.6, 41.7, 83.1),
+    "United States": (-124.8, -66.9, 24.4, 49.4),
+    "China": (73.5, 135.1, 18.2, 53.6),
+    "India": (68.1, 97.4, 6.5, 35.5),
+    "Russia": (19.6, 180.0, 41.2, 81.9),
+    "Kazakhstan": (46.5, 87.3, 40.6, 55.4),
+}
+
+
+def detect_epsg_for_project(
+    project_country: str | None,
+    sample_easting: float,
+    sample_northing: float,
+    known_epsg_by_name: dict[str, int] | None = None,
+    project_name: str | None = None,
+) -> int:
+    """Automatic CRS detection for the live map / portfolio views, used
+    only when a project has not had its EPSG code set explicitly. Tries,
+    in order:
+
+    1. `known_epsg_by_name` (`KNOWN_PROJECT_EPSG` by default) by the
+       project's own name -- the two real projects already confirmed
+       this way.
+    2. The project's own `country` (set at project initialisation --
+       core/project_setup.py): every UTM zone/hemisphere combination the
+       country's bounding box touches is tried against one of the
+       project's own real logged coordinates (`sample_easting`/
+       `sample_northing`), via the pure-Python `utm_to_wgs84` -- the
+       zone whose decoded (lon, lat) actually falls inside the country's
+       bounding box is returned. If more than one zone decodes inside
+       the box (can happen for a country spanning several zones, near a
+       shared border), the first match in ascending zone order is used
+       and this is NOT treated as fully certain -- callers should still
+       let the user confirm/override it, same as the two hard-coded
+       suggestions always have been.
+
+    Raises GisError -- never guesses -- if the country isn't in
+    `_COUNTRY_BBOX_DEG`, or if no candidate zone decodes inside it."""
+    known = known_epsg_by_name if known_epsg_by_name is not None else KNOWN_PROJECT_EPSG
+    if project_name and project_name in known:
+        return known[project_name]
+
+    if not project_country:
+        raise GisError("No country set for this project -- cannot auto-detect its CRS without one.")
+    bbox = _COUNTRY_BBOX_DEG.get(project_country)
+    if bbox is None:
+        raise GisError(
+            f"{project_country!r} is not in this app's known-country table yet -- set the EPSG code manually."
+        )
+    lon_min, lon_max, lat_min, lat_max = bbox
+    zone_min = int((lon_min + 180) // 6) + 1
+    zone_max = int((lon_max + 180) // 6) + 1
+    northern = lat_max > 0
+    southern = lat_min < 0
+
+    for zone in range(zone_min, zone_max + 1):
+        for is_northern in ([True] if northern and not southern else [False] if southern and not northern else [True, False]):
+            try:
+                lon, lat = utm_to_wgs84(sample_easting, sample_northing, zone, is_northern)
+            except Exception:
+                continue
+            if lon_min - 1 <= lon <= lon_max + 1 and lat_min - 1 <= lat <= lat_max + 1:
+                return (32600 if is_northern else 32700) + zone
+
+    raise GisError(
+        f"Could not detect a UTM zone for {project_country!r} that places this project's own "
+        "coordinates inside the country -- set the EPSG code manually."
+    )
+
+
 def utm_to_wgs84(easting: float, northing: float, utm_zone: int, northern_hemisphere: bool) -> tuple[float, float]:
     """WGS84 UTM (easting, northing) -> (longitude, latitude) in degrees.
     Pure Python, no PROJ/GDAL dependency -- see module docstring. The
