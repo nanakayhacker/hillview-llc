@@ -4,6 +4,7 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
@@ -18,6 +19,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.webkit.DownloadListener;
 import android.webkit.MimeTypeMap;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -83,6 +85,7 @@ public class MainActivity extends AppCompatActivity {
     private static final int RETRY_DELAY_MS = 1_500;
     private static final int SLOW_HINT_MS = 6_000;
     private static final int WRITE_STORAGE_PERMISSION_REQUEST = 1001;
+    private static final int FILE_CHOOSER_REQUEST = 1002;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private WebView webView;
@@ -92,6 +95,14 @@ public class MainActivity extends AppCompatActivity {
     private int port = -1;
     private int loadRetries = 0;
     private boolean showingProblem = false;
+    // Set only while the system file-picker launched by onShowFileChooser below is on screen --
+    // this IS the "Choose File" button's own click handler, from the WebView's point of view: a
+    // plain WebView never shows ANY file-chooser UI for an <input type="file"> on its own (a
+    // well-documented, long-standing Android WebView gap, not a bug in this app's own HTML/JS --
+    // the GIS Maps and Geological Repository upload forms' file inputs are perfectly ordinary),
+    // so without this field and the override/onActivityResult pair below, tapping that input
+    // does precisely nothing, which is exactly the reported symptom.
+    private ValueCallback<Uri[]> pendingFileChooserCallback = null;
     private String lastRequestedUrl = null;
     // Set only on Android 9 (API 28) and below, while a download is waiting on the
     // WRITE_EXTERNAL_STORAGE permission request below -- retried once the user answers it,
@@ -144,6 +155,44 @@ public class MainActivity extends AppCompatActivity {
                         main.postDelayed(showSlowHint, SLOW_HINT_MS);
                     }
                 }
+            }
+
+            /** Without this override, a WebView's default behaviour for
+             * an <input type="file"> click is to do nothing at all --
+             * no system picker, no error, no sign anything was tapped.
+             * `fileChooserParams.createIntent()` builds the right
+             * ACTION_GET_CONTENT/ACTION_OPEN_DOCUMENT intent already,
+             * respecting the HTML's own `accept` attribute (the GIS
+             * Maps and Geological Repository upload forms set
+             * accept=".zip,.tif,.tiff") and its `multiple` attribute,
+             * so this never needs to special-case which upload form
+             * triggered it. */
+            @Override
+            public boolean onShowFileChooser(
+                    WebView view, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
+                if (pendingFileChooserCallback != null) {
+                    // A second chooser request arrived before the first was answered -- tell the
+                    // WebView the first one got nothing, rather than silently dropping it and
+                    // leaking its callback.
+                    pendingFileChooserCallback.onReceiveValue(null);
+                    pendingFileChooserCallback = null;
+                }
+                pendingFileChooserCallback = filePathCallback;
+                Intent intent;
+                try {
+                    intent = fileChooserParams.createIntent();
+                } catch (Exception e) {
+                    pendingFileChooserCallback = null;
+                    return false;
+                }
+                try {
+                    startActivityForResult(Intent.createChooser(intent, "Choose a file"), FILE_CHOOSER_REQUEST);
+                } catch (android.content.ActivityNotFoundException e) {
+                    Toast.makeText(MainActivity.this, "No file picker app is available on this device.", Toast.LENGTH_LONG).show();
+                    pendingFileChooserCallback = null;
+                    return false;
+                }
+                return true;
             }
         });
         root.addView(webView, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -278,6 +327,26 @@ public class MainActivity extends AppCompatActivity {
         } catch (IOException e) {
             Toast.makeText(this, "Could not save " + filename + " to Downloads.", Toast.LENGTH_LONG).show();
         }
+    }
+
+    /** Completes the round trip onShowFileChooser above starts: hands whatever the system picker
+     * returned (one file, several, or none if the user backed out) back into the WebView via the
+     * callback it gave us, using WebChromeClient's own helper to parse the result Intent exactly
+     * the way the chooser Intent it built expects. Every path clears pendingFileChooserCallback
+     * so a cancelled pick never leaves a stale callback sitting around for next time. */
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != FILE_CHOOSER_REQUEST) {
+            return;
+        }
+        ValueCallback<Uri[]> callback = pendingFileChooserCallback;
+        pendingFileChooserCallback = null;
+        if (callback == null) {
+            return;
+        }
+        Uri[] results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+        callback.onReceiveValue(results);
     }
 
     @Override
