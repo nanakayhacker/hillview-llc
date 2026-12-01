@@ -101,6 +101,18 @@ network access and the real Android SDK:**
   Needs checking on both a modern (API 29+, `MediaStore` path) and an
   older (API 24-28, `WRITE_EXTERNAL_STORAGE` permission-prompt path)
   device, if both are available.
+- **Device-verified: pending.** `MainActivity`'s
+  `WebChromeClient.onShowFileChooser` override (the GIS Maps and
+  Geological Repository upload forms' "Choose File" buttons) -- a real,
+  reported bug: a plain `WebView` never shows ANY system file-picker
+  for an `<input type="file">` on its own, a well-documented Android
+  gap, not something either upload form's own HTML/JS got wrong (the
+  Windows build never had this problem, since pywebview's WebView2
+  backend is just Edge, which has no such restriction). CI has
+  confirmed the override compiles and the APK builds; nobody has yet
+  tapped "Choose File" on an actual phone and confirmed the system
+  picker opens and a picked file reaches the upload form. Needs
+  checking on a real device -- this sandbox has none.
 
 ## Building it (needs a real machine)
 

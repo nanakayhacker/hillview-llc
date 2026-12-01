@@ -95,6 +95,7 @@ class Repository:
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA_PATH.read_text())
         self._migrate_existing_tables()
+        self._repair_projects_with_no_prospect()
 
     def _migrate_existing_tables(self) -> None:
         """`CREATE TABLE IF NOT EXISTS` in schema.sql is a no-op against a
@@ -115,6 +116,22 @@ class Repository:
             if column not in existing:
                 self.conn.execute(f"ALTER TABLE projects ADD COLUMN {column} {sql_type}")
         self.conn.commit()
+
+    def _repair_projects_with_no_prospect(self) -> None:
+        """Self-heals the real "a project doesn't show up in the Pit
+        module" glitch: `/pits/new`'s own selector is keyed by Prospect,
+        not Project, so any project already sitting in the database with
+        zero prospects -- including one created before `add_project`
+        started guaranteeing this itself -- is invisible there no
+        matter how correctly it was initialised on the Projects page.
+        Runs on every app start, not just once, so it keeps correcting
+        itself even if something upstream ever regresses again."""
+        orphaned = self.conn.execute(
+            """SELECT p.name FROM projects p
+               WHERE NOT EXISTS (SELECT 1 FROM prospects pr WHERE pr.project_name = p.name)"""
+        ).fetchall()
+        for row in orphaned:
+            self._ensure_default_prospect(row["name"])
 
     def close(self) -> None:
         self.conn.close()
@@ -482,13 +499,27 @@ class Repository:
         company: str | None = None,
         country: str | None = None,
         tenement_stage: str | None = None,
+        ensure_default_prospect: bool = True,
     ) -> None:
         """`pit_prefix` (the project's own tokenized code -- see
         core/project_setup.py) must be globally unique: `pits.pit_id` is
         one global primary key across every project, so two projects
         sharing a prefix could generate colliding pit IDs. Checked here,
         not left to a UNIQUE constraint, so the error names the clashing
-        project rather than surfacing as a bare SQLite IntegrityError."""
+        project rather than surfacing as a bare SQLite IntegrityError.
+
+        `ensure_default_prospect` (default True): the Pit module's own
+        `/pits/new` selector is keyed by Prospect, not by Project
+        directly -- a project with zero prospects is invisible there no
+        matter how correctly it was just initialised here. This is the
+        one write path every route that creates/updates a project goes
+        through, so leaving the default on guarantees "initialise a
+        project -> it's immediately pickable in the Pit module," with
+        no separate manual step, for every caller except the one that
+        needs it off: `db/seed.py`'s own two-phase seeding (projects,
+        then their real named prospects) passes False, since it is
+        about to add a real prospect for each seeded project itself and
+        a same-named placeholder would just be redundant clutter."""
         clash = self.conn.execute(
             "SELECT name FROM projects WHERE pit_prefix = ? AND name != ?", (pit_prefix, name)
         ).fetchone()
@@ -505,6 +536,18 @@ class Repository:
             (name, pit_prefix, company, country, tenement_stage),
         )
         self.conn.commit()
+        if ensure_default_prospect:
+            self._ensure_default_prospect(name)
+
+    def _ensure_default_prospect(self, project_name: str) -> None:
+        has_one = self.conn.execute(
+            "SELECT 1 FROM prospects WHERE project_name = ? LIMIT 1", (project_name,)
+        ).fetchone()
+        if not has_one:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO prospects (name, project_name) VALUES (?, ?)", (project_name, project_name)
+            )
+            self.conn.commit()
 
     @_locked
     def list_projects(self, company: str | None = None, country: str | None = None) -> list[sqlite3.Row]:

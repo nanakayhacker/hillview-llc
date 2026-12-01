@@ -262,3 +262,68 @@ pressure): bulk multi-pit paste (parsing several pits' raw logs in one
 submission), an `audit_log` browser UI (the data already exists from
 the collar-edit feature; nothing reads it back yet), a pit-ID quick-
 search control in the nav.
+
+## Bug fix: a newly-initialised project didn't appear in the Pit module
+
+Reported and reproduced directly: `/pits/new`'s own selector is keyed
+by **Prospect**, not Project -- a project with zero prospects is
+invisible there no matter how correctly it was just initialised on the
+`/projects` page. A brand-new project (and, in practice, every project
+created through the Projects module, since nothing else ever added a
+prospect for it automatically) had exactly zero prospects, so it never
+showed up to be selected for pit capture at all -- confirmed by
+inspecting the actual `<option>` elements rendered, not just checking
+that the project's name appeared anywhere on the page (a flash message
+echoing the project name back would have passed that weaker check
+without the bug actually being fixed).
+
+Fixed in two parts:
+- `Repository.add_project` now guarantees at least one prospect exists
+  for the project it just wrote, defaulting to a prospect named after
+  the project itself -- the one write path every route that creates or
+  updates a project goes through, so "initialise a project -> it's
+  immediately pickable in the Pit module" needs no separate manual
+  step. `db/seed.py`'s own two-phase seeding (add the project, then add
+  its real named prospect) passes `ensure_default_prospect=False` on
+  its project-creation call, so the two real seeded projects don't end
+  up with a redundant same-named prospect alongside their real one --
+  a real regression caught while building this fix and covered by its
+  own test (`test_seed_defaults_does_not_get_duplicate_prospects`).
+- A startup self-heal (`Repository._repair_projects_with_no_prospect`,
+  run every time the app starts, not just once) finds and fixes any
+  project already sitting in an existing database with zero prospects
+  -- including ones created before this fix existed, so a geologist's
+  already-running app repairs itself the next time it starts, with no
+  manual step and no data migration script to run by hand.
+
+`/pits/new` and `/pits/paste`'s own Prospect dropdowns also now show
+the project's company, not just its name (e.g. "Acme Mining / Hopeful
+Hill / Hopeful Hill"), so the Company <-> Project <-> Prospect chain
+the Projects module sets up is visibly, not just functionally, in sync
+with the Pit module.
+
+## Bug fix: file upload buttons not responding (GIS Maps, Geological Repository)
+
+Reproduced directly with a real headless-browser click against the
+real running app (Playwright), not assumed: the Upload button itself
+*was* submitting its form correctly in every case tried -- the real
+fault was that `/gis/upload` and `/geology-repository/upload` crashed
+with a raw, unhandled 500 (`zipfile.BadZipFile`) the moment the
+uploaded file wasn't a perfectly well-formed zip, and `core.gis.
+inspect_vector_file`/`inspect_raster_file` had the same gap one level
+deeper -- a corrupt or incomplete shapefile/raster (e.g. missing a
+companion `.dbf`/`.shx` file) raised a raw fiona/pyogrio/rasterio
+exception that nothing caught. From the geologist's side, a crash like
+that can look exactly like "the button isn't responding" -- the page
+replaces itself with a bare error page instead of the clean, in-app
+flash message every other failure mode in this module already gets.
+
+Fixed at both levels: `inspect_vector_file`/`inspect_raster_file` now
+catch any read failure and re-raise it as the one error type
+(`GisError`) every upload route already handles cleanly; both upload
+routes also now catch `zipfile.BadZipFile` directly and flash a clear
+message. Verified both the fix (a real malformed-zip click no longer
+crashes) and that the genuine happy path still works end-to-end (a
+real valid shapefile zip, clicked through a real browser, uploads and
+flashes success) -- confirming this was a robustness gap on bad input,
+not a regression in the working case.

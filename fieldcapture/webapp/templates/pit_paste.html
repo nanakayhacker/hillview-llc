@@ -12,11 +12,14 @@
 <div class="card">
 <form method="post" action="{{ url_for('pit_paste') }}">
   <div class="field">
-    <label for="prospect">Prospect</label>
+    <label for="prospect">Company / Project / Prospect</label>
     <select name="prospect" id="prospect" required>
       <option value="">-- choose --</option>
       {% for p in prospects %}
-        <option value="{{ p.name }}" {{ "selected" if form.get("prospect")==p.name }}>{{ p.name }} ({{ p.project_name }})</option>
+        {% set company = project_company_by_name.get(p.project_name) %}
+        <option value="{{ p.name }}" {{ "selected" if form.get("prospect")==p.name }}>
+          {{ (company + " / ") if company else "" }}{{ p.project_name }} / {{ p.name }}
+        </option>
       {% endfor %}
     </select>
   </div>
