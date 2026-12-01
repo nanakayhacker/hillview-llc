@@ -22,6 +22,7 @@ from pathlib import Path
 from flask import Flask, flash, redirect, render_template, request, send_from_directory, url_for
 
 from core.dashboard import render_dashboard_fragments
+from core.drillhole_3d import build_drillhole_3d
 from core.export_excel import export_all
 from core.gis import (
     GisError,
@@ -349,6 +350,42 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                 except ImportError:
                     pass  # Android: no geopandas -- the portfolio list still renders without the map.
         return {"type": "FeatureCollection", "features": features}
+
+    # ------------------------------------------------------------------
+    # 3D drillhole visualization -- company -> project -> pit(s),
+    # draping each interval's own lithology and grade. Cross-platform
+    # (Plotly, same as the rest of Module 7).
+    # ------------------------------------------------------------------
+
+    @app.route("/drillhole-3d")
+    def drillhole_3d_page():
+        companies = [r["name"] for r in repo.list_companies()]
+        company = request.args.get("company") or None
+        if company and company not in companies:
+            company = None
+        projects = [r["name"] for r in repo.list_projects(company=company)]
+        project = request.args.get("project")
+        if project not in projects:
+            project = projects[0] if projects else None
+        pits_in_project = [p.pit_id for p in repo.list_pits() if p.project == project] if project else []
+        selected_pits = [p for p in request.args.getlist("pit") if p in pits_in_project]
+        if not selected_pits and pits_in_project:
+            selected_pits = pits_in_project  # every pit in the project by default
+
+        fragment = None
+        if selected_pits:
+            import plotly.io as pio
+
+            fig = build_drillhole_3d(repo, selected_pits)
+            fragment = pio.to_html(fig, include_plotlyjs=False, full_html=False, div_id="drillhole-3d-chart")
+
+        return render_template(
+            "drillhole_3d.html",
+            companies=companies, company=company,
+            projects=projects, project=project,
+            pits_in_project=pits_in_project, selected_pits=selected_pits,
+            fragment=fragment,
+        )
 
     @app.route("/prospects/new", methods=["POST"])
     def prospect_new():

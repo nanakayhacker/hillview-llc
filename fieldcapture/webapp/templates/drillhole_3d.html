@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}3D Drillhole{% endblock %}
+{% block content %}
+<h1>3D Drillhole Visualization</h1>
+<p class="muted">Pick a company, one of its projects, and one or more pits -- every logged interval is drawn as its
+  own 3D segment, coloured by lithology, with grade/description/recovery remarks on hover. Built with Plotly (the
+  same cross-platform library the rest of Analytics uses), not a commercial drillhole-modelling plugin -- see
+  core/drillhole_3d.py for why.</p>
+
+<form method="get" class="inline-form" style="margin-bottom:12px;">
+  <label for="company">Company</label>
+  <select name="company" id="company" onchange="this.form.submit()">
+    <option value="">-- any / no company --</option>
+    {% for c in companies %}<option value="{{ c }}" {% if c == company %}selected{% endif %}>{{ c }}</option>{% endfor %}
+  </select>
+  <label for="project">Project</label>
+  <select name="project" id="project" onchange="this.form.submit()">
+    {% for p in projects %}<option value="{{ p }}" {% if p == project %}selected{% endif %}>{{ p }}</option>{% endfor %}
+  </select>
+  <br>
+  {% if pits_in_project %}
+  <label>Pits <span class="muted">(select one or more; defaults to all of this project's pits)</span></label><br>
+  {% for pit_id in pits_in_project %}
+    <label style="margin-right:10px;display:inline-block;">
+      <input type="checkbox" name="pit" value="{{ pit_id }}" {% if pit_id in selected_pits %}checked{% endif %}>
+      {{ pit_id }}
+    </label>
+  {% endfor %}
+  <button type="submit" class="btn-small">Update</button>
+  {% endif %}
+</form>
+
+{% if fragment %}
+  <script src="{{ url_for('static', filename='vendor/plotly.min.js') }}"></script>
+  <div class="card">{{ fragment | safe }}</div>
+{% else %}
+  <p class="muted">No pits to plot yet -- select a project with at least one logged pit.</p>
+{% endif %}
+{% endblock %}
