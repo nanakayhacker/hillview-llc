@@ -303,3 +303,53 @@ def test_live_map_geojson_skips_an_unreadable_boundary_layer_instead_of_crashing
     # the pit point still renders even though the boundary layer couldn't be read
     assert len(geojson["features"]) == 1
     assert geojson["features"][0]["properties"]["pit_id"] == "PRN001"
+
+
+def test_import_error_message_blames_android_only_when_the_platform_marker_says_so(monkeypatch):
+    """Real bug, reported directly by a user screenshot: a geologist
+    running the DESKTOP app got "GIS Maps needs the Desktop app --
+    this feature isn't available on Android" when geopandas itself
+    failed to import inside a real Windows build -- a genuine
+    packaging bug mislabelled as an expected Android limitation.
+    `FIELDCAPTURE_PLATFORM` (set only by the Android launcher,
+    android/.../server_boot.py) is what tells the two apart."""
+    from webapp.app import _import_error_message
+
+    monkeypatch.delenv("FIELDCAPTURE_PLATFORM", raising=False)
+    desktop_message = _import_error_message("GIS Maps", ModuleNotFoundError("No module named 'pyogrio'"))
+    assert "isn't available on Android" not in desktop_message
+    assert "packaging bug" in desktop_message
+    assert "pyogrio" in desktop_message
+
+    monkeypatch.setenv("FIELDCAPTURE_PLATFORM", "android")
+    android_message = _import_error_message("GIS Maps", ModuleNotFoundError("No module named 'geopandas'"))
+    assert android_message == "GIS Maps needs the Desktop app -- this feature isn't available on Android."
+
+
+def test_gis_upload_shows_the_honest_desktop_message_when_geopandas_import_fails(app_and_client, monkeypatch, tmp_path):
+    """The real route, not just the helper in isolation: forces
+    `inspect_vector_file` to raise the same `ImportError` a broken
+    Windows build raised for real, and confirms the Desktop-run app
+    (no FIELDCAPTURE_PLATFORM=android here) shows the honest "packaging
+    bug" message, not the Android one."""
+    import webapp.app as webapp_app_module
+
+    app, client = app_and_client
+    monkeypatch.delenv("FIELDCAPTURE_PLATFORM", raising=False)
+
+    def _broken_inspect_vector_file(path):
+        raise ImportError("DLL load failed while importing _io: The specified module could not be found.")
+
+    monkeypatch.setattr(webapp_app_module, "inspect_vector_file", _broken_inspect_vector_file)
+
+    zip_buf = _zipped_shapefile(tmp_path, "boundary", Polygon([(0, 0), (1, 0), (1, 1), (0, 1)]))
+    resp = client.post(
+        "/gis/upload",
+        data={"project": "ASUNAFU", "purpose": "boundary", "file": (zip_buf, "boundary.zip")},
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+    assert b"isn't available on Android" not in resp.data
+    assert b"packaging bug" in resp.data
+    assert b"DLL load failed" in resp.data

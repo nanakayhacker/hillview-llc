@@ -14,7 +14,7 @@
 # directory or, as build_windows.bat does, from the project root.
 import os
 
-from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
+from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_dynamic_libs
 
 PROJECT_ROOT = os.path.dirname(SPECPATH)  # noqa: F821 -- SPECPATH is injected by PyInstaller
 REPO_ROOT = os.path.dirname(PROJECT_ROOT)  # the hillview-llc checkout, one level up from fieldcapture/
@@ -22,6 +22,47 @@ REPO_ROOT = os.path.dirname(PROJECT_ROOT)  # the hillview-llc checkout, one leve
 datas = []
 binaries = []
 hiddenimports = []
+
+# ---------------------------------------------------------------------------
+# Module 6/4B's geospatial stack (geopandas and its own dependencies --
+# see core/gis.py's module docstring for the full list) is where a real
+# Windows build broke in practice: a geologist's zipped-shapefile upload
+# raised a bare `ImportError` inside the frozen .exe (webapp/app.py's
+# own `except ImportError` handler then wrongly reported it as "not
+# available on Android", since nothing had ever been packaged and run
+# against a REAL shapefile on a real Windows machine before -- the
+# existing `tests/test_real_pyinstaller_build.py` only ever hit `/`,
+# which needs none of this). `geopandas`/`fiona`/`pyproj`/`shapely` each
+# already have an official PyInstaller hook (pyinstaller-hooks-contrib)
+# that collects their own native GDAL/PROJ data and DLLs automatically
+# -- but `pyogrio` (geopandas's own DEFAULT file-reading engine since
+# geopandas 1.0, confirmed installed here: requirements.txt's
+# `geopandas>=1.2`) and `rasterio` have NO such official hook in the
+# installed pyinstaller-hooks-contrib version, so their own native
+# extension modules and bundled GDAL shared libraries (Windows wheels
+# ship these via `delvewheel`, in a sibling `*.libs` folder PyInstaller's
+# plain dependency walker does not always find) were never collected.
+# `collect_all` pulls in each package's submodules, data files AND
+# binaries in one call -- the standard, most robust approach for
+# exactly this class of "native-extension package with no PyInstaller
+# hook" gap, rather than hand-listing individual hidden imports that
+# would silently go stale the next time either package changes its own
+# internal module layout.
+# ---------------------------------------------------------------------------
+for _pkg in ("pyogrio", "rasterio"):
+    try:
+        _datas, _binaries, _hiddenimports = collect_all(_pkg)
+        datas += _datas
+        binaries += _binaries
+        hiddenimports += _hiddenimports
+    except Exception:
+        # Desktop-only packages (requirements.txt, not requirements-
+        # android.txt) -- if a future environment building this spec
+        # genuinely doesn't have one installed, degrade to "not
+        # bundled" rather than fail the whole build; webapp/app.py's
+        # own `except ImportError` handling is what then surfaces
+        # that gap honestly, at runtime, rather than silently here.
+        pass
 
 # ---------------------------------------------------------------------------
 # Data files this app loads BY PATH at runtime, not through a normal Python

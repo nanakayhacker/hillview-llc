@@ -58,12 +58,35 @@ verified fact, since this sandbox cannot actually attempt a Chaquopy
 build of GDAL. Rather than guess wrong silently, `requirements-android.txt`
 deliberately excludes all five packages, and the three Flask routes that
 need them (`/gis/upload`, `/gis/generate/pit-grade-map`,
-`/gis/generate/resource-map` in `webapp/app.py`) catch `ImportError`
-around the call and flash a plain "GIS Maps needs the Desktop app" message
-rather than crashing with a raw `ModuleNotFoundError`/500 error. The
-`/gis` page itself (listing projects/layers/maps) touches none of those
-five packages and works identically on both platforms -- only generating
-a *new* map needs the Desktop app.
+`/gis/generate/resource-map` in `webapp/app.py`, plus Module 4B's
+`/mre-targets/*` routes and the geological repository's own upload
+route) catch `ImportError` around the call rather than crashing with a
+raw `ModuleNotFoundError`/500 error. The `/gis` page itself (listing
+projects/layers/maps) touches none of those five packages and works
+identically on both platforms -- only generating a *new* map needs the
+Desktop app.
+
+**The exact same `ImportError` can also mean a real DESKTOP packaging
+bug, not Android at all** -- confirmed directly, via a user's own
+screenshot: a real Windows build showed "GIS Maps needs the Desktop
+app -- this feature isn't available on Android" when uploading a real
+zipped shapefile, while running the Desktop app itself. Root cause:
+`pyogrio` (geopandas's own default file-reading engine since geopandas
+1.0) and `rasterio` have no official PyInstaller hook in the installed
+`pyinstaller-hooks-contrib` version (unlike `geopandas`/`fiona`/
+`pyproj`/`shapely`, which do), so their own native GDAL/PROJ extension
+modules and bundled DLLs were never reliably collected into the frozen
+Windows build -- `desktop/launcher.spec` now runs `collect_all()` for
+both as the fix. Separately, `webapp/app.py`'s `_import_error_message`
+only blames "not available on Android" when `FIELDCAPTURE_PLATFORM`
+(set to `"android"` only by `android/.../server_boot.py`) says so; on
+Desktop, the same exception instead shows the real exception text and
+calls it out as a packaging bug, so this specific confusion can't repeat
+even if some OTHER native dependency gap shows up later. Verified by
+`tests/test_real_pyinstaller_build.py`'s own real end-to-end shapefile
+upload against a real frozen build (the exact gap
+`test_real_pyinstaller_build_serves_a_real_page` alone never exercised,
+since hitting `/` needs none of this).
 
 ### Workflow
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import io
+import os
 import sys
 import uuid
 import zipfile
@@ -87,6 +88,29 @@ DEFAULT_EXPORTS_DIR = Path(__file__).resolve().parent.parent / "data" / "exports
 # vector/raster files are kept here exactly as uploaded; generated map
 # images live alongside the Excel exports, under their own subfolder.
 DEFAULT_LAYERS_DIR = Path(__file__).resolve().parent.parent / "data" / "gis_layers"
+
+
+def _import_error_message(feature: str, exc: Exception) -> str:
+    """The one message every geopandas-dependent route's `except
+    ImportError` handler shows. Android genuinely never installs this
+    stack (requirements-android.txt deliberately excludes geopandas/
+    rasterio/etc., see docs/GIS_MAPPING.md) -- but the exact same
+    `ImportError` can also mean a real Desktop PACKAGING bug: reproduced
+    directly, a real Windows build whose PyInstaller spec hadn't fully
+    bundled pyogrio/rasterio's own native GDAL/PROJ dependencies raised
+    this on Windows, where it is never an expected limitation.
+    `FIELDCAPTURE_PLATFORM` (set to "android" only by the Android
+    launcher, android/.../server_boot.py; unset on Desktop) is what
+    tells the two apart, so a real Desktop bug is never silently
+    mislabelled as "this is Android's own limitation" -- which would
+    send a geologist looking in exactly the wrong place for it."""
+    if os.environ.get("FIELDCAPTURE_PLATFORM") == "android":
+        return f"{feature} needs the Desktop app -- this feature isn't available on Android."
+    return (
+        f"{feature} failed to load its geospatial libraries on this Desktop build "
+        f"({exc.__class__.__name__}: {exc}) -- this is a packaging bug, not an expected "
+        "limitation. Please report this error, including the exact text above."
+    )
 
 
 def _webapp_dir() -> Path:
@@ -565,8 +589,8 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         except zipfile.BadZipFile:
             flash(f"{upload.filename!r} is not a valid zip file -- zip the .shp/.shx/.dbf/.prj files together and try again.", "error")
             return redirect(url_for("geology_repository_page", country=country))
-        except ImportError:
-            flash("The geological repository needs the Desktop app -- this feature isn't available on Android.", "error")
+        except ImportError as exc:
+            flash(_import_error_message("The geological repository", exc), "error")
             return redirect(url_for("geology_repository_page", country=country))
 
         repo.add_country_geology_layer(
@@ -986,8 +1010,8 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             )
         except GisError as exc:
             flash(f"Could not estimate target: {exc}", "error")
-        except ImportError:
-            flash("Geospatial MRE needs the Desktop app -- this feature isn't available on Android.", "error")
+        except ImportError as exc:
+            flash(_import_error_message("Geospatial MRE", exc), "error")
         return redirect(url_for("mre_target_detail", target_id=target_id))
 
     def _mre_target_or_none(target_id: str):
@@ -1206,11 +1230,13 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             # raw 500 instead of this clean message.
             flash(f"{upload.filename!r} is not a valid zip file -- zip the .shp/.shx/.dbf/.prj files together and try again.", "error")
             return redirect(url_for("gis_page", project=project))
-        except ImportError:
+        except ImportError as exc:
             # geopandas/rasterio etc. are Desktop-only (requirements-android.txt
             # deliberately excludes them -- see docs/GIS_MAPPING.md); on Android
             # this route must say so, not crash with a bare ModuleNotFoundError.
-            flash("GIS Maps needs the Desktop app -- this feature isn't available on Android.", "error")
+            # On Desktop, the same exception means a real packaging bug --
+            # _import_error_message tells the two apart (see its own docstring).
+            flash(_import_error_message("GIS Maps", exc), "error")
             return redirect(url_for("gis_page", project=project))
 
         repo.add_gis_layer(
@@ -1242,8 +1268,8 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             flash(f"Generated {out_path.name}.", "success")
         except GisError as exc:
             flash(f"Could not generate the map: {exc}", "error")
-        except ImportError:
-            flash("GIS Maps needs the Desktop app -- this feature isn't available on Android.", "error")
+        except ImportError as exc:
+            flash(_import_error_message("GIS Maps", exc), "error")
         return redirect(url_for("gis_page", project=project))
 
     @app.route("/gis/generate/resource-map", methods=["POST"])
@@ -1258,8 +1284,8 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             flash(f"Generated {out_path.name}.", "success")
         except GisError as exc:
             flash(f"Could not generate the map: {exc}", "error")
-        except ImportError:
-            flash("GIS Maps needs the Desktop app -- this feature isn't available on Android.", "error")
+        except ImportError as exc:
+            flash(_import_error_message("GIS Maps", exc), "error")
         return redirect(url_for("gis_page", project=project))
 
     @app.route("/gis/maps/<project>/<path:filename>")

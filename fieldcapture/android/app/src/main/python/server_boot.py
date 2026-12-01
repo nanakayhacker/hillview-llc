@@ -51,6 +51,14 @@ def start(data_dir: str = "") -> int:
     try:
         import os
 
+        # Read by webapp/app.py's `except ImportError` handlers around
+        # every geopandas-dependent route, so a genuinely-missing GIS
+        # stack here (expected: requirements-android.txt deliberately
+        # excludes it) is never confused with the same exception raised
+        # by an actual Desktop packaging bug -- see that module's
+        # `_is_android_runtime` and docs/GIS_MAPPING.md.
+        os.environ["FIELDCAPTURE_PLATFORM"] = "android"
+
         from werkzeug.serving import make_server
 
         from webapp.app import create_app
