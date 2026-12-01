@@ -18,6 +18,11 @@ what was and wasn't usable from them):
   geologist-supplied block-polygon shapefile, with a contour-line
   layer and the block's own member pits, for a prospecting/resource
   map in the same style.
+- `generate_target_resource_map`: Module 4B's own georeferenced map --
+  the uploaded target boundary polygon, every kriged 20x20m block
+  coloured by its own diluted grade class, and the member pits used as
+  samples. Part of the "Geospatially georeferenced maps in jpeg and
+  pdf" deliverable the geospatially-constrained MRE request asks for.
 
 Every map gets a north arrow, a scale bar (computed from the map's own
 real CRS units, not a guessed length), a legend, and a title -- the
@@ -192,6 +197,72 @@ def generate_pit_grade_map(
                 subset.plot(ax=ax, color=cls.color, markersize=30, zorder=10, label=cls.label)
 
     ax.set_title(title or f"{project} -- Pit Block Grade (g/m³)")
+    ax.set_aspect("equal")
+    ax.legend(loc="upper left", fontsize=7, framealpha=0.9)
+    _draw_scale_bar(ax)
+    _draw_north_arrow(ax)
+
+    out_path = Path(out_path)
+    fig.savefig(out_path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    return out_path
+
+
+def generate_target_resource_map(
+    repo: Repository,
+    target,
+    boundary_layer: GisLayer,
+    layers_dir: str | Path,
+    out_path: str | Path,
+    title: str | None = None,
+) -> Path:
+    """Module 4B's own georeferenced map: the target's uploaded
+    boundary polygon, its kriged 20x20m block model (`repo.
+    get_mre_target_blocks`) coloured by diluted-grade class, and the
+    pits whose enriched intervals fed the estimate. Raises GisError if
+    the target has not been estimated yet (never draws an empty/
+    fabricated block layer)."""
+    import geopandas as gpd
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from shapely.geometry import Point, box
+
+    blocks = repo.get_mre_target_blocks(target.target_id)
+    if not blocks:
+        raise GisError(f"target {target.target_id!r} has not been estimated yet -- nothing to map")
+
+    target_epsg = repo.get_project_epsg_code(target.project)
+    layers_dir = Path(layers_dir)
+
+    fig, ax = plt.subplots(figsize=(10, 10))
+
+    boundary_gdf = _load_layer_gdf(boundary_layer, layers_dir, target_epsg)
+    boundary_gdf.plot(ax=ax, facecolor="none", edgecolor="magenta", linewidth=1.8, zorder=5, label="Target boundary")
+
+    half = 10.0  # BLOCK_SIZE_M / 2, kept a local literal to avoid a core/mapping<->core/mre_geospatial import
+    grades = [b.diluted_grade_g_m3 for b in blocks]
+    class_idx, classes = classify_grades(grades, DEFAULT_GRADE_BREAKS_G_M3)
+    squares = [box(b.block_x - half, b.block_y - half, b.block_x + half, b.block_y + half) for b in blocks]
+    gdf_blocks = gpd.GeoDataFrame(
+        {"classification": [b.classification for b in blocks], "class": class_idx},
+        geometry=squares, crs=f"EPSG:{target_epsg}",
+    )
+    for i, cls in enumerate(classes):
+        subset = gdf_blocks[gdf_blocks["class"] == i]
+        if not subset.empty:
+            subset.plot(ax=ax, facecolor=cls.color, edgecolor="black", linewidth=0.2, alpha=0.75, label=cls.label)
+
+    pits = [p for p in repo.list_pits() if p.project == target.project]
+    if pits:
+        gdf_pits = gpd.GeoDataFrame(
+            {"pit_id": [p.pit_id for p in pits]},
+            geometry=[Point(p.easting, p.northing) for p in pits], crs=f"EPSG:{target_epsg}",
+        )
+        gdf_pits.plot(ax=ax, color="black", marker="+", markersize=40, zorder=10, label="Pits")
+
+    ax.set_title(title or f"{target.project} -- Target {target.target_id} alluvial resource (indicative)")
     ax.set_aspect("equal")
     ax.legend(loc="upper left", fontsize=7, framealpha=0.9)
     _draw_scale_bar(ax)

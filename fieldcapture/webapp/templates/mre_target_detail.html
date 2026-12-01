@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Target {{ target.target_id }}{% endblock %}
+{% block content %}
+<h1>Target {{ target.target_id }} <span class="muted">({{ target.project }})</span></h1>
+<p class="muted">Boundary: {{ boundary_layer.display_name if boundary_layer else "layer removed" }}.
+  Dilution {{ target.dilution_pct }}%, specific gravity {{ target.specific_gravity }} t/m³.</p>
+
+<div class="card">
+  <form method="post" action="{{ url_for('mre_target_estimate', target_id=target.target_id) }}">
+    <button type="submit">{{ "Re-run" if target.estimated_at else "Run" }} estimation</button>
+  </form>
+  {% if target.estimated_at %}
+  <p>Last estimated {{ target.estimated_at.strftime("%Y-%m-%d %H:%M") }}.
+    Variogram: {{ target.variogram_model }} (nugget {{ "%.4f"|format(target.nugget) }}, sill {{ "%.4f"|format(target.sill) }},
+    range {{ "%.1f"|format(target.range_m) }} m).</p>
+  {% else %}
+  <p class="muted">Not yet estimated.</p>
+  {% endif %}
+</div>
+
+{% if totals %}
+<div class="card">
+  <h3>Resource estimate <span class="muted">(indicative -- pending Competent Person review)</span></h3>
+  <table>
+    <tr><td>Blocks (20m x 20m)</td><td>{{ totals.n_blocks }}</td></tr>
+    <tr><td>Tonnage (t)</td><td>{{ "%.1f"|format(totals.tonnage_t) }}</td></tr>
+    <tr><td>Resource (Oz)</td><td>{{ "%.2f"|format(totals.resource_oz) }}</td></tr>
+    <tr><td>Measured / Indicated / Inferred blocks</td>
+        <td>{{ totals.by_class.Measured }} / {{ totals.by_class.Indicated }} / {{ totals.by_class.Inferred }}</td></tr>
+  </table>
+
+  <h3>Reports</h3>
+  <p>
+    <a class="btn-small" href="{{ url_for('mre_target_map', target_id=target.target_id) }}">Map (JPEG)</a>
+    <a class="btn-small" href="{{ url_for('mre_target_report', target_id=target.target_id, fmt='pdf') }}">PDF report</a>
+    <a class="btn-small" href="{{ url_for('mre_target_report', target_id=target.target_id, fmt='xlsx') }}">Excel</a>
+    <a class="btn-small" href="{{ url_for('mre_target_report', target_id=target.target_id, fmt='docx') }}">Word</a>
+  </p>
+
+  <div class="table-wrap">
+  <table>
+    <tr><th>X</th><th>Y</th><th>Grade (g/m³)</th><th>Diluted</th><th>Samples</th><th>Tonnage (t)</th><th>Oz</th><th>Class</th></tr>
+    {% for b in blocks %}
+    <tr>
+      <td>{{ "%.1f"|format(b.block_x) }}</td><td>{{ "%.1f"|format(b.block_y) }}</td>
+      <td>{{ "%.4f"|format(b.grade_g_m3) }}</td><td>{{ "%.4f"|format(b.diluted_grade_g_m3) }}</td>
+      <td>{{ b.n_samples_used }}</td><td>{{ "%.1f"|format(b.tonnage_t) }}</td>
+      <td>{{ "%.3f"|format(b.resource_oz) }}</td><td>{{ b.classification }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+</div>
+{% endif %}
+
+<a href="{{ url_for('mre_targets_list', project=target.project) }}">&larr; back to targets</a>
+{% endblock %}
