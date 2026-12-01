@@ -104,7 +104,7 @@ class SignificantIntercept:
 
     @property
     def display_text(self) -> str:
-        return f"{self.total_thickness_m:.1f} m @ {self.average_grade_g_m3:.2f} g/m3 from {self.from_m:g} m"
+        return f"{self.total_thickness_m:.1f} m @ {self.average_grade_g_m3:.2f} g/m³ from {self.from_m:g} m"
 
 
 @dataclass
@@ -152,4 +152,23 @@ class GisLayer:
     display_name: str
     epsg_code: int  # read from the file's own CRS metadata at upload time
     geometry_type: str | None  # Point / LineString / Polygon / MultiPoint / ...; None for raster
+    uploaded_at: _dt.datetime
+
+
+@dataclass(frozen=True)
+class CountryGeologyLayer:
+    """The geological repository module's own catalogue entry: a
+    country-level base geology layer (manually uploaded -- see
+    db/schema.sql's own comment on why this is never auto-fetched from
+    an external archive), scoped to a country rather than any one
+    project, so every project any company has in that country can
+    overlay its own tenement boundary on the same base layer."""
+
+    id: int | None
+    country: str
+    kind: GisKind
+    file_path: str
+    display_name: str
+    epsg_code: int
+    geometry_type: str | None
     uploaded_at: _dt.datetime

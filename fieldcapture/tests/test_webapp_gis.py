@@ -128,12 +128,36 @@ def test_live_map_page_and_geojson_with_real_data(app_and_client):
     assert feature["properties"]["pit_id"] == "PRN001"
 
 
-def test_live_map_geojson_has_no_features_without_an_epsg_code(app_and_client):
-    """No project EPSG set -- GisError is caught, the page still returns
-    valid (empty) GeoJSON rather than 500ing."""
+def test_live_map_geojson_auto_detects_the_crs_when_not_explicitly_set(app_and_client):
+    """No project EPSG explicitly set -- but "Puruni 3 Blocks" is a known
+    project by name, so the CRS auto-detection agent (core.gis.
+    detect_epsg_for_project, wired in via webapp.app._suggested_epsg)
+    still places the pit correctly, with no manual EPSG step at all."""
     app, client = app_and_client
     _seed_real_pit(app)  # epsg_code deliberately left unset
     resp = client.get("/map/Puruni 3 Blocks.geojson")
+    assert resp.status_code == 200
+    features = json.loads(resp.data)["features"]
+    assert len(features) == 1
+    lon, lat = features[0]["geometry"]["coordinates"]
+    assert -60 < lon < -59 and 6 < lat < 7  # the real pit's own real location, Guyana
+
+
+def test_live_map_geojson_has_no_features_when_the_crs_cannot_be_detected_at_all(app_and_client):
+    """A project neither explicitly EPSG-set, nor known by name, nor with
+    a country this app's table recognises -- GisError is caught at every
+    stage, and the page still returns valid (empty) GeoJSON rather than
+    500ing."""
+    app, client = app_and_client
+    app.repo.add_project("Mystery Project", "MYS", country="Atlantis")
+    app.repo.add_prospect("Mystery Prospect", "Mystery Project")
+    pit = PitHeader(
+        pit_id="MYS001", project="Mystery Project", prospect="Mystery Prospect", max_depth_m=1.0,
+        planned_intervals=1, easting=100, northing=100, rl=1, logger="Test", date=dt.date(2026, 1, 1),
+        landform="alluvial", comments="washing completed",
+    )
+    app.repo.create_pit(pit)
+    resp = client.get("/map/Mystery Project.geojson")
     assert resp.status_code == 200
     assert json.loads(resp.data)["features"] == []
 
@@ -165,3 +189,58 @@ def test_resource_map_route_with_a_real_block(app_and_client, tmp_path):
     assert resp.status_code == 302
     resp = client.get("/gis?project=Puruni 3 Blocks")
     assert b"resource_map" in resp.data
+
+
+def test_live_map_page_supports_selecting_multiple_projects(app_and_client):
+    app, client = app_and_client
+    _seed_real_pit(app)
+    app.repo.set_project_epsg_code("Puruni 3 Blocks", 32621)
+    app.repo.add_project("ASUNAFU", "AS", country="Ghana")
+    app.repo.add_prospect("AKROFUFU", "ASUNAFU")
+    app.repo.create_pit(PitHeader(
+        pit_id="AS001", project="ASUNAFU", prospect="AKROFUFU", max_depth_m=1.0, planned_intervals=1,
+        easting=752993, northing=704590, rl=50, logger="Test", date=dt.date(2026, 1, 1),
+        landform="alluvial", comments="washing completed",
+    ))
+
+    resp = client.get("/map?project=Puruni 3 Blocks&project=ASUNAFU")
+    assert resp.status_code == 200
+    assert b"Puruni 3 Blocks" in resp.data
+    assert b"ASUNAFU" in resp.data
+
+    resp = client.get("/map/ASUNAFU.geojson")
+    assert resp.status_code == 200
+    feature = json.loads(resp.data)["features"][0]
+    lon, lat = feature["geometry"]["coordinates"]
+    assert -1 < lon < 1 and 5 < lat < 7  # the real pit's own real location, Ghana
+
+
+def test_analytics_page_shows_time_slicer_and_pivot_table(app_and_client):
+    app, client = app_and_client
+    _seed_real_pit(app)
+    resp = client.get("/analytics?project=Puruni 3 Blocks&granularity=month&pivot_value=pits_logged")
+    assert resp.status_code == 200
+    assert b"Monthly comparison" in resp.data
+    assert b"Pivot table" in resp.data
+    assert b"Test" in resp.data  # the seeded pit's own logger name, as a pivot column
+
+
+def test_analytics_page_defaults_to_monthly_granularity_for_bad_input(app_and_client):
+    app, client = app_and_client
+    _seed_real_pit(app)
+    resp = client.get("/analytics?project=Puruni 3 Blocks&granularity=not-a-real-one")
+    assert resp.status_code == 200
+    assert b"Monthly" in resp.data
+
+
+def test_analytics_export_csv_contains_the_period_and_pivot_tables(app_and_client):
+    app, client = app_and_client
+    _seed_real_pit(app)
+    resp = client.get("/analytics/export.csv?project=Puruni 3 Blocks&granularity=month&pivot_value=pits_logged")
+    assert resp.status_code == 200
+    assert resp.mimetype == "text/csv"
+    body = resp.data.decode()
+    assert "period-by-period" in body
+    assert "Pivot table" in body
+    assert "Test" in body  # the seeded pit's own logger name, as a pivot column
+    assert "attachment" in resp.headers.get("Content-Disposition", "")

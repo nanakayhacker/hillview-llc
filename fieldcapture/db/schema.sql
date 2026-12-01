@@ -6,15 +6,47 @@
 
 PRAGMA foreign_keys = ON;
 
+-- A company can hold multiple projects (mineral titles/tenements) across
+-- multiple countries -- this table has no country of its own; each of
+-- its projects carries its own.
+CREATE TABLE IF NOT EXISTS companies (
+    name TEXT PRIMARY KEY
+);
+
 CREATE TABLE IF NOT EXISTS projects (
     name       TEXT PRIMARY KEY,
-    pit_prefix TEXT NOT NULL,  -- e.g. "PRN" for Puruni, "AS" for Asunafu
+    -- Every project is tokenized from its own name into a short
+    -- alphanumeric code, suggested automatically (core/project_setup.py's
+    -- suggest_project_code) and then typed/validated by the user --
+    -- never silently auto-assigned -- and it is this code, not the
+    -- project name, that prefixes every pit ID the project ever
+    -- generates (e.g. "PRN" for Puruni, "AS" for Asunafu). Kept as
+    -- `pit_prefix` (its original name here) rather than renamed, since
+    -- every other table's pit-ID-generation logic already reads it as
+    -- exactly that.
+    pit_prefix TEXT NOT NULL,
+    -- The company this project (tenement) belongs to, if the company/
+    -- tenement-portfolio module (core/project_setup.py) was used to set
+    -- one up. NULL for a project created before that module existed, or
+    -- never assigned to a company.
+    company    TEXT REFERENCES companies(name),
+    -- Every project is confined to one country; a company may hold
+    -- several projects in the same country, or in several different
+    -- countries. NULL only for a project pre-dating this column.
+    country    TEXT,
+    -- Where this tenement stands in its own lifecycle -- see
+    -- core/project_setup.py's TENEMENT_STAGES for the fixed list and
+    -- DATA_CAPTURE_ELIGIBLE_STAGES for which of them allow a project to
+    -- be initialised for pit data capture at all.
+    tenement_stage TEXT,
     -- The EPSG code of the CRS the project's own EASTING/NORTHING/RL were
     -- surveyed in (e.g. 32621 for WGS 84 / UTM zone 21N). NULL until the
-    -- geologist sets it explicitly -- Module 6 (core/gis.py, core/mapping.py)
-    -- refuses to reproject or drape a pit's coordinates without one rather
-    -- than guessing a zone from the numbers, since two real projects on file
-    -- already use two different zones (Guyana vs. Ghana).
+    -- geologist sets it explicitly, or until core/gis.py's
+    -- detect_epsg_for_project auto-detects it from the project's own
+    -- country + coordinates -- Module 6 (core/gis.py, core/mapping.py)
+    -- refuses to reproject or drape a pit's coordinates without one
+    -- rather than guessing a zone blindly, since two real projects on
+    -- file already use two different zones (Guyana vs. Ghana).
     epsg_code  INTEGER
 );
 
@@ -123,6 +155,26 @@ CREATE TABLE IF NOT EXISTS gis_layers (
     display_name TEXT NOT NULL,
     epsg_code    INTEGER NOT NULL,  -- read from the file's own .prj/CRS metadata at upload time
     geometry_type TEXT,  -- Point / LineString / Polygon / MultiPoint / ... ; NULL for raster
+    uploaded_at  TEXT NOT NULL
+);
+
+-- Geological repository module: a country-level base geology shapefile
+-- (scoped to a COUNTRY, not any one project -- several companies'
+-- projects in the same country all overlay the same base layer),
+-- uploaded manually per country. "else, the user must provide this" is
+-- the honest, built design here: this app has no live, verified access
+-- to a global archive of every country's real geological survey data
+-- (see docs/COMPANY_TENEMENT_AND_ANALYTICS.md) -- a company supplies
+-- its own country's base layer, if it has one, the same way a project's
+-- own boundary/geology/contour layers are supplied in gis_layers above.
+CREATE TABLE IF NOT EXISTS country_geology_layers (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    country      TEXT NOT NULL,
+    kind         TEXT NOT NULL,  -- vector / raster
+    file_path    TEXT NOT NULL,  -- relative to the layers directory
+    display_name TEXT NOT NULL,
+    epsg_code    INTEGER NOT NULL,
+    geometry_type TEXT,
     uploaded_at  TEXT NOT NULL
 );
 

@@ -13,7 +13,7 @@
 
 <div class="grid-2">
   <div class="card">
-    <h3>Collar</h3>
+    <h3>Collar <a href="{{ url_for('pit_edit', pit_id=pit.pit_id) }}" class="btn-small">Edit</a></h3>
     <table>
       <tr><td>Easting</td><td>{{ pit.easting }}</td></tr>
       <tr><td>Northing</td><td>{{ pit.northing }}</td></tr>
@@ -28,8 +28,8 @@
   <div class="card">
     <h3>Pit-level grades <span class="muted">(computed, never typed)</span></h3>
     <table>
-      <tr><td>Pit Washed Grade (g/m3)</td><td>{{ "%.4f"|format(pit_washed_grade_g_m3) if pit_washed_grade_g_m3 is not none else "--" }}</td></tr>
-      <tr><td>Pit Block Grade (g/m3)</td><td>{{ "%.4f"|format(pit_block_grade_g_m3) if pit_block_grade_g_m3 is not none else "--" }}</td></tr>
+      <tr><td>Pit Washed Grade (g/m³)</td><td>{{ "%.4f"|format(pit_washed_grade_g_m3) if pit_washed_grade_g_m3 is not none else "--" }}</td></tr>
+      <tr><td>Pit Block Grade (g/m³)</td><td>{{ "%.4f"|format(pit_block_grade_g_m3) if pit_block_grade_g_m3 is not none else "--" }}</td></tr>
       <tr><td>Bulk Block Grade (g/Tonnage)</td><td>{{ "%.4f"|format(bulk_block_grade_g_t) if bulk_block_grade_g_t is not none else "--" }}</td></tr>
     </table>
     {% if summary %}
@@ -45,10 +45,10 @@
 </div>
 
 <div class="card">
-  <h3>Significant Intersections (Module 3 -- automatic, cutoff 0.09 g/m3)</h3>
+  <h3>Significant Intersections (Module 3 -- automatic, cutoff 0.09 g/m³)</h3>
   {% if intercepts %}
   <table>
-    <tr><th>From</th><th>To</th><th>Total Thickness</th><th>Average Grade (g/m3)</th><th>Display</th></tr>
+    <tr><th>From</th><th>To</th><th>Total Thickness</th><th>Average Grade (g/m³)</th><th>Display</th></tr>
     {% for ic in intercepts %}
     <tr>
       <td>{{ "%.2f"|format(ic.from_m) }}</td><td>{{ "%.2f"|format(ic.to_m) }}</td>

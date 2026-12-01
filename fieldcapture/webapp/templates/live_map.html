@@ -3,67 +3,122 @@
 {% block content %}
 <link rel="stylesheet" href="{{ url_for('static', filename='vendor/leaflet/leaflet.css') }}">
 <h1>Live Map</h1>
-<p class="muted">Every pit marker here is read straight from the database, reprojected on the fly -- there is no
-  "regenerate" step, the same reactive rule as the rest of this app. The satellite imagery is Google's own tiles,
-  fetched live: that part needs internet (satellite imagery can't be bundled offline at any size, on either
+<p class="muted">Every pit point here is read straight from the database, reprojected on the fly -- there is no
+  "regenerate" step, the same reactive rule as the rest of this app. Each project's coordinate reference system is
+  used if set, or auto-detected from the project's own country and coordinates otherwise (confirm it on the
+  <a href="{{ url_for('gis_page') }}">GIS Maps</a> page if it looks wrong). The satellite imagery is Google's own
+  tiles, fetched live: that part needs internet (satellite imagery can't be bundled offline at any size, on either
   platform), and each tile request leaves this device and reaches Google, the same as opening Google Maps in a
-  browser. With no signal, pit markers and the property boundary still render -- just without the photo basemap.</p>
+  browser. With no signal, pit points and any uploaded boundary still render -- just without the photo basemap.</p>
 
 {% if projects %}
-<form method="get" class="inline-form" style="margin-bottom:12px;">
-  <label for="project">Project</label>
-  <select name="project" id="project" onchange="this.form.submit()">
+<div class="card" style="margin-bottom:12px;">
+  <form method="get" id="project-select-form">
+    <label>Project(s) <span class="muted">(select one or more initialised, coordinate-logged projects)</span></label><br>
     {% for p in projects %}
-      <option value="{{ p }}" {% if p == project %}selected{% endif %}>{{ p }}</option>
+      <label style="margin-right:14px;display:inline-block;">
+        <input type="checkbox" name="project" value="{{ p }}" {% if p in selected_projects %}checked{% endif %}
+               onchange="document.getElementById('project-select-form').submit()">
+        {{ p }}
+      </label>
     {% endfor %}
-  </select>
-</form>
+  </form>
+</div>
 
-{% if not epsg_code %}
-<p class="flash flash-error">No CRS set for {{ project }} yet -- set one on the <a href="{{ url_for('gis_page', project=project) }}">GIS Maps</a> page first.</p>
-{% endif %}
+<div id="live-map" style="height:65vh;border:1px solid var(--border);border-radius:8px;"></div>
 
-<div id="live-map" style="height:70vh;border:1px solid var(--border);border-radius:8px;"></div>
+<div class="card" style="margin-top:12px;">
+  <h3>Pit Block Grade legend</h3>
+  <div id="grade-legend" style="display:flex;flex-wrap:wrap;gap:14px;"></div>
+</div>
 
 <script src="{{ url_for('static', filename='vendor/leaflet/leaflet.js') }}"></script>
 <script>
 (function () {
+  var selectedProjects = {{ selected_projects | tojson }};
+  var breaks = {{ grade_breaks | tojson }};        // e.g. [0.0, 0.09, 0.3, 0.8]
+  var colors = {{ grade_colors | tojson }};         // one color per class, same order as core.mapping.GRADE_CLASS_COLORS
+  var notAssayedColor = '#9CA3AF';
+
+  function classColor(grade) {
+    if (grade == null) return notAssayedColor;
+    var idx = breaks.length - 1;
+    for (var i = 0; i < breaks.length; i++) {
+      var hi = (i + 1 < breaks.length) ? breaks[i + 1] : null;
+      if (hi === null || grade < hi) { idx = i; break; }
+    }
+    return colors[idx % colors.length];
+  }
+
+  function classLabel(i) {
+    var lo = breaks[i], hi = (i + 1 < breaks.length) ? breaks[i + 1] : null;
+    return hi === null ? ('>= ' + lo.toFixed(2)) : (lo.toFixed(2) + ' - ' + hi.toFixed(2));
+  }
+
+  // Legend -- a fixed-order swatch per grade class, plus the "not yet
+  // assayed" neutral class, matching core.mapping.classify_grades'
+  // own break/color convention so the live map and the static pit-grade
+  // map (Module 6) read as the same system.
+  var legendEl = document.getElementById('grade-legend');
+  for (var i = 0; i < breaks.length; i++) {
+    legendEl.innerHTML += '<span><span style="display:inline-block;width:12px;height:12px;background:' +
+      colors[i % colors.length] + ';border:1px solid #191919;margin-right:4px;"></span>' + classLabel(i) + ' g/m³</span>';
+  }
+  legendEl.innerHTML += '<span><span style="display:inline-block;width:12px;height:12px;background:' +
+    notAssayedColor + ';border:1px solid #191919;margin-right:4px;"></span>Not yet fully assayed</span>';
+
   var map = L.map('live-map').setView([0, 0], 2);
-  var satellite = L.tileLayer('https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {
+  L.tileLayer('https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {
     maxZoom: 20, attribution: 'Imagery (c) Google'
   }).addTo(map);
 
-  fetch("{{ url_for('live_map_data', project=project) }}")
-    .then(function (r) { return r.json(); })
-    .then(function (geojson) {
-      if (!geojson.features.length) {
-        map.setView([0, 0], 2);
-        return;
-      }
-      var layer = L.geoJSON(geojson, {
-        pointToLayer: function (feature, latlng) {
-          var grade = feature.properties.grade_g_m3;
-          var color = grade == null ? '#666666' : (grade >= 0.3 ? '#0e3d7e' : grade >= 0.09 ? '#2370cd' : '#9dc8f7');
-          return L.circleMarker(latlng, { radius: 7, color: '#191919', weight: 1, fillColor: color, fillOpacity: 0.9 });
-        },
-        style: { color: 'magenta', weight: 2, fill: false },
-        onEachFeature: function (feature, lyr) {
-          if (feature.properties.pit_id) {
+  // A point marker (a small colored square, never a circle -- per the
+  // user's own instruction), with the pit's own ID shown as a permanent
+  // text label immediately to its right.
+  function pitIcon(color) {
+    return L.divIcon({
+      className: 'pit-point-icon',
+      html: '<span style="display:block;width:10px;height:10px;background:' + color +
+            ';border:1px solid #191919;"></span>',
+      iconSize: [10, 10], iconAnchor: [5, 5],
+    });
+  }
+
+  var allBounds = [];
+  var fetches = selectedProjects.map(function (project) {
+    return fetch('/map/' + encodeURIComponent(project) + '.geojson')
+      .then(function (r) { return r.json(); })
+      .then(function (geojson) {
+        L.geoJSON(geojson, {
+          pointToLayer: function (feature, latlng) {
             var grade = feature.properties.grade_g_m3;
-            lyr.bindPopup(
-              '<b>' + feature.properties.pit_id + '</b><br>' +
-              (grade == null ? 'Not yet fully assayed' : 'Pit Block Grade: ' + grade.toFixed(3) + ' g/m3') +
-              '<br>Status: ' + feature.properties.status
-            );
-          }
-        }
-      }).addTo(map);
-      map.fitBounds(layer.getBounds(), { padding: [20, 20] });
-    })
-    .catch(function () { map.setView([0, 0], 2); });
+            var marker = L.marker(latlng, { icon: pitIcon(classColor(grade)) });
+            if (feature.properties.pit_id) {
+              marker.bindTooltip(feature.properties.pit_id, { permanent: true, direction: 'right', className: 'pit-id-label', offset: [6, 0] });
+              marker.bindPopup(
+                '<b>' + feature.properties.pit_id + '</b> (' + feature.properties.project + ')<br>' +
+                (grade == null ? 'Not yet fully assayed' : 'Pit Block Grade: ' + grade.toFixed(3) + ' g/m³') +
+                '<br>Status: ' + feature.properties.status
+              );
+            }
+            allBounds.push(latlng);
+            return marker;
+          },
+          style: { color: 'magenta', weight: 2, fill: false },
+        }).addTo(map);
+      })
+      .catch(function () {});
+  });
+
+  Promise.all(fetches).then(function () {
+    if (allBounds.length) map.fitBounds(L.latLngBounds(allBounds), { padding: [20, 20] });
+  });
 })();
 </script>
+<style>
+  .pit-id-label { background: rgba(255,255,255,0.85); border: none; box-shadow: none; font-weight: 600; font-size: 11px; padding: 1px 4px; }
+</style>
 {% else %}
-<p class="muted">No projects yet -- add one from the New Pit page first.</p>
+<p class="muted">No projects with logged pits yet -- initialise one on the <a href="{{ url_for('projects_page') }}">Projects</a> page, then log a pit.</p>
 {% endif %}
 {% endblock %}

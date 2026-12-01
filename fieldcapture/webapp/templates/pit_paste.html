@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Paste Pit Log{% endblock %}
+{% block content %}
+<h1>Paste a raw field log</h1>
+<p class="muted">Paste the geologist's own raw field notes exactly as written -- Pit ID, then Easting/Northing
+  (and RL if written down), then each interval's FROM-TO, material description, box volume (m³) and recovery
+  remarks, one group per interval. The lithology/color/zone for each interval, and the recovery remarks, are
+  inferred automatically; anything that can't be confidently inferred is flagged after saving so you can fix it
+  on the pit's own page, rather than guessed. Au Weight is never set here -- that still comes from the separate
+  Assay entry step once lab results exist.</p>
+
+<div class="card">
+<form method="post" action="{{ url_for('pit_paste') }}">
+  <div class="field">
+    <label for="prospect">Prospect</label>
+    <select name="prospect" id="prospect" required>
+      <option value="">-- choose --</option>
+      {% for p in prospects %}
+        <option value="{{ p.name }}" {{ "selected" if form.get("prospect")==p.name }}>{{ p.name }} ({{ p.project_name }})</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="grid-2">
+    <div class="field"><label for="date">Date (pit initialised for washing)</label>
+      <input type="date" name="date" id="date" value="{{ form.get('date','') }}" required></div>
+    <div class="field"><label for="logger">Logger / Geologist</label>
+      <input type="text" name="logger" id="logger" value="{{ form.get('logger','') }}" required></div>
+  </div>
+  <div class="grid-2">
+    <div class="field"><label for="landform">Landform</label>
+      <select name="landform" id="landform" required>
+        {% for opt in landform_options %}<option value="{{ opt }}" {{ "selected" if form.get("landform")==opt }}>{{ opt }}</option>{% endfor %}
+      </select></div>
+    <div class="field"><label for="comments">Comments (pit status)</label>
+      <select name="comments" id="comments" required>
+        {% for opt in comments_options %}<option value="{{ opt }}" {{ "selected" if form.get("comments")==opt }}>{{ opt }}</option>{% endfor %}
+      </select></div>
+  </div>
+  <div class="field">
+    <label for="raw_text">Raw field log</label>
+    <textarea name="raw_text" id="raw_text" rows="16" style="width:100%;font-family:monospace;" required>{{ form.get('raw_text','') }}</textarea>
+  </div>
+  <button type="submit">Parse and save</button>
+</form>
+</div>
+{% endblock %}

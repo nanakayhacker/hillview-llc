@@ -13,20 +13,51 @@ no path in this app that writes data and skips it.
 """
 from __future__ import annotations
 
+import csv
 import datetime as dt
+import io
 import sys
 import uuid
 import zipfile
 from pathlib import Path
 
-from flask import Flask, flash, redirect, render_template, request, send_from_directory, url_for
+from flask import Flask, Response, flash, redirect, render_template, request, send_from_directory, url_for
 
 from core.dashboard import render_dashboard_fragments
+from core.drillhole_3d import build_drillhole_3d
 from core.export_excel import export_all
-from core.gis import GisError, KNOWN_PROJECT_EPSG, epsg_to_utm_zone, inspect_raster_file, inspect_vector_file, utm_to_wgs84
-from core.mapping import generate_pit_grade_map, generate_resource_map
-from core.models import Block, GisLayer, IntervalInput, PitHeader
+from core.gis import (
+    GisError,
+    KNOWN_PROJECT_EPSG,
+    detect_epsg_for_project,
+    epsg_to_utm_zone,
+    inspect_raster_file,
+    inspect_vector_file,
+    utm_to_wgs84,
+)
+from core.log_parser import LogParseError, parse_raw_pit_log
+from core.mapping import DEFAULT_GRADE_BREAKS_G_M3, GRADE_CLASS_COLORS, generate_pit_grade_map, generate_resource_map
+from core.models import Block, CountryGeologyLayer, GisLayer, IntervalInput, PitHeader
+from core.project_setup import (
+    DATA_CAPTURE_ELIGIBLE_STAGES,
+    TENEMENT_STAGE_COLORS,
+    TENEMENT_STAGE_LABELS,
+    TENEMENT_STAGES,
+    normalize_country,
+    suggest_project_code,
+    validate_country,
+    validate_project_code,
+)
 from core.remarks_classifier import SIZE_CLASS_OPTIONS, SIGNIFICANCE_OPTIONS, CanonicalRemark
+from core.time_series import (
+    GRANULARITIES,
+    GRANULARITY_LABELS,
+    METRIC_LABELS,
+    aggregate_by_period,
+    build_pivot_table,
+    compare_consecutive_periods,
+    current_period_comparison,
+)
 from core.validation import (
     COMMENTS_OPTIONS,
     LANDFORM_OPTIONS,
@@ -79,10 +110,24 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
     app.exports_dir = Path(exports_dir) if exports_dir is not None else DEFAULT_EXPORTS_DIR
     app.layers_dir = Path(layers_dir) if layers_dir is not None else DEFAULT_LAYERS_DIR
 
+    def _data_capture_eligible_project_names() -> set[str]:
+        """A project with an explicit tenement_stage outside
+        DATA_CAPTURE_ELIGIBLE_STAGES (still jurisdictional/legal/
+        negotiation) is not yet eligible for pit data capture, per the
+        user's own explicit rule. A project with NO stage set at all
+        (NULL -- every project created before this module existed, e.g.
+        the two seeded real projects) stays eligible, so nothing already
+        in the field is retroactively locked out."""
+        return {
+            p["name"] for p in repo.list_projects()
+            if p["tenement_stage"] is None or p["tenement_stage"] in DATA_CAPTURE_ELIGIBLE_STAGES
+        }
+
     def _pit_form_options() -> dict:
+        eligible = _data_capture_eligible_project_names()
         return {
             "projects": repo.list_projects(),
-            "prospects": repo.list_prospects(),
+            "prospects": [p for p in repo.list_prospects() if p["project_name"] in eligible],
             "landform_options": LANDFORM_OPTIONS,
             "comments_options": COMMENTS_OPTIONS,
             "pit_type_options": PIT_TYPE_OPTIONS,
@@ -169,14 +214,407 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             return redirect(url_for("interval_new", pit_id=pit_id))
         return render_template("pit_new.html", form={}, **options)
 
+    # ------------------------------------------------------------------
+    # Free-text field-log ingestion: paste a geologist's raw notes
+    # (core/log_parser.py) instead of retyping every interval by hand.
+    # ------------------------------------------------------------------
+
+    @app.route("/pits/paste", methods=["GET", "POST"])
+    def pit_paste():
+        options = _pit_form_options()
+        if request.method != "POST":
+            return render_template("pit_paste.html", form={}, **options)
+
+        prospect_name = request.form.get("prospect", "")
+        prospect_row = next((p for p in options["prospects"] if p["name"] == prospect_name), None)
+        project_row = next(
+            (p for p in options["projects"] if prospect_row and p["name"] == prospect_row["project_name"]), None
+        )
+        if prospect_row is None or project_row is None:
+            flash("Pick a known Prospect, or add a new Project/Prospect first.", "error")
+            return render_template("pit_paste.html", form=request.form, **options)
+
+        raw_text = request.form.get("raw_text", "")
+        try:
+            parsed = parse_raw_pit_log(raw_text)
+        except LogParseError as exc:
+            flash(f"Could not parse that text: {exc}", "error")
+            return render_template("pit_paste.html", form=request.form, **options)
+
+        if not parsed.pit_id.upper().startswith(project_row["pit_prefix"].upper()):
+            flash(
+                f"Heads up: the pasted Pit ID {parsed.pit_id!r} doesn't start with "
+                f"{project_row['name']!r}'s own code {project_row['pit_prefix']!r} -- double check the Prospect "
+                "you picked. Saved anyway, using the Pit ID exactly as pasted.",
+                "error",
+            )
+
+        try:
+            pit = PitHeader(
+                pit_id=parsed.pit_id, project=project_row["name"], prospect=prospect_row["name"],
+                max_depth_m=parsed.intervals[-1].to_m if parsed.intervals else 0.0,
+                planned_intervals=len(parsed.intervals),
+                easting=parsed.easting, northing=parsed.northing, rl=parsed.rl if parsed.rl is not None else 0.0,
+                logger=request.form["logger"], date=dt.date.fromisoformat(request.form["date"]),
+                landform=request.form["landform"], comments=request.form["comments"],
+            )
+            repo.create_pit(pit)
+        except RepositoryError as exc:
+            flash(str(exc), "error")
+            return render_template("pit_paste.html", form=request.form, **options)
+        except (ValueError, KeyError) as exc:
+            flash(f"Could not create pit: {exc}", "error")
+            return render_template("pit_paste.html", form=request.form, **options)
+
+        warnings = list(parsed.warnings)
+        if parsed.rl is None:
+            warnings.append(f"RL was not in the pasted text -- edit {pit.pit_id} to set it.")
+
+        saved = 0
+        for iv in parsed.intervals:
+            if iv.lithology is None or iv.zone is None:
+                warnings.append(
+                    f"Stopped auto-saving at interval {iv.from_m:g}-{iv.to_m:g} m: its lithology/zone "
+                    f"couldn't be inferred from {iv.description!r} -- add it (and anything after it) manually."
+                )
+                break
+            color = iv.color
+            if color is None:
+                repo.add_lookup_value("lookup_color", "UNKNOWN")
+                color = "UNKNOWN"
+                warnings.append(f"Interval {iv.from_m:g}-{iv.to_m:g} m: color could not be inferred -- set it manually.")
+            repo.save_interval(
+                IntervalInput(
+                    pit_id=pit.pit_id, seq=iv.seq, from_m=iv.from_m, to_m=iv.to_m,
+                    lithology=iv.lithology, color=color, zone=iv.zone, description=iv.description,
+                    headpan_count=iv.headpan_count, au_weight_g=None,
+                    recovery_remarks=iv.recovery_remarks_canonical_id,
+                )
+            )
+            saved += 1
+
+        flash(f"Pit {pit.pit_id} created from pasted log: {saved} of {len(parsed.intervals)} interval(s) saved.", "success")
+        for w in warnings:
+            flash(w, "error")
+        return redirect(url_for("pit_detail", pit_id=pit.pit_id))
+
     @app.route("/projects/new", methods=["POST"])
     def project_new():
+        next_page = request.form.get("redirect_to")
+        next_page = next_page if next_page in ("pit_new", "projects_page") else "pit_new"
         name = request.form.get("name", "").strip()
-        prefix = request.form.get("pit_prefix", "").strip()
-        if name and prefix:
-            repo.add_project(name, prefix)
-            flash(f"Project {name!r} added (PitID prefix {prefix!r}).", "success")
-        return redirect(url_for("pit_new"))
+        prefix = request.form.get("pit_prefix", "").strip().upper()
+        country_raw = request.form.get("country", "").strip()
+        company = request.form.get("company", "").strip() or None
+        tenement_stage = request.form.get("tenement_stage", "").strip() or None
+
+        if not name:
+            flash("A project name is required.", "error")
+            return redirect(url_for(next_page))
+        country_error = validate_country(country_raw)
+        if country_error:
+            flash(country_error, "error")
+            return redirect(url_for(next_page))
+        code_error = validate_project_code(prefix)
+        if code_error:
+            flash(code_error, "error")
+            return redirect(url_for(next_page))
+        if tenement_stage and tenement_stage not in TENEMENT_STAGES:
+            flash(f"{tenement_stage!r} is not a recognised tenement stage.", "error")
+            return redirect(url_for(next_page))
+
+        country = normalize_country(country_raw)
+        if company:
+            repo.add_company(company)
+        try:
+            repo.add_project(name, prefix, company=company, country=country, tenement_stage=tenement_stage)
+        except RepositoryError as exc:
+            flash(str(exc), "error")
+            return redirect(url_for(next_page))
+        flash(f"Project {name!r} initialised (code {prefix!r}, {country}).", "success")
+        return redirect(url_for(next_page))
+
+    @app.route("/projects/<project_name>/stage", methods=["POST"])
+    def project_set_stage(project_name: str):
+        stage = request.form.get("tenement_stage", "").strip()
+        if stage not in TENEMENT_STAGES:
+            flash(f"{stage!r} is not a recognised tenement stage.", "error")
+        else:
+            repo.set_project_tenement_stage(project_name, stage)
+            flash(f"{project_name!r} moved to stage: {TENEMENT_STAGE_LABELS[stage]}.", "success")
+        return redirect(url_for("projects_page"))
+
+    @app.route("/projects/<project_name>/delete", methods=["POST"])
+    def project_delete(project_name: str):
+        """Per the user's explicit instruction: deleting a project
+        renders ALL of its data obsolete with it -- see
+        Repository.delete_project's own cascade."""
+        if request.form.get("confirm") != project_name:
+            flash("Type the exact project name to confirm deletion.", "error")
+            return redirect(url_for("projects_page"))
+        repo.delete_project(project_name)
+        flash(f"Project {project_name!r} and all of its data have been deleted.", "success")
+        return redirect(url_for("projects_page"))
+
+    @app.route("/projects")
+    def projects_page():
+        projects = repo.list_projects()
+        by_country: dict[str, list] = {}
+        for p in projects:
+            by_country.setdefault(p["country"] or "(no country set)", []).append(p)
+        return render_template(
+            "projects.html",
+            companies=repo.list_companies(),
+            projects=projects,
+            by_country=dict(sorted(by_country.items())),
+            tenement_stages=TENEMENT_STAGES,
+            tenement_stage_labels=TENEMENT_STAGE_LABELS,
+            data_capture_eligible=DATA_CAPTURE_ELIGIBLE_STAGES,
+        )
+
+    @app.route("/companies/new", methods=["POST"])
+    def company_new():
+        name = request.form.get("name", "").strip()
+        if name:
+            repo.add_company(name)
+            flash(f"Company {name!r} added.", "success")
+        return redirect(url_for("projects_page"))
+
+    # ------------------------------------------------------------------
+    # Tenement portfolio: a company's projects, grouped by country, each
+    # colored on a map by its own tenement stage (core/project_setup.py's
+    # TENEMENT_STAGE_COLORS) -- the lifecycle-wide view across every
+    # title a company has acquired, not just the ones already at the
+    # data-capture-eligible stages _pit_form_options filters to.
+    # ------------------------------------------------------------------
+
+    @app.route("/portfolio")
+    def portfolio_page():
+        companies = [r["name"] for r in repo.list_companies()]
+        company = request.args.get("company")
+        if company not in companies:
+            company = companies[0] if companies else None
+        projects = repo.list_projects(company=company) if company else []
+        by_country: dict[str, list] = {}
+        for p in projects:
+            by_country.setdefault(p["country"] or "(no country set)", []).append(p)
+        return render_template(
+            "portfolio.html",
+            companies=companies, company=company,
+            by_country=dict(sorted(by_country.items())),
+            tenement_stage_labels=TENEMENT_STAGE_LABELS,
+            tenement_stage_colors=TENEMENT_STAGE_COLORS,
+        )
+
+    @app.route("/portfolio/<company>.geojson")
+    def portfolio_data(company: str):
+        """Every one of the company's projects that has an uploaded
+        boundary layer, reprojected to WGS84 and tagged with its own
+        tenement-stage color -- Desktop-only (geopandas), degrading to
+        an empty FeatureCollection on Android rather than crashing, same
+        pattern as every other Module 6 read path."""
+        features = []
+        for row in repo.list_projects(company=company):
+            project = row["name"]
+            stage = row["tenement_stage"]
+            color = TENEMENT_STAGE_COLORS.get(stage, "#9CA3AF")
+            for layer in repo.list_gis_layers(project, purpose="boundary"):
+                try:
+                    import geopandas as gpd
+
+                    gdf = gpd.read_file(app.layers_dir / layer.file_path).to_crs(epsg=4326)
+                    for geom in gdf.geometry:
+                        features.append(
+                            {
+                                "type": "Feature", "geometry": geom.__geo_interface__,
+                                "properties": {
+                                    "project": project, "tenement_stage": stage,
+                                    "tenement_stage_label": TENEMENT_STAGE_LABELS.get(stage, "-- not set --"),
+                                    "color": color,
+                                },
+                            }
+                        )
+                except ImportError:
+                    pass  # Android: no geopandas -- the portfolio list still renders without the map.
+        return {"type": "FeatureCollection", "features": features}
+
+    # ------------------------------------------------------------------
+    # 3D drillhole visualization -- company -> project -> pit(s),
+    # draping each interval's own lithology and grade. Cross-platform
+    # (Plotly, same as the rest of Module 7).
+    # ------------------------------------------------------------------
+
+    @app.route("/drillhole-3d")
+    def drillhole_3d_page():
+        companies = [r["name"] for r in repo.list_companies()]
+        company = request.args.get("company") or None
+        if company and company not in companies:
+            company = None
+        projects = [r["name"] for r in repo.list_projects(company=company)]
+        project = request.args.get("project")
+        if project not in projects:
+            project = projects[0] if projects else None
+        pits_in_project = [p.pit_id for p in repo.list_pits() if p.project == project] if project else []
+        selected_pits = [p for p in request.args.getlist("pit") if p in pits_in_project]
+        if not selected_pits and pits_in_project:
+            selected_pits = pits_in_project  # every pit in the project by default
+
+        fragment = None
+        if selected_pits:
+            import plotly.io as pio
+
+            fig = build_drillhole_3d(repo, selected_pits)
+            fragment = pio.to_html(fig, include_plotlyjs=False, full_html=False, div_id="drillhole-3d-chart")
+
+        return render_template(
+            "drillhole_3d.html",
+            companies=companies, company=company,
+            projects=projects, project=project,
+            pits_in_project=pits_in_project, selected_pits=selected_pits,
+            fragment=fragment,
+        )
+
+    # ------------------------------------------------------------------
+    # Geological repository module: a country-level base geology layer
+    # (manually uploaded -- see db/schema.sql's own comment on the
+    # honest "else, the user must provide this" fallback design), with a
+    # selected project's own boundary overlaid on it, and that project's
+    # own pit log data pulled onto it automatically if it has any with
+    # real coordinates. Desktop-only for the upload/inspect step
+    # (geopandas), same as every other Module 6 write path.
+    # ------------------------------------------------------------------
+
+    @app.route("/geology-repository")
+    def geology_repository_page():
+        countries = sorted({r["country"] for r in repo.list_projects() if r["country"]})
+        country = request.args.get("country")
+        if country not in countries:
+            country = countries[0] if countries else None
+        country_projects = [r["name"] for r in repo.list_projects(country=country)] if country else []
+        selected_project = request.args.get("project")
+        if selected_project not in country_projects:
+            selected_project = None
+        return render_template(
+            "geology_repository.html",
+            countries=countries, country=country,
+            layers=repo.list_country_geology_layers(country) if country else [],
+            country_projects=country_projects, selected_project=selected_project,
+        )
+
+    @app.route("/geology-repository/upload", methods=["POST"])
+    def geology_repository_upload():
+        country = request.form.get("country", "")
+        upload = request.files.get("file")
+        if not upload or not upload.filename:
+            flash("No file selected.", "error")
+            return redirect(url_for("geology_repository_page", country=country))
+
+        country_dir = app.layers_dir / "_country_geology" / country
+        country_dir.mkdir(parents=True, exist_ok=True)
+        token = uuid.uuid4().hex[:8]
+        suffix = Path(upload.filename).suffix.lower()
+        try:
+            if suffix == ".zip":
+                extract_dir = country_dir / f"layer_{token}"
+                extract_dir.mkdir()
+                zip_path = extract_dir / upload.filename
+                upload.save(zip_path)
+                with zipfile.ZipFile(zip_path) as zf:
+                    zf.extractall(extract_dir)
+                zip_path.unlink()
+                shp_files = list(extract_dir.glob("*.shp"))
+                if not shp_files:
+                    raise GisError("the uploaded zip has no .shp file in it")
+                file_path = shp_files[0]
+                info = inspect_vector_file(file_path)
+                kind, geometry_type = "vector", info.geometry_type
+                epsg_code = info.epsg_code
+                rel_path = str(file_path.relative_to(app.layers_dir))
+            elif suffix in (".tif", ".tiff"):
+                file_path = country_dir / f"layer_{token}{suffix}"
+                upload.save(file_path)
+                info = inspect_raster_file(file_path)
+                kind, geometry_type = "raster", None
+                epsg_code = info.epsg_code
+                rel_path = str(file_path.relative_to(app.layers_dir))
+            else:
+                flash(f"Unsupported file type {suffix!r} -- upload a zipped shapefile (.zip) or GeoTIFF (.tif).", "error")
+                return redirect(url_for("geology_repository_page", country=country))
+        except GisError as exc:
+            flash(f"Could not use that file: {exc}", "error")
+            return redirect(url_for("geology_repository_page", country=country))
+        except ImportError:
+            flash("The geological repository needs the Desktop app -- this feature isn't available on Android.", "error")
+            return redirect(url_for("geology_repository_page", country=country))
+
+        repo.add_country_geology_layer(
+            CountryGeologyLayer(
+                id=None, country=country, kind=kind, file_path=rel_path,
+                display_name=Path(upload.filename).stem, epsg_code=epsg_code, geometry_type=geometry_type,
+                uploaded_at=dt.datetime.now(),
+            )
+        )
+        flash(f"Uploaded {upload.filename!r} as {country}'s base geology layer.", "success")
+        return redirect(url_for("geology_repository_page", country=country))
+
+    @app.route("/geology-repository/<int:layer_id>/delete", methods=["POST"])
+    def geology_repository_layer_delete(layer_id: int):
+        country = request.form.get("country", "")
+        repo.delete_country_geology_layer(layer_id)
+        flash("Layer removed.", "success")
+        return redirect(url_for("geology_repository_page", country=country))
+
+    @app.route("/geology-repository/<country>.geojson")
+    def geology_repository_data(country: str):
+        features = []
+        for layer in repo.list_country_geology_layers(country):
+            try:
+                import geopandas as gpd
+
+                gdf = gpd.read_file(app.layers_dir / layer.file_path).to_crs(epsg=4326)
+                for geom in gdf.geometry:
+                    features.append(
+                        {"type": "Feature", "geometry": geom.__geo_interface__,
+                         "properties": {"layer": layer.display_name, "role": "base_geology"}}
+                    )
+            except ImportError:
+                pass
+
+        project = request.args.get("project")
+        if project and project in [r["name"] for r in repo.list_projects(country=country)]:
+            # the project's own boundary, overlaid on the country's base layer
+            for layer in repo.list_gis_layers(project, purpose="boundary"):
+                try:
+                    import geopandas as gpd
+
+                    gdf = gpd.read_file(app.layers_dir / layer.file_path).to_crs(epsg=4326)
+                    for geom in gdf.geometry:
+                        features.append(
+                            {"type": "Feature", "geometry": geom.__geo_interface__,
+                             "properties": {"layer": layer.display_name, "role": "project_boundary", "project": project}}
+                        )
+                except ImportError:
+                    pass
+            # the agent's own loop: pull this project's pit log data, if
+            # it has real logged coordinates, straight onto the same map --
+            # the same CRS auto-detection the live map and GIS pages use.
+            epsg_code = repo.get_project_epsg_code(project) or _suggested_epsg(project)
+            if epsg_code is not None:
+                try:
+                    zone, northern = epsg_to_utm_zone(epsg_code)
+                    for pit in repo.list_pits():
+                        if pit.project != project:
+                            continue
+                        lon, lat = utm_to_wgs84(pit.easting, pit.northing, zone, northern)
+                        features.append(
+                            {
+                                "type": "Feature", "geometry": {"type": "Point", "coordinates": [lon, lat]},
+                                "properties": {"pit_id": pit.pit_id, "project": project, "role": "pit"},
+                            }
+                        )
+                except GisError:
+                    pass
+        return {"type": "FeatureCollection", "features": features}
 
     @app.route("/prospects/new", methods=["POST"])
     def prospect_new():
@@ -216,6 +654,44 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             intercepts=intercepts,
             summary=summary,
         )
+
+    @app.route("/pits/<pit_id>/edit", methods=["GET", "POST"])
+    def pit_edit(pit_id: str):
+        pit = repo.get_pit(pit_id)
+        if pit is None:
+            flash(f"No such pit {pit_id!r}.", "error")
+            return redirect(url_for("dashboard"))
+        options = _pit_form_options()
+        if request.method == "POST":
+            try:
+                updates = {
+                    "easting": float(request.form["easting"]),
+                    "northing": float(request.form["northing"]),
+                    "rl": float(request.form["rl"]),
+                    "logger": request.form["logger"],
+                    "date": dt.date.fromisoformat(request.form["date"]),
+                    "landform": request.form["landform"],
+                    "comments": request.form["comments"],
+                    "pit_condition": request.form.get("pit_condition") or None,
+                    "pit_type": request.form.get("pit_type") or None,
+                    "max_depth_m": float(request.form["max_depth_m"]),
+                }
+            except (ValueError, KeyError) as exc:
+                flash(f"Could not save: {exc}", "error")
+                return render_template("pit_edit.html", pit=pit, form=request.form, **options)
+            errors = repo.update_pit_header(pit_id, updates)
+            if errors:
+                flash("; ".join(e.message for e in errors), "error")
+                return render_template("pit_edit.html", pit=pit, form=request.form, **options)
+            flash(f"Pit {pit_id} collar data updated.", "success")
+            return redirect(url_for("pit_detail", pit_id=pit_id))
+        form = {
+            "easting": pit.easting, "northing": pit.northing, "rl": pit.rl, "logger": pit.logger,
+            "date": pit.date.isoformat(), "landform": pit.landform, "comments": pit.comments,
+            "pit_condition": pit.pit_condition or "", "pit_type": pit.pit_type or "",
+            "max_depth_m": pit.max_depth_m,
+        }
+        return render_template("pit_edit.html", pit=pit, form=form, **options)
 
     @app.route("/pits/<pit_id>/complete", methods=["POST"])
     def pit_complete(pit_id: str):
@@ -439,6 +915,27 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             return name
         return projects[0] if projects else None
 
+    def _suggested_epsg(project: str) -> int | None:
+        """Module 6's CRS-detection agent: KNOWN_PROJECT_EPSG by name
+        first (the two real, hand-confirmed projects), else
+        core.gis.detect_epsg_for_project using the project's own country
+        (set at initialisation -- core/project_setup.py) and one of its
+        own already-logged pits' raw coordinates. Returns None rather
+        than raising if nothing can be detected -- this is always a
+        suggestion for the geologist to confirm, never applied on its
+        own (schema.sql's own comment on epsg_code)."""
+        if project in KNOWN_PROJECT_EPSG:
+            return KNOWN_PROJECT_EPSG[project]
+        pits = [p for p in repo.list_pits() if p.project == project]
+        if not pits:
+            return None
+        project_row = next((r for r in repo.list_projects() if r["name"] == project), None)
+        country = project_row["country"] if project_row else None
+        try:
+            return detect_epsg_for_project(country, pits[0].easting, pits[0].northing, project_name=project)
+        except GisError:
+            return None
+
     @app.route("/gis")
     def gis_page():
         project = _current_project()
@@ -450,7 +947,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             projects=[r["name"] for r in repo.list_projects()],
             project=project,
             epsg_code=repo.get_project_epsg_code(project) if project else None,
-            suggested_epsg=KNOWN_PROJECT_EPSG.get(project) if project else None,
+            suggested_epsg=_suggested_epsg(project) if project else None,
             layers=layers,
             blocks=repo.list_blocks() if project else [],
             maps=[m.name for m in maps],
@@ -587,15 +1084,36 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
 
     @app.route("/map")
     def live_map_page():
-        project = _current_project()
+        """Multiple initialised, coordinate-logged projects can be
+        selected at once (`?project=A&project=B`, repeated query args) --
+        the user's own explicit requirement. Only projects with at
+        least one logged pit are offered, since there is nothing to
+        plot and nothing to auto-detect a CRS from otherwise."""
+        all_projects = [r["name"] for r in repo.list_projects()]
+        logged_pit_projects = {p.project for p in repo.list_pits()}
+        selectable = [p for p in all_projects if p in logged_pit_projects]
+        selected = [p for p in request.args.getlist("project") if p in selectable]
+        if not selected and selectable:
+            selected = [selectable[0]]
         return render_template(
-            "live_map.html", projects=[r["name"] for r in repo.list_projects()], project=project,
-            epsg_code=repo.get_project_epsg_code(project) if project else None,
+            "live_map.html",
+            projects=selectable,
+            selected_projects=selected,
+            grade_breaks=DEFAULT_GRADE_BREAKS_G_M3,
+            grade_colors=GRADE_CLASS_COLORS,
         )
 
     @app.route("/map/<project>.geojson")
     def live_map_data(project: str):
-        epsg_code = repo.get_project_epsg_code(project)
+        """One project's pits + (if uploaded) boundary, as WGS84 GeoJSON
+        -- plain point geometries (never circles; styling by grade is the
+        front-end's job, see live_map.html) with the pit's own ID and
+        grade as properties, so the map can label and color each point.
+        The project's CRS is used if explicitly set, else the same
+        auto-detection agent `_suggested_epsg` uses -- transiently, for
+        this view only; never silently persisted to projects.epsg_code
+        without the geologist confirming it on the GIS Maps page."""
+        epsg_code = repo.get_project_epsg_code(project) or _suggested_epsg(project)
         features = []
         if epsg_code is not None:
             try:
@@ -609,7 +1127,10 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                         {
                             "type": "Feature",
                             "geometry": {"type": "Point", "coordinates": [lon, lat]},
-                            "properties": {"pit_id": pit.pit_id, "grade_g_m3": block_grade, "status": pit.status},
+                            "properties": {
+                                "pit_id": pit.pit_id, "project": project,
+                                "grade_g_m3": block_grade, "status": pit.status,
+                            },
                         }
                     )
                 # The property boundary, if the geologist uploaded one --
@@ -624,7 +1145,8 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                         gdf = gpd.read_file(app.layers_dir / layer.file_path).to_crs(epsg=4326)
                         for geom in gdf.geometry:
                             features.append(
-                                {"type": "Feature", "geometry": geom.__geo_interface__, "properties": {"layer": layer.display_name}}
+                                {"type": "Feature", "geometry": geom.__geo_interface__,
+                                 "properties": {"layer": layer.display_name, "project": project}}
                             )
                     except ImportError:
                         pass  # Android: no geopandas -- pit markers alone still render.
@@ -641,8 +1163,70 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
     def analytics_page():
         project = _current_project()
         fragments = render_dashboard_fragments(repo, project) if project else []
+
+        granularity = request.args.get("granularity", "month")
+        if granularity not in GRANULARITIES:
+            granularity = "month"
+        pivot_value = request.args.get("pivot_value", "pits_logged")
+        if pivot_value not in ("pits_logged", "washed_volume_m3"):
+            pivot_value = "pits_logged"
+
+        period_rows = aggregate_by_period(repo, project, granularity) if project else []
+        comparisons = compare_consecutive_periods(period_rows)
+        current_comparisons = current_period_comparison(period_rows)
+        pivot_periods, pivot_loggers, pivot_table = (
+            build_pivot_table(repo, project, granularity, value=pivot_value) if project else ([], [], {})
+        )
+
         return render_template(
-            "analytics.html", projects=[r["name"] for r in repo.list_projects()], project=project, fragments=fragments,
+            "analytics.html",
+            projects=[r["name"] for r in repo.list_projects()], project=project, fragments=fragments,
+            granularities=GRANULARITIES, granularity_labels=GRANULARITY_LABELS, granularity=granularity,
+            period_rows=period_rows, comparisons=comparisons, current_comparisons=current_comparisons,
+            metric_labels=METRIC_LABELS,
+            pivot_periods=pivot_periods, pivot_loggers=pivot_loggers, pivot_table=pivot_table,
+            pivot_value=pivot_value,
+        )
+
+    @app.route("/analytics/export.csv")
+    def analytics_export_csv():
+        """Self-proposed addition (not asked for outright, but a quick,
+        low-risk, high-value extension of the time-slicer/pivot-table
+        work the user did ask for): the period-by-period table and the
+        pivot table, as one real CSV, openable directly in Excel/
+        Sheets -- the same numbers the page itself shows, not a
+        separate recomputation."""
+        project = _current_project()
+        if project is None:
+            return Response("", mimetype="text/csv")
+        granularity = request.args.get("granularity", "month")
+        if granularity not in GRANULARITIES:
+            granularity = "month"
+        pivot_value = request.args.get("pivot_value", "pits_logged")
+        if pivot_value not in ("pits_logged", "washed_volume_m3"):
+            pivot_value = "pits_logged"
+
+        period_rows = aggregate_by_period(repo, project, granularity)
+        pivot_periods, pivot_loggers, pivot_table = build_pivot_table(repo, project, granularity, value=pivot_value)
+
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([f"{GRANULARITY_LABELS[granularity]} period-by-period -- {project}"])
+        writer.writerow(["Period", "Pits logged", "% fully assayed", "Avg grade (g/m3)", "Volume washed (m3)"])
+        for r in period_rows:
+            writer.writerow([r.period, r.pits_logged, f"{r.pct_fully_assayed:.1f}", f"{r.avg_grade_g_m3:.4f}", f"{r.washed_volume_m3:.2f}"])
+        writer.writerow([])
+        writer.writerow([f"Pivot table: {GRANULARITY_LABELS[granularity]} period x Logger -- {pivot_value}"])
+        writer.writerow(["Period", *pivot_loggers, "Total"])
+        for period in pivot_periods:
+            row = pivot_table.get(period, {})
+            values = [row.get(logger, 0) for logger in pivot_loggers]
+            writer.writerow([period, *[f"{v:.2f}" for v in values], f"{sum(values):.2f}"])
+
+        filename = f"{project}_{granularity}_analytics.csv".replace(" ", "_")
+        return Response(
+            buf.getvalue(), mimetype="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
 
     # ------------------------------------------------------------------

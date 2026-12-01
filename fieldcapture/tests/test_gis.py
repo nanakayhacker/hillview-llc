@@ -6,7 +6,15 @@ just against itself.
 """
 import pytest
 
-from core.gis import GisError, KNOWN_PROJECT_EPSG, epsg_to_utm_zone, inspect_raster_file, inspect_vector_file, utm_to_wgs84
+from core.gis import (
+    GisError,
+    KNOWN_PROJECT_EPSG,
+    detect_epsg_for_project,
+    epsg_to_utm_zone,
+    inspect_raster_file,
+    inspect_vector_file,
+    utm_to_wgs84,
+)
 
 
 @pytest.mark.parametrize(
@@ -116,3 +124,30 @@ def test_inspect_raster_file_reads_real_crs_and_extent(tmp_path):
     assert info.epsg_code == 32621
     assert info.band_count == 1
     assert info.width == 10 and info.height == 10
+
+
+def test_detect_epsg_for_project_by_known_name_short_circuits_country():
+    # a project name in KNOWN_PROJECT_EPSG wins even with no/garbage country
+    epsg = detect_epsg_for_project(None, 0, 0, project_name="Puruni 3 Blocks")
+    assert epsg == KNOWN_PROJECT_EPSG["Puruni 3 Blocks"]
+
+
+def test_detect_epsg_for_project_by_country_and_real_coordinates():
+    # the real PRN001 coordinates, with the name-based shortcut disabled
+    epsg = detect_epsg_for_project("Guyana", 230279, 696988, known_epsg_by_name={})
+    assert epsg == 32621
+
+
+def test_detect_epsg_for_project_by_country_ghana():
+    epsg = detect_epsg_for_project("Ghana", 752993, 704590, known_epsg_by_name={})
+    assert epsg == 32630
+
+
+def test_detect_epsg_for_project_raises_for_an_unknown_country():
+    with pytest.raises(GisError, match="not in this app's known-country table"):
+        detect_epsg_for_project("Narnia", 1, 1, known_epsg_by_name={})
+
+
+def test_detect_epsg_for_project_raises_with_no_country_at_all():
+    with pytest.raises(GisError, match="No country set"):
+        detect_epsg_for_project(None, 1, 1, known_epsg_by_name={})

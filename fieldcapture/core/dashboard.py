@@ -103,13 +103,13 @@ def build_grade_trend(repo: Repository, project: str):
         go.Scatter(
             x=x_labels, y=y_values, mode="lines+markers",
             line=dict(color=CATEGORICAL[0], width=2), marker=dict(size=8, color=CATEGORICAL[0]),
-            hovertemplate="%{x}: %{y:.3f} g/m3<extra></extra>",
+            hovertemplate="%{x}: %{y:.3f} g/m³<extra></extra>",
         )
     )
     fig.update_layout(
         title=f"{project} -- Mean Pit Block Grade by week",
         xaxis=dict(title="Week", gridcolor=GRIDLINE, linecolor=BASELINE),
-        yaxis=dict(title="g/m3", gridcolor=GRIDLINE, linecolor=BASELINE, rangemode="tozero"),
+        yaxis=dict(title="g/m³", gridcolor=GRIDLINE, linecolor=BASELINE, rangemode="tozero"),
         **_LAYOUT_DEFAULTS,
     )
     return fig
@@ -171,11 +171,11 @@ def build_team_spider(repo: Repository, project: str):
     if not metrics:
         return go.Figure()
 
-    axes = ["Pits logged", "% fully assayed", "Avg grade (g/m3)", "Volume washed (m3)"]
+    axes = ["Pits logged", "% fully assayed", "Avg grade (g/m³)", "Volume washed (m3)"]
     raw = {
         "Pits logged": [m.pit_count for m in metrics],
         "% fully assayed": [m.fully_assayed_pct for m in metrics],
-        "Avg grade (g/m3)": [m.avg_grade_g_m3 for m in metrics],
+        "Avg grade (g/m³)": [m.avg_grade_g_m3 for m in metrics],
         "Volume washed (m3)": [m.total_volume_m3 for m in metrics],
     }
 
@@ -259,7 +259,7 @@ def build_significant_intercepts_3d(repo: Repository, project: str):
                     x=[x, x], y=[y, y], z=[z0, z1], mode="lines+markers",
                     line=dict(color=SEQUENTIAL_BLUE[idx], width=10),
                     marker=dict(size=3, color=SEQUENTIAL_BLUE[idx]),
-                    name=pid, hovertemplate=f"{pid}: {g:.3f} g/m3<extra></extra>", showlegend=False,
+                    name=pid, hovertemplate=f"{pid}: {g:.3f} g/m³<extra></extra>", showlegend=False,
                 )
             )
     # A real alluvial intercept is a few metres deep; the survey grid it sits

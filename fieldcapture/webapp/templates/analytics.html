@@ -3,7 +3,9 @@
 {% block content %}
 <h1>Analytics</h1>
 <p class="muted">Donut/trend/team-profile/KPI/3D views computed live from the current data -- Plotly, bundled
-  locally (no CDN), so this page works fully offline, including on Android.</p>
+  locally (no CDN), so this page works fully offline, including on Android. The time slicer and pivot table below
+  recompute from the live data too -- there is no separate "refresh" step, and this keeps running for as long as
+  the project has pits, until the project is marked complete.</p>
 
 {% if projects %}
 <form method="get" class="inline-form" style="margin-bottom:12px;">
@@ -13,7 +15,19 @@
       <option value="{{ p }}" {% if p == project %}selected{% endif %}>{{ p }}</option>
     {% endfor %}
   </select>
+  <label for="granularity">Time slicer</label>
+  <select name="granularity" id="granularity" onchange="this.form.submit()">
+    {% for g in granularities %}
+      <option value="{{ g }}" {% if g == granularity %}selected{% endif %}>{{ granularity_labels[g] }}</option>
+    {% endfor %}
+  </select>
+  <label for="pivot_value">Pivot value</label>
+  <select name="pivot_value" id="pivot_value" onchange="this.form.submit()">
+    <option value="pits_logged" {% if pivot_value == "pits_logged" %}selected{% endif %}>Pits logged</option>
+    <option value="washed_volume_m3" {% if pivot_value == "washed_volume_m3" %}selected{% endif %}>Volume washed (m³)</option>
+  </select>
 </form>
+<p><a href="{{ url_for('analytics_export_csv', project=project, granularity=granularity, pivot_value=pivot_value) }}" class="btn-small">Export period + pivot tables as CSV</a></p>
 
 <script src="{{ url_for('static', filename='vendor/plotly.min.js') }}"></script>
 <div class="grid-2">
@@ -21,6 +35,74 @@
   <div class="card">{{ fragment | safe }}</div>
 {% endfor %}
 </div>
+
+<div class="card">
+  <h3>{{ granularity_labels[granularity] }} comparison -- current period vs. previous</h3>
+  {% if current_comparisons %}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Metric</th><th>{{ current_comparisons[0].current_period }}</th>
+        <th>{{ current_comparisons[0].previous_period or "(no previous period)" }}</th><th>Change</th></tr>
+    {% for c in current_comparisons %}
+    <tr>
+      <td>{{ metric_labels[c.metric] }}</td>
+      <td>{{ "%.3f"|format(c.current_value) if "grade" in c.metric else "%.1f"|format(c.current_value) }}</td>
+      <td>{{ ("%.3f"|format(c.previous_value) if "grade" in c.metric else "%.1f"|format(c.previous_value)) if c.previous_value is not none else "--" }}</td>
+      <td>
+        {% if c.pct_change is not none %}
+          <span class="badge {{ 'badge-up' if c.pct_change >= 0 else 'badge-down' }}">{{ "%+.1f"|format(c.pct_change) }}%</span>
+        {% else %}--{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">No pits logged yet for this project.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h3>{{ granularity_labels[granularity] }} period-by-period</h3>
+  {% if period_rows %}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Period</th><th>Pits logged</th><th>% fully assayed</th><th>Avg grade (g/m³)</th><th>Volume washed (m³)</th></tr>
+    {% for r in period_rows %}
+    <tr>
+      <td>{{ r.period }}</td><td>{{ r.pits_logged }}</td>
+      <td>{{ "%.1f"|format(r.pct_fully_assayed) }}%</td>
+      <td>{{ "%.4f"|format(r.avg_grade_g_m3) }}</td>
+      <td>{{ "%.2f"|format(r.washed_volume_m3) }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">No pits logged yet for this project.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h3>Pivot table: {{ granularity_labels[granularity] }} period x Logger -- {{ "Pits logged" if pivot_value == "pits_logged" else "Volume washed (m³)" }}</h3>
+  {% if pivot_periods %}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Period</th>{% for logger in pivot_loggers %}<th>{{ logger }}</th>{% endfor %}<th>Total</th></tr>
+    {% for period in pivot_periods %}
+    <tr>
+      <td>{{ period }}</td>
+      {% for logger in pivot_loggers %}<td>{{ "%.2f"|format(pivot_table.get(period, {}).get(logger, 0)) }}</td>{% endfor %}
+      <td><strong>{{ "%.2f"|format(pivot_table.get(period, {}).values() | sum) }}</strong></td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">No pits logged yet for this project.</p>
+  {% endif %}
+</div>
+
 {% else %}
 <p class="muted">No projects yet -- add one from the New Pit page first.</p>
 {% endif %}

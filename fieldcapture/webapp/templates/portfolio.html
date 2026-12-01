@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Portfolio{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{{ url_for('static', filename='vendor/leaflet/leaflet.css') }}">
+<h1>Tenement Portfolio</h1>
+<p class="muted">Every project (tenement) a company has initialised, across every country, colored by its own
+  lifecycle stage. A project's own boundary shapefile (uploaded on the <a href="{{ url_for('gis_page') }}">GIS
+  Maps</a> page, purpose "Property boundary") is what plots here -- Desktop-only, same as every other Module 6
+  map; the list below still works without it.</p>
+
+{% if companies %}
+<form method="get" class="inline-form" style="margin-bottom:12px;">
+  <label for="company">Company</label>
+  <select name="company" id="company" onchange="this.form.submit()">
+    {% for c in companies %}<option value="{{ c }}" {% if c == company %}selected{% endif %}>{{ c }}</option>{% endfor %}
+  </select>
+</form>
+
+<div id="portfolio-map" style="height:55vh;border:1px solid var(--border);border-radius:8px;margin-bottom:16px;"></div>
+
+<script src="{{ url_for('static', filename='vendor/leaflet/leaflet.js') }}"></script>
+<script>
+(function () {
+  var map = L.map('portfolio-map').setView([0, 0], 2);
+  L.tileLayer('https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', { maxZoom: 20, attribution: 'Imagery (c) Google' }).addTo(map);
+  fetch('/portfolio/{{ company }}.geojson')
+    .then(function (r) { return r.json(); })
+    .then(function (geojson) {
+      if (!geojson.features.length) return;
+      var layer = L.geoJSON(geojson, {
+        style: function (feature) { return { color: feature.properties.color, weight: 2, fillColor: feature.properties.color, fillOpacity: 0.25 }; },
+        onEachFeature: function (feature, lyr) {
+          lyr.bindPopup('<b>' + feature.properties.project + '</b><br>' + feature.properties.tenement_stage_label);
+        },
+      }).addTo(map);
+      map.fitBounds(layer.getBounds(), { padding: [20, 20] });
+    })
+    .catch(function () {});
+})();
+</script>
+
+{% for country, projects in by_country.items() %}
+<div class="card">
+  <h3>{{ country }}</h3>
+  <div class="table-wrap">
+  <table>
+    <tr><th>Project</th><th>Code</th><th>Stage</th></tr>
+    {% for p in projects %}
+    <tr>
+      <td><a href="{{ url_for('pit_new') }}">{{ p.name }}</a></td>
+      <td>{{ p.pit_prefix }}</td>
+      <td>
+        <span style="display:inline-block;width:10px;height:10px;background:{{ tenement_stage_colors.get(p.tenement_stage, '#9CA3AF') }};border:1px solid #191919;margin-right:6px;"></span>
+        {{ tenement_stage_labels.get(p.tenement_stage, '-- not set --') }}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+</div>
+{% endfor %}
+{% if not by_country %}
+<p class="muted">{{ company }} has no projects yet -- initialise one on the <a href="{{ url_for('projects_page') }}">Projects</a> page.</p>
+{% endif %}
+
+{% else %}
+<p class="muted">No companies yet -- add one on the <a href="{{ url_for('projects_page') }}">Projects</a> page first.</p>
+{% endif %}
+{% endblock %}
