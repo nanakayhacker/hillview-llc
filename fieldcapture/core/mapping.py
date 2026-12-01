@@ -9,7 +9,7 @@ readable GIS files themselves -- see docs/GIS_MAPPING.md for exactly
 what was and wasn't usable from them):
 
 - `generate_pit_grade_map`: drapes a project's own logged pit
-  coordinates, styled by graduated `Pit Block Grade (g/m3)` classes
+  coordinates, styled by graduated `Pit Block Grade (g/m³)` classes
   (the same "value range (feature count)" legend style as the real
   reference maps), over whatever vector/raster layers the geologist
   uploaded (property boundary, regional geology, imagery).
@@ -140,7 +140,7 @@ def generate_pit_grade_map(
     title: str | None = None,
 ) -> Path:
     """Drapes every fully-logged pit in `project` (one with a non-NULL
-    `Pit Block Grade (g/m3)`) onto that project's own uploaded vector/
+    `Pit Block Grade (g/m³)`) onto that project's own uploaded vector/
     raster layers, classed by grade. Raises GisError if the project has
     no `epsg_code` set (core/gis.py's own rule: never guessed)."""
     import geopandas as gpd
@@ -191,7 +191,7 @@ def generate_pit_grade_map(
             if not subset.empty:
                 subset.plot(ax=ax, color=cls.color, markersize=30, zorder=10, label=cls.label)
 
-    ax.set_title(title or f"{project} -- Pit Block Grade (g/m3)")
+    ax.set_title(title or f"{project} -- Pit Block Grade (g/m³)")
     ax.set_aspect("equal")
     ax.legend(loc="upper left", fontsize=7, framealpha=0.9)
     _draw_scale_bar(ax)
@@ -246,7 +246,7 @@ def generate_resource_map(
         _load_layer_gdf(layer, layers_dir, target_epsg).plot(ax=ax, **_PURPOSE_STYLE["contour"])
     for layer in block_layers:
         gdf = _load_layer_gdf(layer, layers_dir, target_epsg)
-        label = f"{block_id}: {estimate.average_grade_g_m3:.3f} g/m3" if estimate else block_id
+        label = f"{block_id}: {estimate.average_grade_g_m3:.3f} g/m³" if estimate else block_id
         gdf.plot(ax=ax, facecolor="#fdd49e", edgecolor="black", linewidth=1.0, alpha=0.6, label=label)
 
     member_pits = [repo.get_pit(pid) for pid in block.pit_ids]

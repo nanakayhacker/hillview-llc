@@ -50,7 +50,7 @@ def compute_block_estimate(
     volume_m3 = block.area_sqm * average_thickness_m
     tonnage_t = volume_m3 * block.density_t_m3
 
-    # Dimensionally correct: grade (g/m3) * volume (m3) = grams of gold,
+    # Dimensionally correct: grade (g/m³) * volume (m3) = grams of gold,
     # then convert to troy ounces. This is `Used_EST.!Minable (Oz)`'s own
     # shape (`VOLUME * GRADE / troy_oz_constant`), not `raw_Sub Block
     # Resources!TOTAL RESOURCE`'s `TONNAGE * GRADE / troy_oz_constant` --

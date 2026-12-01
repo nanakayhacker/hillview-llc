@@ -76,9 +76,12 @@
 
 <div class="card">
   <h3>Add a new Project</h3>
+  <p class="muted">For the full setup (company, tenement stage, portfolio view), use the <a href="{{ url_for('projects_page') }}">Projects</a> page instead.</p>
   <form method="post" action="{{ url_for('project_new') }}" class="inline-form">
+    <input type="hidden" name="redirect_to" value="pit_new">
     <input type="text" name="name" placeholder="Project name" required>
-    <input type="text" name="pit_prefix" placeholder="PitID prefix, e.g. PRN" required>
+    <input type="text" name="pit_prefix" placeholder="Code, e.g. PRN" required maxlength="8">
+    <input type="text" name="country" placeholder="Country" required>
     <button type="submit" class="btn-small">Add</button>
   </form>
 </div>

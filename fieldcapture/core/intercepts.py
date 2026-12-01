@@ -3,13 +3,13 @@ Module 3 -- Significant Intersections, fully automatic.
 
 Per the user's explicit instruction, this runs with **no manual confirm
 step**, straight off Module 1's completed (logged + assayed) data, with
-an explicit **cutoff grade of 0.09 g/m3**.
+an explicit **cutoff grade of 0.09 g/m³**.
 
 Reverse-engineered from `13072026_Significant_Intersections.xlsx`
 (`summary `/`Significant Intercepts` sheets, read with `data_only=False`).
 Two things verified directly against that real file, not assumed:
 
-- The composite's own display grade (e.g. PRN001's `1.9 m @ 0.09 g/m3`,
+- The composite's own display grade (e.g. PRN001's `1.9 m @ 0.09 g/m³`,
   true value `0.0890909...`) rounds to the cutoff at 2 decimal places --
   so the acceptance test here compares the **rounded** volume-weighted
   average against the cutoff, not a raw float `>=`. Without that, the one
@@ -20,17 +20,30 @@ Two things verified directly against that real file, not assumed:
   inside them -- to connect two separately-qualifying runs into one
   reported intercept (`raw_Sub Block Grades` and the `summary ` sheet's
   own `Total Thickness` formula for PRN002 is literally
-  `=D8+D9+D11+D12+D13`, skipping row 10).
+  `=D8+D9+D11+D12+D13`, skipping row 10). Per the user's own explicit
+  geological heuristic, this is a **horizon-count** rule, not a thickness
+  threshold: internal waste spanning up to two consecutive horizons
+  (intervals) may be bridged, however thick or thin each one is --
+  `DEFAULT_MAX_BRIDGE_HORIZONS = 2` below (PRN002's own real single-row
+  bridge is the 1-horizon case of this same rule).
 - A composite never crosses a zone boundary (verified against PRN001: its
   seed interval, 1.85-2.5 m ORE at grade 0.1409, sits directly above a
   2.5-3.0 m SAPROCK interval small enough in volume that a bare
   volume-weighted-average test alone would happily absorb it -- the real
-  file's composite stops at the ORE/SAPROCK contact instead).
+  file's composite stops at the ORE/SAPROCK contact instead). This same
+  rule is what already satisfies the user's separate instruction that
+  non-mineralized OVERBURDEN (grade below cutoff) must never enter a
+  window's weight: an OVERBURDEN interval below cutoff can never be
+  bridged into (or seed) an ORE/CLAY/SAPROLITE/SAPROCK window, since
+  bridging and growth are both zone-locked to the window's own seed zone.
+  An OVERBURDEN interval only ever enters a result at all if it is
+  itself a qualifying seed (grade >= cutoff) -- i.e. mineralized enough
+  to count on its own terms, exactly as instructed.
 
 **Two honesty notes, not hidden assumptions:**
 
 1. `13072026_Significant_Intersections.xlsx` computes its row-level
-   `Grade (g/m3)` from a `Measured Volume (m3)` column that does **not**
+   `Grade (g/m³)` from a `Measured Volume (m3)` column that does **not**
    match Module 1's own headpan-derived Box Volume for the same physical
    interval (PRN001, 0.6-1.2 m: that file's Measured Volume is a flat
    `1.1 m3`; `PITS DATA`'s own Box Volume formula gives `1.5375 m3` from
@@ -43,7 +56,7 @@ Two things verified directly against that real file, not assumed:
    number for the same pit -- it reproduces the *algorithm*, verified
    against the real bridging/zone-boundary behaviour, on this system's
    own self-consistent grade.
-2. Under the new 0.09 cutoff, PRN002's *historical* "2 m @ 0.04 g/m3"
+2. Under the new 0.09 cutoff, PRN002's *historical* "2 m @ 0.04 g/m³"
    entry does not qualify under either volume convention -- none of its
    interval grades reach 0.09, and neither does any window average built
    from them. That number was produced under a different (lower) cutoff
@@ -59,12 +72,13 @@ from core.computations import compute_interval
 from core.models import IntervalInput, SignificantIntercept
 
 DEFAULT_CUTOFF_G_M3 = 0.09
-# Calibrated against the one worked bridging example in the real file
-# (PRN002: a single ~0.5 m, ~0.00009 g/m3 interval bridged between two
-# ore-grade groups) -- not a value the user stated outright. Exposed here,
-# not buried, so it's one edit away from correction once real end-to-end
-# output disagrees with a geologist's expectation.
-DEFAULT_MAX_BRIDGE_M = 0.5
+# The user's own explicit geological heuristic: "internal waste within two
+# horizons of significant gold assay value is allowed" -- a count of
+# consecutive sub-cutoff intervals (horizons), not a thickness threshold.
+# PRN002's real single-row bridge (a ~0.5 m, ~0.00009 g/m³ interval
+# bridged between two ore-grade groups) is the 1-horizon case of this
+# same rule.
+DEFAULT_MAX_BRIDGE_HORIZONS = 2
 
 
 @dataclass
@@ -111,7 +125,7 @@ def _rounded_ge(value: float | None, cutoff: float, ndigits: int = 2) -> bool:
     return value is not None and round(value, ndigits) >= round(cutoff, ndigits)
 
 
-def _grow(idx: set[int], rows: list[_Row], step: int, cutoff: float, max_bridge_m: float) -> set[int]:
+def _grow(idx: set[int], rows: list[_Row], step: int, cutoff: float, max_bridge_horizons: int) -> set[int]:
     """Grows a window one interval at a time, never crossing a zone
     boundary. Verified necessary against the real PRN001 example: its
     1.85-2.5 m ORE interval (grade 0.1409, the seed) sits directly above a
@@ -120,7 +134,10 @@ def _grow(idx: set[int], rows: list[_Row], step: int, cutoff: float, max_bridge_
     it, but the real file's composite stops at the ORE/SAPROCK contact.
     Reported "significant intersections" are an ORE-zone concept; they do
     not bleed into bedrock, no matter what the arithmetic alone would
-    allow.
+    allow. This same zone lock is also what keeps a non-mineralized
+    OVERBURDEN interval out of an ORE/CLAY/SAPROLITE/SAPROCK window's
+    weight entirely -- it can never be bridged into a different zone's
+    window, seed or not.
     """
     n = len(rows)
     current = set(idx)
@@ -134,16 +151,29 @@ def _grow(idx: set[int], rows: list[_Row], step: int, cutoff: float, max_bridge_
         if _rounded_ge(_volume_weighted_avg(rows, trial), cutoff):
             current = trial
             continue
-        # bridging: skip a short, clearly sub-cutoff interval entirely (but
-        # still within the same zone) to reach further qualifying material
-        # beyond it.
-        if rows[candidate].thickness_m <= max_bridge_m:
-            beyond = candidate + step
+        # Bridging: skip up to `max_bridge_horizons` consecutive sub-cutoff
+        # intervals entirely (excluded from the window's own thickness/
+        # grade weighting, not merely tolerated inside it; still within
+        # the same zone) to reach further qualifying material beyond
+        # them -- a horizon-COUNT rule, independent of each skipped
+        # interval's own thickness.
+        probe = candidate
+        bridged = 0
+        advanced = False
+        while bridged < max_bridge_horizons:
+            if not (0 <= probe < n) or rows[probe].volume_m3 is None or rows[probe].zone != zone:
+                break
+            bridged += 1
+            beyond = probe + step
             if 0 <= beyond < n and rows[beyond].volume_m3 is not None and rows[beyond].zone == zone:
-                trial2 = current | {beyond}  # candidate itself stays excluded
+                trial2 = current | {beyond}  # every bridged row in between stays excluded
                 if _rounded_ge(_volume_weighted_avg(rows, trial2), cutoff):
                     current = trial2
-                    continue
+                    advanced = True
+                    break
+            probe = beyond
+        if advanced:
+            continue
         break
     return current
 
@@ -163,7 +193,7 @@ def compute_pit_intercepts(
     pit_id: str,
     intervals: list[IntervalInput],
     cutoff_g_m3: float = DEFAULT_CUTOFF_G_M3,
-    max_bridge_m: float = DEFAULT_MAX_BRIDGE_M,
+    max_bridge_horizons: int = DEFAULT_MAX_BRIDGE_HORIZONS,
 ) -> list[SignificantIntercept]:
     """One pit can, in principle, yield more than one disjoint significant
     intersection (two separate ore-grade zones with a long barren gap
@@ -176,8 +206,8 @@ def compute_pit_intercepts(
     windows = []
     for seed in seeds:
         window = {seed}
-        window = _grow(window, rows, +1, cutoff_g_m3, max_bridge_m)
-        window = _grow(window, rows, -1, cutoff_g_m3, max_bridge_m)
+        window = _grow(window, rows, +1, cutoff_g_m3, max_bridge_horizons)
+        window = _grow(window, rows, -1, cutoff_g_m3, max_bridge_horizons)
         windows.append(window)
 
     results: list[SignificantIntercept] = []

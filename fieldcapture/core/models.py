@@ -104,7 +104,7 @@ class SignificantIntercept:
 
     @property
     def display_text(self) -> str:
-        return f"{self.total_thickness_m:.1f} m @ {self.average_grade_g_m3:.2f} g/m3 from {self.from_m:g} m"
+        return f"{self.total_thickness_m:.1f} m @ {self.average_grade_g_m3:.2f} g/m³ from {self.from_m:g} m"
 
 
 @dataclass

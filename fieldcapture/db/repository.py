@@ -94,6 +94,27 @@ class Repository:
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA_PATH.read_text())
+        self._migrate_existing_tables()
+
+    def _migrate_existing_tables(self) -> None:
+        """`CREATE TABLE IF NOT EXISTS` in schema.sql is a no-op against a
+        database file that already has the `projects` table from an
+        earlier version of this app (e.g. one already handed to a
+        geologist) -- it does not add newly-introduced columns to an
+        existing table. This adds any that are missing, so an older
+        on-disk database never silently lacks `company`/`country`/
+        `tenement_stage` instead of raising a clear error the first time
+        something tries to read them."""
+        existing = {row["name"] for row in self.conn.execute("PRAGMA table_info(projects)").fetchall()}
+        additions = {
+            "company": "TEXT",
+            "country": "TEXT",
+            "tenement_stage": "TEXT",
+        }
+        for column, sql_type in additions.items():
+            if column not in existing:
+                self.conn.execute(f"ALTER TABLE projects ADD COLUMN {column} {sql_type}")
+        self.conn.commit()
 
     def close(self) -> None:
         self.conn.close()
@@ -388,15 +409,100 @@ class Repository:
     # ------------------------------------------------------------------
 
     @_locked
-    def add_project(self, name: str, pit_prefix: str) -> None:
+    def add_project(
+        self,
+        name: str,
+        pit_prefix: str,
+        company: str | None = None,
+        country: str | None = None,
+        tenement_stage: str | None = None,
+    ) -> None:
+        """`pit_prefix` (the project's own tokenized code -- see
+        core/project_setup.py) must be globally unique: `pits.pit_id` is
+        one global primary key across every project, so two projects
+        sharing a prefix could generate colliding pit IDs. Checked here,
+        not left to a UNIQUE constraint, so the error names the clashing
+        project rather than surfacing as a bare SQLite IntegrityError."""
+        clash = self.conn.execute(
+            "SELECT name FROM projects WHERE pit_prefix = ? AND name != ?", (pit_prefix, name)
+        ).fetchone()
+        if clash:
+            raise RepositoryError(
+                [ValidationError(field="pit_prefix", message=f"Code {pit_prefix!r} is already used by project {clash['name']!r}.")]
+            )
         self.conn.execute(
-            "INSERT OR IGNORE INTO projects (name, pit_prefix) VALUES (?, ?)", (name, pit_prefix)
+            """INSERT INTO projects (name, pit_prefix, company, country, tenement_stage)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(name) DO UPDATE SET
+                   pit_prefix=excluded.pit_prefix, company=excluded.company,
+                   country=excluded.country, tenement_stage=excluded.tenement_stage""",
+            (name, pit_prefix, company, country, tenement_stage),
         )
         self.conn.commit()
 
     @_locked
-    def list_projects(self) -> list[sqlite3.Row]:
-        return self.conn.execute("SELECT * FROM projects ORDER BY name").fetchall()
+    def list_projects(self, company: str | None = None, country: str | None = None) -> list[sqlite3.Row]:
+        query = "SELECT * FROM projects"
+        clauses, params = [], []
+        if company is not None:
+            clauses.append("company = ?")
+            params.append(company)
+        if country is not None:
+            clauses.append("country = ?")
+            params.append(country)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY name"
+        return self.conn.execute(query, params).fetchall()
+
+    @_locked
+    def add_company(self, name: str) -> None:
+        self.conn.execute("INSERT OR IGNORE INTO companies (name) VALUES (?)", (name,))
+        self.conn.commit()
+
+    @_locked
+    def list_companies(self) -> list[sqlite3.Row]:
+        return self.conn.execute("SELECT * FROM companies ORDER BY name").fetchall()
+
+    @_locked
+    def set_project_tenement_stage(self, project_name: str, tenement_stage: str) -> None:
+        self.conn.execute(
+            "UPDATE projects SET tenement_stage = ? WHERE name = ?", (tenement_stage, project_name)
+        )
+        self.conn.commit()
+
+    @_locked
+    def delete_project(self, project_name: str) -> None:
+        """Deletes the project and EVERY piece of data that belongs to
+        it -- pits, their intervals and significant intercepts, their
+        membership in any block, and any GIS layer catalogued for this
+        project -- per the user's own explicit instruction that deleting
+        a project renders all of its associated data obsolete with it.
+        Blocks themselves are not deleted (a block can in principle span
+        more than one project's pits), but are recomputed afterwards so
+        a block that loses every one of its member pits does not keep a
+        stale estimate around."""
+        pit_ids = [r["pit_id"] for r in self.conn.execute(
+            "SELECT pit_id FROM pits WHERE project = ?", (project_name,)
+        ).fetchall()]
+        affected_blocks: set[str] = set()
+        for pit_id in pit_ids:
+            affected_blocks.update(
+                r["block_id"] for r in self.conn.execute(
+                    "SELECT block_id FROM block_pits WHERE pit_id = ?", (pit_id,)
+                ).fetchall()
+            )
+            self.conn.execute("DELETE FROM block_pits WHERE pit_id = ?", (pit_id,))
+            self.conn.execute("DELETE FROM significant_intercepts WHERE pit_id = ?", (pit_id,))
+            self.conn.execute("DELETE FROM intervals WHERE pit_id = ?", (pit_id,))
+            self.conn.execute("DELETE FROM audit_log WHERE pit_id = ?", (pit_id,))
+        self.conn.execute("DELETE FROM pits WHERE project = ?", (project_name,))
+        self.conn.execute("DELETE FROM gis_layers WHERE project = ?", (project_name,))
+        self.conn.execute("DELETE FROM prospects WHERE project_name = ?", (project_name,))
+        self.conn.execute("DELETE FROM projects WHERE name = ?", (project_name,))
+        self.conn.commit()
+        for block_id in affected_blocks:
+            self._recompute_block(block_id)
 
     @_locked
     def set_project_epsg_code(self, project_name: str, epsg_code: int) -> None:

@@ -33,7 +33,7 @@ TOTAL RESOURCE (Ounces)` divides by `31`. Neither is the correct value
 
 ## 3. `subs_A-MRE_15July2026.xlsx` -- block grade/thickness wired by hardcoded cell position
 
-`raw_Sub Block Resources!AVE. GRADE (g/m3)` and `!AVE. THICKNESS (m)` are
+`raw_Sub Block Resources!AVE. GRADE (g/m³)` and `!AVE. THICKNESS (m)` are
 literal cross-sheet references to a specific row number in `raw_Sub
 Block Grades` (e.g. `='raw_Sub Block Grades'!E10`), not a lookup by Block
 ID. Insert or delete a row anywhere above it in either sheet and the link
@@ -50,7 +50,7 @@ A column-mapping data-entry defect, excluded from the canonical
 
 ## 5. `13072026_Significant_Intersections.xlsx` vs. `LOGGING_DATA_PURUNI_29NOV_Project.xlsx` -- two different volume conventions for the same physical interval
 
-`13072026_Significant_Intersections.xlsx`'s row-level `Grade (g/m3)` is
+`13072026_Significant_Intersections.xlsx`'s row-level `Grade (g/m³)` is
 `Weight(g) / "Measured Volume (m3)"`, where Measured Volume is its own
 column -- for PRN001's 0.6-1.2 m interval it is a flat `1.1 m3`.
 `LOGGING_DATA_PURUNI_29NOV_Project.xlsx!PITS DATA`'s own `Box Volume (m³)`
@@ -68,7 +68,7 @@ the other without saying so.
 
 ## 6. `subs_A-MRE_15July2026.xlsx!raw_Sub Block Resources` -- a units mismatch, not just the wrong constant
 
-`TOTAL RESOURCE (Ounces) = TONNAGE * AVE. GRADE (g/m3) / 31`. `AVE. GRADE`
+`TOTAL RESOURCE (Ounces) = TONNAGE * AVE. GRADE (g/m³) / 31`. `AVE. GRADE`
 is grams **per cubic metre**, not grams per tonne -- multiplying it by a
 *tonnage* figure (`VOLUME * DENSITY`) rather than the *volume* figure is
 dimensionally wrong, and inflates the result by roughly the block's own

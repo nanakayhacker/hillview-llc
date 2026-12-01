@@ -254,7 +254,7 @@ def export_pit_summary_workbook(repo: Repository, out_path: str | Path) -> None:
 # ---------------------------------------------------------------------------
 
 SIGNIFICANT_INTERCEPTS_HEADERS: tuple[str, ...] = (
-    "PROSPECT", "PIT ID", "FROM", "TO", "LENGTH", "AVE GRADE (g/m3)", "INTERCEPT",
+    "PROSPECT", "PIT ID", "FROM", "TO", "LENGTH", "AVE GRADE (g/m³)", "INTERCEPT",
 )
 
 
@@ -278,7 +278,7 @@ def export_significant_intercepts_workbook(repo: Repository, out_path: str | Pat
 
 MRE_HEADERS: tuple[str, ...] = (
     "BLOCK", "TARGET NAME", "AREA (acres)", "AREA (sqm)", "HORIZON (m)", "VOLUME (m3)",
-    "DENSITY (t/m3)", "TONNAGE (t)", "GRADE (g/m3)", "RESOURCE (Oz)", "90% Recoverable (Oz)", "PITS USED",
+    "DENSITY (t/m3)", "TONNAGE (t)", "GRADE (g/m³)", "RESOURCE (Oz)", "90% Recoverable (Oz)", "PITS USED",
 )
 SQM_PER_ACRE = 4046.856
 

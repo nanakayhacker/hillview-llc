@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% block title %}Projects{% endblock %}
+{% block content %}
+<h1>Projects (Tenements)</h1>
+<p class="muted">A project (tenement) always belongs to exactly one country, optionally to a company, and stays in
+  the system -- referenceable and able to receive new data -- until it is explicitly deleted below. Its code is
+  suggested from its name but you type and confirm the final one; it prefixes every pit ID it ever generates.</p>
+
+<div class="card">
+  <h3>Companies</h3>
+  {% if companies %}
+    <p>{% for c in companies %}<span class="pill">{{ c.name }}</span>{% endfor %}</p>
+  {% else %}
+    <p class="muted">No companies yet -- optional; a project can also exist without one.</p>
+  {% endif %}
+  <form method="post" action="{{ url_for('company_new') }}" class="inline-form">
+    <input type="text" name="name" placeholder="Company name" required>
+    <button type="submit" class="btn-small">Add company</button>
+  </form>
+</div>
+
+<div class="card">
+  <h3>Initialise a new project (tenement)</h3>
+  <form method="post" action="{{ url_for('project_new') }}" id="new-project-form">
+    <input type="hidden" name="redirect_to" value="projects_page">
+    <div class="grid-2">
+      <div class="field">
+        <label for="name">Project name</label>
+        <input type="text" name="name" id="name" required>
+      </div>
+      <div class="field">
+        <label for="pit_prefix">Project code (2-8 letters/digits, suggested from the name -- edit and confirm it)</label>
+        <input type="text" name="pit_prefix" id="pit_prefix" maxlength="8" required>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="field">
+        <label for="country">Country</label>
+        <input type="text" name="country" id="country" required>
+      </div>
+      <div class="field">
+        <label for="company">Company (optional)</label>
+        <input type="text" name="company" id="company" list="company-list">
+        <datalist id="company-list">
+          {% for c in companies %}<option value="{{ c.name }}">{% endfor %}
+        </datalist>
+      </div>
+    </div>
+    <div class="field">
+      <label for="tenement_stage">Tenement stage (optional -- only Reconnaissance and later allow pit data capture)</label>
+      <select name="tenement_stage" id="tenement_stage">
+        <option value="">-- not set --</option>
+        {% for s in tenement_stages %}
+          <option value="{{ s }}">{{ tenement_stage_labels[s] }}{{ '' if s in data_capture_eligible else ' (not yet data-capture eligible)' }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button type="submit">Initialise project</button>
+  </form>
+</div>
+<script>
+  // Tokenization suggestion only -- the user still types/edits and
+  // confirms the final code themselves (core/project_setup.suggest_project_code
+  // mirrors this exact rule server-side, so a submission with no JS still
+  // validates the same way, it just won't auto-fill).
+  (function () {
+    var nameEl = document.getElementById("name");
+    var codeEl = document.getElementById("pit_prefix");
+    var codeTouched = false;
+    codeEl.addEventListener("input", function () { codeTouched = true; });
+    nameEl.addEventListener("input", function () {
+      if (codeTouched) return;
+      var words = nameEl.value.match(/[A-Za-z0-9]+/g) || [];
+      if (!words.length) { codeEl.value = ""; return; }
+      var first = words[0].toUpperCase();
+      codeEl.value = first.length >= 2 ? first.slice(0, 3) : words.map(function (w) { return w[0].toUpperCase(); }).join("").slice(0, 4);
+    });
+  })();
+</script>
+
+{% if by_country %}
+  {% for country, country_projects in by_country.items() %}
+  <div class="card">
+    <h3>{{ country }}</h3>
+    <div class="table-wrap">
+    <table>
+      <tr><th>Project</th><th>Code</th><th>Company</th><th>Tenement stage</th><th>CRS</th><th>Change stage</th><th></th></tr>
+      {% for p in country_projects %}
+      <tr>
+        <td><a href="{{ url_for('pit_new') }}">{{ p.name }}</a></td>
+        <td>{{ p.pit_prefix }}</td>
+        <td>{{ p.company or '-' }}</td>
+        <td>{{ tenement_stage_labels.get(p.tenement_stage, '-- not set --') }}</td>
+        <td>{{ ('EPSG:' + p.epsg_code|string) if p.epsg_code else '-' }}</td>
+        <td>
+          <form method="post" action="{{ url_for('project_set_stage', project_name=p.name) }}" class="inline-form">
+            <select name="tenement_stage">
+              {% for s in tenement_stages %}
+                <option value="{{ s }}" {% if p.tenement_stage == s %}selected{% endif %}>{{ tenement_stage_labels[s] }}</option>
+              {% endfor %}
+            </select>
+            <button type="submit" class="btn-small">Set</button>
+          </form>
+        </td>
+        <td>
+          <form method="post" action="{{ url_for('project_delete', project_name=p.name) }}" class="inline-form"
+                onsubmit="return confirm('Delete {{ p.name }} and ALL of its pits, intervals, intercepts and GIS layers? This cannot be undone.');">
+            <input type="hidden" name="confirm" value="{{ p.name }}">
+            <button type="submit" class="btn-small btn-secondary">Delete</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+    </div>
+  </div>
+  {% endfor %}
+{% else %}
+  <p class="muted">No projects yet.</p>
+{% endif %}
+{% endblock %}

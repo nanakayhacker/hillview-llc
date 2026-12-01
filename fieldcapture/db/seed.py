@@ -10,12 +10,14 @@ from __future__ import annotations
 
 from db.repository import Repository
 
-# Project -> PitID prefix, confirmed from the real workbooks (see the
-# plan's flagged item: the prefix tracks Project, not Prospect, despite
-# the original wording).
-PROJECTS: tuple[tuple[str, str], ...] = (
-    ("Puruni 3 Blocks", "PRN"),
-    ("ASUNAFU", "AS"),
+# Project -> (PitID prefix, country), confirmed from the real workbooks
+# (see the plan's flagged item: the prefix tracks Project, not Prospect,
+# despite the original wording) and, for country, from reprojecting each
+# project's own real logged coordinates (docs/GIS_MAPPING.md) -- Puruni's
+# land in Guyana, Asunafu's in Ghana, not assumed from either name alone.
+PROJECTS: tuple[tuple[str, str, str], ...] = (
+    ("Puruni 3 Blocks", "PRN", "Guyana"),
+    ("ASUNAFU", "AS", "Ghana"),
 )
 
 PROSPECTS: tuple[tuple[str, str], ...] = (
@@ -32,8 +34,8 @@ ZONE_OPTIONS: tuple[str, ...] = ("OVERBURDEN", "ORE", "CLAY", "SAPROLITE", "SAPR
 
 
 def seed_defaults(repo: Repository) -> None:
-    for name, prefix in PROJECTS:
-        repo.add_project(name, prefix)
+    for name, prefix, country in PROJECTS:
+        repo.add_project(name, prefix, country=country)
     for name, project in PROSPECTS:
         repo.add_prospect(name, project)
     for value in LITHOLOGY_OPTIONS:

@@ -26,6 +26,15 @@ from core.export_excel import export_all
 from core.gis import GisError, KNOWN_PROJECT_EPSG, epsg_to_utm_zone, inspect_raster_file, inspect_vector_file, utm_to_wgs84
 from core.mapping import generate_pit_grade_map, generate_resource_map
 from core.models import Block, GisLayer, IntervalInput, PitHeader
+from core.project_setup import (
+    DATA_CAPTURE_ELIGIBLE_STAGES,
+    TENEMENT_STAGE_LABELS,
+    TENEMENT_STAGES,
+    normalize_country,
+    suggest_project_code,
+    validate_country,
+    validate_project_code,
+)
 from core.remarks_classifier import SIZE_CLASS_OPTIONS, SIGNIFICANCE_OPTIONS, CanonicalRemark
 from core.validation import (
     COMMENTS_OPTIONS,
@@ -79,10 +88,24 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
     app.exports_dir = Path(exports_dir) if exports_dir is not None else DEFAULT_EXPORTS_DIR
     app.layers_dir = Path(layers_dir) if layers_dir is not None else DEFAULT_LAYERS_DIR
 
+    def _data_capture_eligible_project_names() -> set[str]:
+        """A project with an explicit tenement_stage outside
+        DATA_CAPTURE_ELIGIBLE_STAGES (still jurisdictional/legal/
+        negotiation) is not yet eligible for pit data capture, per the
+        user's own explicit rule. A project with NO stage set at all
+        (NULL -- every project created before this module existed, e.g.
+        the two seeded real projects) stays eligible, so nothing already
+        in the field is retroactively locked out."""
+        return {
+            p["name"] for p in repo.list_projects()
+            if p["tenement_stage"] is None or p["tenement_stage"] in DATA_CAPTURE_ELIGIBLE_STAGES
+        }
+
     def _pit_form_options() -> dict:
+        eligible = _data_capture_eligible_project_names()
         return {
             "projects": repo.list_projects(),
-            "prospects": repo.list_prospects(),
+            "prospects": [p for p in repo.list_prospects() if p["project_name"] in eligible],
             "landform_options": LANDFORM_OPTIONS,
             "comments_options": COMMENTS_OPTIONS,
             "pit_type_options": PIT_TYPE_OPTIONS,
@@ -171,12 +194,85 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
 
     @app.route("/projects/new", methods=["POST"])
     def project_new():
+        next_page = request.form.get("redirect_to")
+        next_page = next_page if next_page in ("pit_new", "projects_page") else "pit_new"
         name = request.form.get("name", "").strip()
-        prefix = request.form.get("pit_prefix", "").strip()
-        if name and prefix:
-            repo.add_project(name, prefix)
-            flash(f"Project {name!r} added (PitID prefix {prefix!r}).", "success")
-        return redirect(url_for("pit_new"))
+        prefix = request.form.get("pit_prefix", "").strip().upper()
+        country_raw = request.form.get("country", "").strip()
+        company = request.form.get("company", "").strip() or None
+        tenement_stage = request.form.get("tenement_stage", "").strip() or None
+
+        if not name:
+            flash("A project name is required.", "error")
+            return redirect(url_for(next_page))
+        country_error = validate_country(country_raw)
+        if country_error:
+            flash(country_error, "error")
+            return redirect(url_for(next_page))
+        code_error = validate_project_code(prefix)
+        if code_error:
+            flash(code_error, "error")
+            return redirect(url_for(next_page))
+        if tenement_stage and tenement_stage not in TENEMENT_STAGES:
+            flash(f"{tenement_stage!r} is not a recognised tenement stage.", "error")
+            return redirect(url_for(next_page))
+
+        country = normalize_country(country_raw)
+        if company:
+            repo.add_company(company)
+        try:
+            repo.add_project(name, prefix, company=company, country=country, tenement_stage=tenement_stage)
+        except RepositoryError as exc:
+            flash(str(exc), "error")
+            return redirect(url_for(next_page))
+        flash(f"Project {name!r} initialised (code {prefix!r}, {country}).", "success")
+        return redirect(url_for(next_page))
+
+    @app.route("/projects/<project_name>/stage", methods=["POST"])
+    def project_set_stage(project_name: str):
+        stage = request.form.get("tenement_stage", "").strip()
+        if stage not in TENEMENT_STAGES:
+            flash(f"{stage!r} is not a recognised tenement stage.", "error")
+        else:
+            repo.set_project_tenement_stage(project_name, stage)
+            flash(f"{project_name!r} moved to stage: {TENEMENT_STAGE_LABELS[stage]}.", "success")
+        return redirect(url_for("projects_page"))
+
+    @app.route("/projects/<project_name>/delete", methods=["POST"])
+    def project_delete(project_name: str):
+        """Per the user's explicit instruction: deleting a project
+        renders ALL of its data obsolete with it -- see
+        Repository.delete_project's own cascade."""
+        if request.form.get("confirm") != project_name:
+            flash("Type the exact project name to confirm deletion.", "error")
+            return redirect(url_for("projects_page"))
+        repo.delete_project(project_name)
+        flash(f"Project {project_name!r} and all of its data have been deleted.", "success")
+        return redirect(url_for("projects_page"))
+
+    @app.route("/projects")
+    def projects_page():
+        projects = repo.list_projects()
+        by_country: dict[str, list] = {}
+        for p in projects:
+            by_country.setdefault(p["country"] or "(no country set)", []).append(p)
+        return render_template(
+            "projects.html",
+            companies=repo.list_companies(),
+            projects=projects,
+            by_country=dict(sorted(by_country.items())),
+            tenement_stages=TENEMENT_STAGES,
+            tenement_stage_labels=TENEMENT_STAGE_LABELS,
+            data_capture_eligible=DATA_CAPTURE_ELIGIBLE_STAGES,
+        )
+
+    @app.route("/companies/new", methods=["POST"])
+    def company_new():
+        name = request.form.get("name", "").strip()
+        if name:
+            repo.add_company(name)
+            flash(f"Company {name!r} added.", "success")
+        return redirect(url_for("projects_page"))
 
     @app.route("/prospects/new", methods=["POST"])
     def prospect_new():

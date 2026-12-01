@@ -83,7 +83,7 @@ Significance = str  # one of the SIGNIFICANCE_* constants below
 
 NO_WASHING: Significance = "No washing"
 NIL: Significance = "Nil / no Au observed"
-BELOW_DETECTION: Significance = "Below detection (<0.001 g/m3, insignificant mass)"
+BELOW_DETECTION: Significance = "Below detection (<0.001 g/m³, insignificant mass)"
 TRACES_INSIGNIFICANT: Significance = "Traces (insignificant mass)"
 TRACES_SIGNIFICANT: Significance = "Traces (significant mass)"
 RELICS: Significance = "Relics"

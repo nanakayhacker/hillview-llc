@@ -52,7 +52,7 @@
             var grade = feature.properties.grade_g_m3;
             lyr.bindPopup(
               '<b>' + feature.properties.pit_id + '</b><br>' +
-              (grade == null ? 'Not yet fully assayed' : 'Pit Block Grade: ' + grade.toFixed(3) + ' g/m3') +
+              (grade == null ? 'Not yet fully assayed' : 'Pit Block Grade: ' + grade.toFixed(3) + ' g/m³') +
               '<br>Status: ' + feature.properties.status
             );
           }
