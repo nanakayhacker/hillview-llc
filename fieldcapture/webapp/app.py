@@ -24,6 +24,7 @@ from pathlib import Path
 
 from flask import Flask, Response, flash, redirect, render_template, request, send_from_directory, url_for
 
+from core.bulk_import import parse_and_import_workbook
 from core.dashboard import render_dashboard_fragments
 from core.drillhole_3d import build_drillhole_3d
 from core.export_excel import export_all
@@ -343,6 +344,64 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         for w in warnings:
             flash(w, "error")
         return redirect(url_for("pit_detail", pit_id=pit.pit_id))
+
+    # ------------------------------------------------------------------
+    # Bulk pit data upload -- a reusable, web-UI-driven generalisation
+    # of the one-off historical import scripts (scripts/import_*_
+    # historical.py). See core/bulk_import.py's own module docstring for
+    # the full design: company/project specified explicitly (never
+    # inferred from the uploaded sheet's own, typo-prone Project/
+    # Prospect columns), idempotent re-upload for an ongoing field
+    # campaign, and the Au Weight 0.0025 g synthetic-placeholder rule.
+    # ------------------------------------------------------------------
+
+    @app.route("/bulk-import", methods=["GET", "POST"])
+    def bulk_import_page():
+        if request.method != "POST":
+            return render_template("bulk_import.html", form={}, projects=[r["name"] for r in repo.list_projects()])
+
+        project_name = request.form.get("project_name", "").strip()
+        company = request.form.get("company", "").strip() or None
+        country = request.form.get("country", "").strip() or None
+        pit_prefix = request.form.get("pit_prefix", "").strip().upper() or None
+        upload = request.files.get("file")
+
+        if not project_name:
+            flash("A project name is required.", "error")
+            return redirect(url_for("bulk_import_page"))
+        if not upload or not upload.filename:
+            flash("No file selected.", "error")
+            return redirect(url_for("bulk_import_page"))
+        if Path(upload.filename).suffix.lower() not in (".xlsx", ".xlsm"):
+            flash(f"Unsupported file type {upload.filename!r} -- upload an Excel workbook (.xlsx).", "error")
+            return redirect(url_for("bulk_import_page"))
+
+        upload_dir = app.exports_dir / "_bulk_import_uploads"
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        saved_path = upload_dir / f"{uuid.uuid4().hex[:8]}_{upload.filename}"
+        upload.save(saved_path)
+
+        try:
+            report = parse_and_import_workbook(
+                repo, saved_path, project_name=project_name, company=company, country=country, pit_prefix=pit_prefix,
+            )
+        except Exception as exc:  # workbook read failures (corrupt file, wrong shape) must never 500 this route
+            flash(f"Could not import that workbook: {exc}", "error")
+            return redirect(url_for("bulk_import_page"))
+
+        if report.project_error:
+            flash(f"Not imported: {report.project_error}", "error")
+            return redirect(url_for("bulk_import_page"))
+
+        flash(
+            f"{project_name!r}: {report.pits_created} pit(s) created, {report.pits_updated} pit(s) updated, "
+            f"{report.total_intervals_imported} interval(s) imported, {report.total_au_weight_autofilled} Au Weight "
+            "value(s) auto-filled with the 0.0025 g placeholder (see docs/BULK_PIT_DATA_IMPORT.md).",
+            "success",
+        )
+        if report.total_intervals_rejected:
+            flash(f"{report.total_intervals_rejected} interval(s) were rejected by validation -- see the report below.", "error")
+        return render_template("bulk_import_result.html", report=report, project_name=project_name)
 
     @app.route("/projects/new", methods=["POST"])
     def project_new():

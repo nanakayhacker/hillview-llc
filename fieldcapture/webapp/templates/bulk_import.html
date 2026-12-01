@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Bulk Import{% endblock %}
+{% block content %}
+<h1>Bulk pit data upload</h1>
+<p class="muted">Upload a complete (or sufficient) project workbook, shaped like the <code>PITS DATA</code> sheet
+  (PIT ID, FROM, TO, LITHOLOGY, COLOR, ZONE, No. of Headpan, Au WEIGHT (g), EASTING, NORTHING, ...). Type the
+  company and the EXACT project name yourself -- never inferred from the sheet's own Project/Prospect columns,
+  which real field data is often typo-ridden in. Every pit/interval is written through the same path as manual
+  capture, so it is immediately usable everywhere: Pits, Significant Intersections, Blocks/MRE, Geospatial MRE.</p>
+<p class="muted">Re-uploading the SAME project name later (as a field campaign adds more data) updates existing
+  pits rather than duplicating them. Any Au Weight (g) cell left blank or 0.0000 in the sheet is automatically
+  filled with <strong>0.0025 g</strong> -- a synthetic placeholder, not a real assay -- so no interval blocks
+  Module 3/4/4B resource estimation. See <code>docs/BULK_PIT_DATA_IMPORT.md</code> for the full rule.</p>
+
+<div class="card">
+<form method="post" action="{{ url_for('bulk_import_page') }}" enctype="multipart/form-data">
+  <div class="field"><label for="project_name">Project name (exact)</label>
+    <input type="text" name="project_name" id="project_name" list="existing_projects"
+           value="{{ form.get('project_name','') }}" required>
+    <datalist id="existing_projects">
+      {% for p in projects %}<option value="{{ p }}">{% endfor %}
+    </datalist>
+  </div>
+  <div class="grid-2">
+    <div class="field"><label for="company">Company <span class="muted">(only needed if this project doesn't exist yet)</span></label>
+      <input type="text" name="company" id="company" value="{{ form.get('company','') }}"></div>
+    <div class="field"><label for="country">Country <span class="muted">(only needed if new)</span></label>
+      <input type="text" name="country" id="country" value="{{ form.get('country','') }}"></div>
+  </div>
+  <div class="field"><label for="pit_prefix">Pit ID prefix <span class="muted">(only needed if new -- a suggestion is used if left blank)</span></label>
+    <input type="text" name="pit_prefix" id="pit_prefix" value="{{ form.get('pit_prefix','') }}"></div>
+  <div class="field"><label for="file">Workbook (.xlsx)</label>
+    <input type="file" name="file" id="file" accept=".xlsx,.xlsm" required></div>
+  <button type="submit">Upload and import</button>
+</form>
+</div>
+{% endblock %}
