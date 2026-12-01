@@ -51,18 +51,29 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from core.computations import compute_interval
-from core.geostatistics import (
-    GAFitConfig,
-    Sample3D,
-    VariogramModel,
-    experimental_variogram,
-    fit_variogram_ga,
-    ordinary_krige_point,
-)
 from core.gis import GisError
 from core.models import GisLayer, MreTargetBlock, PitHeader
+
+if TYPE_CHECKING:
+    # core.geostatistics itself eagerly `import numpy as np` (a real,
+    # substantial dependency there, used throughout its own kriging
+    # math) -- NOT in requirements-android.txt, confirmed by a real
+    # crash: with this import at module level, merely IMPORTING
+    # webapp.app (which imports this module, even just for its pure-
+    # Python dilution/specific-gravity validators) crashed the whole
+    # Android app at launch with "ModuleNotFoundError: No module named
+    # 'numpy'", before a single request was ever served. Deferred to
+    # inside `samples_from_pits`/`estimate_target` below -- the only
+    # two functions that actually touch these names at runtime -- the
+    # same lazy-import pattern core/gis.py and core/mapping.py already
+    # use for geopandas/rasterio/shapely, for exactly this reason. Only
+    # imported here, under TYPE_CHECKING, for type hints -- never
+    # executed (this module's own `from __future__ import annotations`
+    # keeps every annotation a plain string at runtime regardless).
+    from core.geostatistics import GAFitConfig, Sample3D, VariogramModel
 
 # The user's own explicit ranges, both validated at target creation and
 # relied upon (never re-checked) here.
@@ -129,6 +140,8 @@ def samples_from_pits(repo, pits: list[PitHeader]) -> list[Sample3D]:
     depth) with its own row-level grade (the same `washed_sect_grade_
     g_m3` convention Module 3 itself uses for row grade, kept
     consistent with it)."""
+    from core.geostatistics import Sample3D
+
     samples: list[Sample3D] = []
     for pit in pits:
         intercepts = repo.get_intercepts(pit.pit_id)
@@ -245,6 +258,8 @@ def estimate_target(
     dilution/specific-gravity -> indicative classification. Raises
     GisError (never silently returns an empty/fabricated result) if
     there is not enough real data to estimate from."""
+    from core.geostatistics import experimental_variogram, fit_variogram_ga, ordinary_krige_point
+
     pits = pits_in_boundary(repo, target.project, boundary_layer, layers_dir)
     samples = samples_from_pits(repo, pits)
     if len(samples) < 2:

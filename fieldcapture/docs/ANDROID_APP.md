@@ -83,6 +83,37 @@ network access and the real Android SDK:**
   delimiters. Each is now a permanent regression test or a documented
   workflow step, not just a one-off fix.
 
+**Real device bug found and fixed (the exact risk the rest of this
+section already warned about):** a user installed a real built APK on a
+real phone and the app failed to start outright -- "The backend could
+not start" / `ModuleNotFoundError: No module named 'numpy'`, raised
+from inside `java.chaquopy.import_override`, before a single HTTP
+request was ever served. Root cause: Module 4B's `core/geostatistics.
+py` has a real, substantial `import numpy as np` at its own module
+top; `core/mre_geospatial.py` used to import names from it at ITS OWN
+module top too; and `webapp/app.py` imports names from `core.
+mre_geospatial` at ITS OWN top -- so merely importing `webapp.app`
+(which `server_boot.py` does unconditionally at launch) pulled in
+numpy eagerly, which `requirements-android.txt` deliberately does not
+install (same reasoning as geopandas/rasterio/shapely/fiona/pyproj --
+Module 4B's boundary-polygon upload step is Desktop-only regardless).
+CI's own `android-build.yml` could never have caught this -- confirmed
+in this same file's own words above, it has no emulator or device, only
+`./gradlew assembleDebug` succeeding, which says nothing about whether
+the built APK can actually START. Fixed by making `core/mre_geospatial.
+py`'s own import of `core.geostatistics` lazy -- done only inside the
+two functions that actually construct/call its names at runtime
+(`samples_from_pits`, `estimate_target`) -- the same lazy-import
+pattern `core/gis.py` and `core/mapping.py` already use for geopandas/
+rasterio/shapely, for exactly this reason. Verified two ways: directly,
+by reverting the fix and confirming the exact same traceback shape
+reproduces in a real subprocess with `numpy` blocked
+(`tests/test_android_import_safety.py`); and this new test is now a
+permanent regression guard, run on every `pytest` invocation (unlike
+the Gradle-only CI job, it needs no Android SDK/emulator at all, since
+the actual bug was never Android-specific in its mechanism -- it's a
+plain CPython import-order problem, reproducible on any platform).
+
 **Still NOT verified, and genuinely can't be without a device/emulator:**
 - **The native app itself, running.** No Android SDK, no
   emulator, no physical device, no display at all are available here, so
