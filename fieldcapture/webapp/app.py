@@ -33,6 +33,7 @@ from core.gis import (
     inspect_vector_file,
     utm_to_wgs84,
 )
+from core.log_parser import LogParseError, parse_raw_pit_log
 from core.mapping import DEFAULT_GRADE_BREAKS_G_M3, GRADE_CLASS_COLORS, generate_pit_grade_map, generate_resource_map
 from core.models import Block, CountryGeologyLayer, GisLayer, IntervalInput, PitHeader
 from core.project_setup import (
@@ -210,6 +211,90 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             flash(f"Pit {pit_id} initialised. Log its first interval below (FROM starts at 0).", "success")
             return redirect(url_for("interval_new", pit_id=pit_id))
         return render_template("pit_new.html", form={}, **options)
+
+    # ------------------------------------------------------------------
+    # Free-text field-log ingestion: paste a geologist's raw notes
+    # (core/log_parser.py) instead of retyping every interval by hand.
+    # ------------------------------------------------------------------
+
+    @app.route("/pits/paste", methods=["GET", "POST"])
+    def pit_paste():
+        options = _pit_form_options()
+        if request.method != "POST":
+            return render_template("pit_paste.html", form={}, **options)
+
+        prospect_name = request.form.get("prospect", "")
+        prospect_row = next((p for p in options["prospects"] if p["name"] == prospect_name), None)
+        project_row = next(
+            (p for p in options["projects"] if prospect_row and p["name"] == prospect_row["project_name"]), None
+        )
+        if prospect_row is None or project_row is None:
+            flash("Pick a known Prospect, or add a new Project/Prospect first.", "error")
+            return render_template("pit_paste.html", form=request.form, **options)
+
+        raw_text = request.form.get("raw_text", "")
+        try:
+            parsed = parse_raw_pit_log(raw_text)
+        except LogParseError as exc:
+            flash(f"Could not parse that text: {exc}", "error")
+            return render_template("pit_paste.html", form=request.form, **options)
+
+        if not parsed.pit_id.upper().startswith(project_row["pit_prefix"].upper()):
+            flash(
+                f"Heads up: the pasted Pit ID {parsed.pit_id!r} doesn't start with "
+                f"{project_row['name']!r}'s own code {project_row['pit_prefix']!r} -- double check the Prospect "
+                "you picked. Saved anyway, using the Pit ID exactly as pasted.",
+                "error",
+            )
+
+        try:
+            pit = PitHeader(
+                pit_id=parsed.pit_id, project=project_row["name"], prospect=prospect_row["name"],
+                max_depth_m=parsed.intervals[-1].to_m if parsed.intervals else 0.0,
+                planned_intervals=len(parsed.intervals),
+                easting=parsed.easting, northing=parsed.northing, rl=parsed.rl if parsed.rl is not None else 0.0,
+                logger=request.form["logger"], date=dt.date.fromisoformat(request.form["date"]),
+                landform=request.form["landform"], comments=request.form["comments"],
+            )
+            repo.create_pit(pit)
+        except RepositoryError as exc:
+            flash(str(exc), "error")
+            return render_template("pit_paste.html", form=request.form, **options)
+        except (ValueError, KeyError) as exc:
+            flash(f"Could not create pit: {exc}", "error")
+            return render_template("pit_paste.html", form=request.form, **options)
+
+        warnings = list(parsed.warnings)
+        if parsed.rl is None:
+            warnings.append(f"RL was not in the pasted text -- edit {pit.pit_id} to set it.")
+
+        saved = 0
+        for iv in parsed.intervals:
+            if iv.lithology is None or iv.zone is None:
+                warnings.append(
+                    f"Stopped auto-saving at interval {iv.from_m:g}-{iv.to_m:g} m: its lithology/zone "
+                    f"couldn't be inferred from {iv.description!r} -- add it (and anything after it) manually."
+                )
+                break
+            color = iv.color
+            if color is None:
+                repo.add_lookup_value("lookup_color", "UNKNOWN")
+                color = "UNKNOWN"
+                warnings.append(f"Interval {iv.from_m:g}-{iv.to_m:g} m: color could not be inferred -- set it manually.")
+            repo.save_interval(
+                IntervalInput(
+                    pit_id=pit.pit_id, seq=iv.seq, from_m=iv.from_m, to_m=iv.to_m,
+                    lithology=iv.lithology, color=color, zone=iv.zone, description=iv.description,
+                    headpan_count=iv.headpan_count, au_weight_g=None,
+                    recovery_remarks=iv.recovery_remarks_canonical_id,
+                )
+            )
+            saved += 1
+
+        flash(f"Pit {pit.pit_id} created from pasted log: {saved} of {len(parsed.intervals)} interval(s) saved.", "success")
+        for w in warnings:
+            flash(w, "error")
+        return redirect(url_for("pit_detail", pit_id=pit.pit_id))
 
     @app.route("/projects/new", methods=["POST"])
     def project_new():
