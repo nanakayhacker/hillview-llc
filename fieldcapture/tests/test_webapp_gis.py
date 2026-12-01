@@ -244,3 +244,35 @@ def test_analytics_export_csv_contains_the_period_and_pivot_tables(app_and_clien
     assert "Pivot table" in body
     assert "Test" in body  # the seeded pit's own logger name, as a pivot column
     assert "attachment" in resp.headers.get("Content-Disposition", "")
+
+
+def test_gis_upload_handles_a_malformed_zip_without_crashing(app_and_client):
+    """Real bug, found by actually clicking the real Upload button in a
+    real browser against a malformed file and watching it crash with a
+    raw 500: zipfile.ZipFile(...) was never wrapped, so any file that
+    isn't a well-formed zip (not just a wrong extension) crashed the
+    whole route instead of flashing a clean message."""
+    app, client = app_and_client
+    app.repo.add_project("Puruni 3 Blocks", "PRN")
+    resp = client.post(
+        "/gis/upload",
+        data={"project": "Puruni 3 Blocks", "purpose": "boundary",
+              "file": (io.BytesIO(b"this is not a real zip file at all"), "boundary.zip")},
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+    assert b"is not a valid zip file" in resp.data
+
+
+def test_geology_repository_upload_handles_a_malformed_zip_without_crashing(app_and_client):
+    app, client = app_and_client
+    resp = client.post(
+        "/geology-repository/upload",
+        data={"country": "Guyana",
+              "file": (io.BytesIO(b"this is not a real zip file at all"), "geology.zip")},
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+    assert b"is not a valid zip file" in resp.data

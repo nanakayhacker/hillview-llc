@@ -551,6 +551,9 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         except GisError as exc:
             flash(f"Could not use that file: {exc}", "error")
             return redirect(url_for("geology_repository_page", country=country))
+        except zipfile.BadZipFile:
+            flash(f"{upload.filename!r} is not a valid zip file -- zip the .shp/.shx/.dbf/.prj files together and try again.", "error")
+            return redirect(url_for("geology_repository_page", country=country))
         except ImportError:
             flash("The geological repository needs the Desktop app -- this feature isn't available on Android.", "error")
             return redirect(url_for("geology_repository_page", country=country))
@@ -1019,6 +1022,13 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                 return redirect(url_for("gis_page", project=project))
         except GisError as exc:
             flash(f"Could not use that file: {exc}", "error")
+            return redirect(url_for("gis_page", project=project))
+        except zipfile.BadZipFile:
+            # Confirmed as a real gap, not hypothetical, by actually
+            # clicking the real Upload button against a malformed file
+            # in a real browser and watching it crash uncaught into a
+            # raw 500 instead of this clean message.
+            flash(f"{upload.filename!r} is not a valid zip file -- zip the .shp/.shx/.dbf/.prj files together and try again.", "error")
             return redirect(url_for("gis_page", project=project))
         except ImportError:
             # geopandas/rasterio etc. are Desktop-only (requirements-android.txt

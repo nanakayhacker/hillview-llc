@@ -151,3 +151,21 @@ def test_detect_epsg_for_project_raises_for_an_unknown_country():
 def test_detect_epsg_for_project_raises_with_no_country_at_all():
     with pytest.raises(GisError, match="No country set"):
         detect_epsg_for_project(None, 1, 1, known_epsg_by_name={})
+
+
+def test_inspect_vector_file_wraps_an_unreadable_file_as_gis_error(tmp_path):
+    """A shapefile missing its companion .dbf/.shx files (or any other
+    reason the driver can't open it) must raise GisError, not let a
+    raw fiona/pyogrio exception escape -- the real gap that let the
+    real Upload button crash with a 500 on a genuinely bad file."""
+    path = tmp_path / "broken.shp"
+    path.write_bytes(b"not a real shapefile")
+    with pytest.raises(GisError, match="could not be read as a valid vector file"):
+        inspect_vector_file(path)
+
+
+def test_inspect_raster_file_wraps_an_unreadable_file_as_gis_error(tmp_path):
+    path = tmp_path / "broken.tif"
+    path.write_bytes(b"not a real raster file")
+    with pytest.raises(GisError, match="could not be read as a valid raster file"):
+        inspect_raster_file(path)

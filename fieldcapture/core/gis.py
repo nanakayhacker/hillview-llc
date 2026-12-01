@@ -248,10 +248,26 @@ class RasterLayerInfo:
 
 def inspect_vector_file(path: str | Path) -> VectorLayerInfo:
     """Reads a vector file's own CRS/geometry metadata -- never assumes
-    one. Desktop-only (geopandas/fiona/pyproj; see module docstring)."""
+    one. Desktop-only (geopandas/fiona/pyproj; see module docstring).
+
+    This function IS the validation boundary every upload route relies
+    on to turn "this file is unusable" into a clean, flashed message
+    instead of a raw 500 -- confirmed as a real gap, not a hypothetical
+    one, by actually clicking the real Upload button in a real browser
+    against a malformed file and watching it crash uncaught. A corrupt,
+    truncated, or otherwise unreadable file raises a driver-specific
+    exception (fiona/pyogrio's own `DataSourceError`/`DriverError`,
+    etc.) that a caller has no reason to know the name of; this catches
+    anything the read itself throws and reports it as the one error
+    type (`GisError`) every upload route already handles."""
     import geopandas as gpd
 
-    gdf = gpd.read_file(path)
+    try:
+        gdf = gpd.read_file(path)
+    except GisError:
+        raise
+    except Exception as exc:
+        raise GisError(f"{path}: could not be read as a valid vector file ({exc})") from exc
     if gdf.crs is None:
         raise GisError(f"{path}: no coordinate reference system found (missing/invalid .prj)")
     epsg = gdf.crs.to_epsg()
@@ -271,18 +287,27 @@ def inspect_vector_file(path: str | Path) -> VectorLayerInfo:
 
 
 def inspect_raster_file(path: str | Path) -> RasterLayerInfo:
-    """Reads a raster file's own CRS/extent metadata. Desktop-only."""
+    """Reads a raster file's own CRS/extent metadata. Desktop-only.
+    Same reasoning as `inspect_vector_file` for the broad `except
+    Exception` below: this is the one validation boundary that turns a
+    corrupt/unreadable raster into a clean `GisError` instead of a raw
+    rasterio exception escaping to a 500."""
     import rasterio
 
-    with rasterio.open(path) as src:
-        if src.crs is None:
-            raise GisError(f"{path}: no coordinate reference system found")
-        epsg = src.crs.to_epsg()
-        if epsg is None:
-            raise GisError(f"{path}: CRS has no EPSG code; reproject it to a known CRS first")
-        return RasterLayerInfo(
-            epsg_code=epsg, band_count=src.count, width=src.width, height=src.height, bounds=tuple(src.bounds)
-        )
+    try:
+        with rasterio.open(path) as src:
+            if src.crs is None:
+                raise GisError(f"{path}: no coordinate reference system found")
+            epsg = src.crs.to_epsg()
+            if epsg is None:
+                raise GisError(f"{path}: CRS has no EPSG code; reproject it to a known CRS first")
+            return RasterLayerInfo(
+                epsg_code=epsg, band_count=src.count, width=src.width, height=src.height, bounds=tuple(src.bounds)
+            )
+    except GisError:
+        raise
+    except Exception as exc:
+        raise GisError(f"{path}: could not be read as a valid raster file ({exc})") from exc
 
 
 def reproject_vector(gdf, target_epsg: int):
