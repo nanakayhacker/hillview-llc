@@ -11,11 +11,16 @@ pytest.importorskip("plotly")
 
 from core.dashboard import (
     CATEGORICAL,
+    build_cumulative_pits_trend,
+    build_grade_histogram,
     build_grade_trend,
     build_lithology_donut,
+    build_pit_status_bar,
+    build_recovery_significance_donut,
     build_significant_intercepts_3d,
     build_team_spider,
     build_washing_kpi_bar,
+    build_zone_donut,
     render_dashboard_fragments,
 )
 from core.models import IntervalInput, PitHeader
@@ -113,10 +118,64 @@ def test_significant_intercepts_3d_empty_when_nothing_qualifies(repo):
     assert len(fig.data) == 0
 
 
-def test_render_dashboard_fragments_returns_five_html_fragments_without_inlining_plotly(repo):
+def test_render_dashboard_fragments_returns_ten_html_fragments_without_inlining_plotly(repo):
     _seed(repo, "PRN001", "Alice", 0, "GRAVEL", 0.5)
     fragments = render_dashboard_fragments(repo, "Puruni 3 Blocks")
-    assert len(fragments) == 5
+    assert len(fragments) == 10
     for frag in fragments:
         assert "<div" in frag
         assert "plotly-2" not in frag.lower()  # include_plotlyjs=False: no (re-)bundled library source
+
+
+def test_zone_donut_counts_real_logged_metres_by_zone(repo):
+    _seed(repo, "PRN001", "A", 0, "GRAVEL", 0.1)  # ORE (seq1) + SAPROCK (seq2), 1m each -- see _seed()
+    fig = build_zone_donut(repo, "Puruni 3 Blocks")
+    values = dict(zip(fig.data[0].labels, fig.data[0].values))
+    assert values["ORE"] == pytest.approx(1.0)
+    assert values["SAPROCK"] == pytest.approx(1.0)
+
+
+def test_recovery_significance_donut_excludes_unremarked_intervals(repo):
+    repo.add_project("RS", "RS")
+    repo.add_prospect("P", "RS")
+    repo.create_pit(PitHeader(
+        pit_id="RS001", project="RS", prospect="P", max_depth_m=2.0, planned_intervals=2,
+        easting=1, northing=1, rl=1, logger="A", date=dt.date(2026, 1, 1),
+        landform="alluvial", comments="washing completed",
+    ))
+    repo.save_interval(IntervalInput(
+        pit_id="RS001", seq=1, from_m=0, to_m=1, lithology="GRAVEL", color="BR", zone="ORE",
+        headpan_count=80, au_weight_g=0.1, recovery_remarks="Nil / no Au observed|none",
+    ))
+    repo.save_interval(IntervalInput(
+        pit_id="RS001", seq=2, from_m=1, to_m=2, lithology="GRAVEL", color="BR", zone="ORE",
+        headpan_count=80, au_weight_g=0.1, recovery_remarks=None,
+    ))
+    fig = build_recovery_significance_donut(repo, "RS")
+    assert list(fig.data[0].labels) == ["Nil / no Au observed"]
+    assert list(fig.data[0].values) == [1]  # the unremarked interval is excluded, not counted as Nil
+
+
+def test_grade_histogram_counts_real_significant_intercepts(repo):
+    _seed(repo, "PRN001", "Alice", 0, "GRAVEL", 0.5)  # well above the 0.09 cutoff -> one real intercept
+    fig = build_grade_histogram(repo, "Puruni 3 Blocks")
+    assert sum(fig.data[0].x is not None for _ in [0]) == 1  # a real Histogram trace was built
+    assert len(fig.data[0].x) == 1
+
+
+def test_pit_status_bar_reflects_real_pit_status(repo):
+    _seed(repo, "PRN001", "Alice", 0, "GRAVEL", 0.1)
+    _seed(repo, "PRN002", "Alice", 0, "GRAVEL", 0.1)
+    repo.update_pit_header("PRN002", {"comments": "washing completed"})  # no-op write, pit stays "open" by default
+    fig = build_pit_status_bar(repo, "Puruni 3 Blocks")
+    assert dict(zip(fig.data[0].x, fig.data[0].y)) == {"Open": 2}
+
+
+def test_cumulative_pits_trend_is_monotonically_non_decreasing(repo):
+    _seed(repo, "PRN001", "Alice", 0, "GRAVEL", 0.1)
+    _seed(repo, "PRN002", "Alice", 1, "GRAVEL", 0.1)
+    _seed(repo, "PRN003", "Alice", 2, "GRAVEL", 0.1)
+    fig = build_cumulative_pits_trend(repo, "Puruni 3 Blocks")
+    values = list(fig.data[0].y)
+    assert values == [1, 2, 3]
+    assert values == sorted(values)

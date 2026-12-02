@@ -27,7 +27,18 @@
     <option value="washed_volume_m3" {% if pivot_value == "washed_volume_m3" %}selected{% endif %}>Volume washed (m³)</option>
   </select>
 </form>
+{% if request.args.get('from') %}
+<p><a href="{{ url_for('analytics_export_csv', project=project, granularity=granularity, pivot_value=pivot_value, **{'from': request.args.get('from'), 'to': request.args.get('to')}) }}" class="btn-small">Export period + pivot tables as CSV</a></p>
+{% else %}
 <p><a href="{{ url_for('analytics_export_csv', project=project, granularity=granularity, pivot_value=pivot_value) }}" class="btn-small">Export period + pivot tables as CSV</a></p>
+{% endif %}
+
+{% if drill_label %}
+<div class="flash" style="margin-bottom:12px;">
+  Drilled down to <strong>{{ drill_label }}</strong> ({{ granularity_labels[granularity] }}).
+  <a href="{{ url_for('analytics_page', project=project, granularity=granularity) }}">&larr; View full history</a>
+</div>
+{% endif %}
 
 <script src="{{ url_for('static', filename='vendor/plotly.min.js') }}"></script>
 <div class="grid-2">
@@ -70,7 +81,14 @@
     <tr><th>Period</th><th>Pits logged</th><th>% fully assayed</th><th>Avg grade (g/m³)</th><th>Volume washed (m³)</th></tr>
     {% for r in period_rows %}
     <tr>
-      <td>{{ r.period }}</td><td>{{ r.pits_logged }}</td>
+      <td>
+        {% if drill_urls.get(r.period) %}
+          <a href="{{ drill_urls[r.period] }}" title="Drill down into {{ r.period }}">{{ r.period }} &darr;</a>
+        {% else %}
+          {{ r.period }}
+        {% endif %}
+      </td>
+      <td>{{ r.pits_logged }}</td>
       <td>{{ "%.1f"|format(r.pct_fully_assayed) }}%</td>
       <td>{{ "%.4f"|format(r.avg_grade_g_m3) }}</td>
       <td>{{ "%.2f"|format(r.washed_volume_m3) }}</td>

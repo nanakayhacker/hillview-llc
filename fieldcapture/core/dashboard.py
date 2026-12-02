@@ -230,6 +230,164 @@ def build_washing_kpi_bar(repo: Repository, project: str):
     return fig
 
 
+def build_zone_donut(repo: Repository, project: str):
+    """Identity/parts-of-whole, by ZONE rather than lithology --
+    overburden vs ore vs saprock/saprolite share of logged metres,
+    answering "how much of what we logged was actually ore-bearing"
+    directly, which the lithology donut alone doesn't (a GRAVEL
+    interval could be ORE or OVERBURDEN zone)."""
+    import plotly.graph_objects as go
+
+    counts: Counter[str] = Counter()
+    for pit in _project_pits(repo, project):
+        for interval in repo.get_intervals(pit.pit_id):
+            counts[interval.zone] += interval.to_m - interval.from_m
+
+    labels = [k for k, _ in counts.most_common(8)]
+    values = [counts[k] for k in labels]
+    other = sum(v for k, v in counts.items() if k not in labels)
+    if other > 0:
+        labels.append("Other")
+        values.append(other)
+
+    fig = go.Figure(
+        go.Pie(
+            labels=labels, values=values, hole=0.55,
+            marker=dict(colors=list(CATEGORICAL[: len(labels)]), line=dict(color=SURFACE, width=2)),
+            textinfo="label+percent", textfont=dict(color=INK_PRIMARY),
+            hovertemplate="%{label}: %{value:.1f} m logged (%{percent})<extra></extra>",
+        )
+    )
+    total_m = sum(values)
+    fig.add_annotation(text=f"<b>{total_m:,.0f} m</b><br>logged", showarrow=False, font=dict(size=16))
+    fig.update_layout(title=f"{project} -- Zone share of logged metres", **_LAYOUT_DEFAULTS)
+    return fig
+
+
+def build_recovery_significance_donut(repo: Repository, project: str):
+    """Identity/parts-of-whole over Module 1's own Recovery Remarks
+    classification -- what share of logged, remarked intervals fall
+    into each significance bucket (Nil, Traces, Recovered, etc). Each
+    interval's own `recovery_remarks` IS already a canonical id of the
+    shape `"{significance}|{size_classes}"` (`core.remarks_classifier.
+    CanonicalRemark.canonical_id`, set once at capture/bulk-import
+    time), so the significance half is read straight back off it
+    rather than re-classifying raw text here. Intervals with no remark
+    at all are excluded, not forced into "Nil" (a blank remark and an
+    explicit "nil" observation are not the same claim)."""
+    import plotly.graph_objects as go
+
+    counts: Counter[str] = Counter()
+    for pit in _project_pits(repo, project):
+        for interval in repo.get_intervals(pit.pit_id):
+            if interval.recovery_remarks:
+                counts[interval.recovery_remarks.split("|")[0]] += 1
+
+    labels = list(counts.keys())
+    values = [counts[k] for k in labels]
+    fig = go.Figure(
+        go.Pie(
+            labels=labels, values=values, hole=0.55,
+            marker=dict(colors=list(CATEGORICAL[: len(labels)]), line=dict(color=SURFACE, width=2)),
+            textinfo="label+percent", textfont=dict(color=INK_PRIMARY),
+            hovertemplate="%{label}: %{value} interval(s) (%{percent})<extra></extra>",
+        )
+    )
+    fig.add_annotation(text=f"<b>{sum(values)}</b><br>remarked", showarrow=False, font=dict(size=16))
+    fig.update_layout(title=f"{project} -- Recovery significance share", **_LAYOUT_DEFAULTS)
+    return fig
+
+
+def build_grade_histogram(repo: Repository, project: str, n_bins: int = 10):
+    """Distribution, not just a mean: every Module-3 significant
+    intercept's own volume-weighted average grade, binned -- a project
+    whose grade trend line (`build_grade_trend`) looks flat can still
+    hide a bimodal ore-vs-marginal split this histogram shows directly."""
+    import plotly.graph_objects as go
+
+    grades = [
+        ic.average_grade_g_m3
+        for pit in _project_pits(repo, project)
+        for ic in repo.get_intercepts(pit.pit_id)
+    ]
+    fig = go.Figure(
+        go.Histogram(
+            x=grades, nbinsx=n_bins, marker=dict(color=CATEGORICAL[0], line=dict(color=SURFACE, width=1)),
+            hovertemplate="%{x:.3f} g/m³: %{y} intercept(s)<extra></extra>",
+        )
+    )
+    fig.update_layout(
+        title=f"{project} -- Significant intercept grade distribution ({len(grades)} intercepts)",
+        xaxis=dict(title="g/m³", gridcolor=GRIDLINE, linecolor=BASELINE),
+        yaxis=dict(title="Intercepts", gridcolor=GRIDLINE, linecolor=BASELINE, rangemode="tozero"),
+        **_LAYOUT_DEFAULTS,
+    )
+    return fig
+
+
+def build_pit_status_bar(repo: Repository, project: str):
+    """A real-time snapshot, not a time series: how many of this
+    project's own pits are open/complete/locked right now -- the one
+    number a field supervisor wants at a glance that none of the other
+    charts here show (they all look at logged DATA, not pit STATE)."""
+    import plotly.graph_objects as go
+
+    counts = Counter(p.status for p in _project_pits(repo, project))
+    order = ["open", "complete", "locked"]
+    labels = [s.capitalize() for s in order if counts.get(s, 0) > 0] or ["Open"]
+    values = [counts.get(s, 0) for s in order if counts.get(s, 0) > 0] or [0]
+    fig = go.Figure(
+        go.Bar(
+            x=labels, y=values, marker=dict(color=list(CATEGORICAL[: len(labels)])),
+            hovertemplate="%{x}: %{y} pit(s)<extra></extra>",
+        )
+    )
+    fig.update_layout(
+        title=f"{project} -- Pit status snapshot",
+        xaxis=dict(gridcolor=GRIDLINE, linecolor=BASELINE),
+        yaxis=dict(title="Pits", gridcolor=GRIDLINE, linecolor=BASELINE, rangemode="tozero"),
+        **_LAYOUT_DEFAULTS,
+    )
+    return fig
+
+
+def build_cumulative_pits_trend(repo: Repository, project: str):
+    """Complementary to `build_grade_trend`'s per-week view: a running
+    TOTAL of pits logged over time, by week -- the project's own
+    cumulative progress curve, the shape a field supervisor tracking
+    campaign pace actually wants (a flattening curve means the
+    campaign is slowing down, which a per-week bar chart alone doesn't
+    read as clearly)."""
+    import plotly.graph_objects as go
+
+    by_week: Counter[tuple[int, int]] = Counter()
+    for pit in _project_pits(repo, project):
+        by_week[pit.date.isocalendar()[0], pit.date.isocalendar()[1]] += 1
+
+    weeks = sorted(by_week)
+    x_labels = [f"{y}-W{w:02d}" for y, w in weeks]
+    running_total = 0
+    y_values = []
+    for k in weeks:
+        running_total += by_week[k]
+        y_values.append(running_total)
+
+    fig = go.Figure(
+        go.Scatter(
+            x=x_labels, y=y_values, mode="lines+markers", fill="tozeroy",
+            line=dict(color=CATEGORICAL[2], width=2), marker=dict(size=6, color=CATEGORICAL[2]),
+            hovertemplate="%{x}: %{y} pits logged to date<extra></extra>",
+        )
+    )
+    fig.update_layout(
+        title=f"{project} -- Cumulative pits logged",
+        xaxis=dict(title="Week", gridcolor=GRIDLINE, linecolor=BASELINE),
+        yaxis=dict(title="Cumulative pits", gridcolor=GRIDLINE, linecolor=BASELINE, rangemode="tozero"),
+        **_LAYOUT_DEFAULTS,
+    )
+    return fig
+
+
 def build_significant_intercepts_3d(repo: Repository, project: str):
     """Geospatial magnitude in 3D: every significant intercept
     (Module 3's own output, never recomputed here) as a vertical
@@ -299,7 +457,12 @@ def render_dashboard_fragments(repo: Repository, project: str) -> list[str]:
 
     figures = [
         build_lithology_donut(repo, project),
+        build_zone_donut(repo, project),
+        build_recovery_significance_donut(repo, project),
         build_grade_trend(repo, project),
+        build_cumulative_pits_trend(repo, project),
+        build_grade_histogram(repo, project),
+        build_pit_status_bar(repo, project),
         build_team_spider(repo, project),
         build_washing_kpi_bar(repo, project),
         build_significant_intercepts_3d(repo, project),

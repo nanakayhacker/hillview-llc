@@ -81,10 +81,12 @@ from core.time_series import (
     GRANULARITIES,
     GRANULARITY_LABELS,
     METRIC_LABELS,
+    NEXT_FINER,
     aggregate_by_period,
     build_pivot_table,
     compare_consecutive_periods,
     current_period_comparison,
+    period_bounds,
 )
 from core.validation import (
     COMMENTS_OPTIONS,
@@ -1681,6 +1683,17 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
 
     @app.route("/analytics")
     def analytics_page():
+        """The time slicer's own drill-down: `?from=...&to=...` (both
+        ISO dates) scopes every number on this page to one coarser
+        period's own real calendar range -- set by clicking a period
+        row below, never typed by hand, though the URL is a real,
+        bookmarkable/shareable one, same as `live_map_page`'s own
+        `?project=A&project=B` convention. `drill_from`/`drill_label`
+        (the breadcrumb) and a "View full history" link are always
+        shown together with a drilled-down view, so a geologist is
+        never left with no way back up to the overview -- the same
+        "never trap the user" care `drillhole_3d_page`'s own pit-count
+        cap already applies for a different real freeze risk."""
         project = _current_project()
         fragments = render_dashboard_fragments(repo, project) if project else []
 
@@ -1691,12 +1704,35 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         if pivot_value not in ("pits_logged", "washed_volume_m3"):
             pivot_value = "pits_logged"
 
-        period_rows = aggregate_by_period(repo, project, granularity) if project else []
+        date_from = date_to = None
+        drill_label = None
+        try:
+            if request.args.get("from"):
+                date_from = dt.date.fromisoformat(request.args["from"])
+            if request.args.get("to"):
+                date_to = dt.date.fromisoformat(request.args["to"])
+        except ValueError:
+            date_from = date_to = None  # a malformed/hand-edited URL just falls back to the full history, never 500s
+        if date_from and date_to:
+            drill_label = f"{date_from.isoformat()} to {date_to.isoformat()}"
+
+        period_rows = aggregate_by_period(repo, project, granularity, date_from, date_to) if project else []
         comparisons = compare_consecutive_periods(period_rows)
         current_comparisons = current_period_comparison(period_rows)
         pivot_periods, pivot_loggers, pivot_table = (
-            build_pivot_table(repo, project, granularity, value=pivot_value) if project else ([], [], {})
+            build_pivot_table(repo, project, granularity, value=pivot_value, date_from=date_from, date_to=date_to)
+            if project else ([], [], {})
         )
+
+        next_finer = NEXT_FINER[granularity]
+        drill_urls: dict[str, str] = {}
+        if next_finer and project:
+            for row in period_rows:
+                start, end = period_bounds(row.period, granularity)
+                drill_urls[row.period] = url_for(
+                    "analytics_page", project=project, granularity=next_finer,
+                    **{"from": start.isoformat(), "to": end.isoformat()},
+                )
 
         return render_template(
             "analytics.html",
@@ -1705,7 +1741,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             period_rows=period_rows, comparisons=comparisons, current_comparisons=current_comparisons,
             metric_labels=METRIC_LABELS,
             pivot_periods=pivot_periods, pivot_loggers=pivot_loggers, pivot_table=pivot_table,
-            pivot_value=pivot_value,
+            pivot_value=pivot_value, drill_urls=drill_urls, drill_label=drill_label,
         )
 
     @app.route("/analytics/export.csv")
@@ -1725,9 +1761,19 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         pivot_value = request.args.get("pivot_value", "pits_logged")
         if pivot_value not in ("pits_logged", "washed_volume_m3"):
             pivot_value = "pits_logged"
+        date_from = date_to = None
+        try:
+            if request.args.get("from"):
+                date_from = dt.date.fromisoformat(request.args["from"])
+            if request.args.get("to"):
+                date_to = dt.date.fromisoformat(request.args["to"])
+        except ValueError:
+            date_from = date_to = None
 
-        period_rows = aggregate_by_period(repo, project, granularity)
-        pivot_periods, pivot_loggers, pivot_table = build_pivot_table(repo, project, granularity, value=pivot_value)
+        period_rows = aggregate_by_period(repo, project, granularity, date_from, date_to)
+        pivot_periods, pivot_loggers, pivot_table = build_pivot_table(
+            repo, project, granularity, value=pivot_value, date_from=date_from, date_to=date_to
+        )
 
         buf = io.StringIO()
         writer = csv.writer(buf)
