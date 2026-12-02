@@ -159,3 +159,36 @@ def test_blank_and_zero_au_weight_are_both_auto_filled_with_the_placeholder_synt
     assert len(repo.get_intercepts("SYN001")) >= 0  # does not raise; pit is query-able either way
     washed_grade, _, _ = repo.get_pit_aggregates("SYN001")
     assert washed_grade is not None
+
+
+def test_delete_project_pits_removes_everything_and_recomputes_affected_blocks(tmp_path):
+    """The Bulk Import module's own "delete the uploaded data" undo
+    button (Repository.delete_project_pits). A pit assigned to a Module
+    4 block must have that block's own estimate recomputed (or removed
+    entirely, if it loses its only member) exactly the same way the
+    manual capture write path already does -- never a stale estimate
+    left pointing at pits that no longer exist."""
+    from core.models import Block
+
+    repo = Repository(":memory:")
+    repo.add_project("Delete Test Project", "DTP")
+    path = _synthetic_workbook_with_blank_and_zero_au_weight(tmp_path)
+    report = parse_and_import_workbook(repo, path, project_name="Delete Test Project", company="Test Co")
+    assert report.pits_created == 1
+
+    repo.create_block(Block(block_id="BLK1", target_name=None, area_sqm=100.0, density_t_m3=1.5, pit_ids=["SYN001"]))
+    assert repo.get_block_estimate("BLK1") is not None  # a real intercept exists, so this block has a real estimate
+
+    deleted = repo.delete_project_pits("Delete Test Project")
+    assert deleted == 1
+    assert repo.list_pits() == []
+    assert repo.get_pit("SYN001") is None
+    assert repo.get_intervals("SYN001") == []
+    assert repo.get_intercepts("SYN001") == []
+    # the block itself still exists (Area/Density are the geologist's own data), but
+    # with its only member pit gone, it has no estimate left to show.
+    assert repo.get_block("BLK1") is not None
+    assert repo.get_block_estimate("BLK1") is None
+
+    # deleting a project with no pits is a clean no-op, not an error.
+    assert repo.delete_project_pits("Delete Test Project") == 0

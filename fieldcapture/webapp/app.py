@@ -390,10 +390,19 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
     # campaign, and the Au Weight 0.0025 g synthetic-placeholder rule.
     # ------------------------------------------------------------------
 
+    def _project_pit_counts() -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for p in repo.list_pits():
+            counts[p.project] = counts.get(p.project, 0) + 1
+        return counts
+
     @app.route("/bulk-import", methods=["GET", "POST"])
     def bulk_import_page():
         if request.method != "POST":
-            return render_template("bulk_import.html", form={}, projects=[r["name"] for r in repo.list_projects()])
+            return render_template(
+                "bulk_import.html", form={}, projects=[r["name"] for r in repo.list_projects()],
+                pit_counts=_project_pit_counts(),
+            )
 
         project_name = request.form.get("project_name", "").strip()
         company = request.form.get("company", "").strip() or None
@@ -437,6 +446,31 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         if report.total_intervals_rejected:
             flash(f"{report.total_intervals_rejected} interval(s) were rejected by validation -- see the report below.", "error")
         return render_template("bulk_import_result.html", report=report, project_name=project_name)
+
+    @app.route("/bulk-import/delete", methods=["POST"])
+    def bulk_import_delete():
+        """Deletes every pit this (or any other) upload put under one
+        project -- the undo button for a bulk import, per the user's
+        own explicit request. Requires typing the exact project name
+        back as a confirmation (the same "measure twice" pattern this
+        app already uses for an equally destructive action), since this
+        can remove a real field campaign's worth of data in one click
+        and `Repository.delete_project_pits` has no further undo of its
+        own."""
+        project_name = request.form.get("project_name", "").strip()
+        confirm_name = request.form.get("confirm_name", "").strip()
+        if not project_name:
+            flash("No project selected.", "error")
+            return redirect(url_for("bulk_import_page"))
+        if confirm_name != project_name:
+            flash(f"Not deleted: typed confirmation {confirm_name!r} did not match {project_name!r} exactly.", "error")
+            return redirect(url_for("bulk_import_page"))
+        deleted = repo.delete_project_pits(project_name)
+        if deleted:
+            flash(f"Deleted {deleted} pit(s) and all their intervals/intercepts from {project_name!r}.", "success")
+        else:
+            flash(f"{project_name!r} has no pits to delete.", "error")
+        return redirect(url_for("bulk_import_page"))
 
     @app.route("/projects/new", methods=["POST"])
     def project_new():

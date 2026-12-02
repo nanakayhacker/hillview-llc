@@ -486,6 +486,43 @@ class Repository:
         return [self.get_pit(r["pit_id"]) for r in rows]
 
     @_locked
+    def delete_project_pits(self, project_name: str) -> int:
+        """Deletes every pit (and its own intervals/significant
+        intercepts/block assignment) for one project -- the Bulk Import
+        module's own "delete the uploaded data" undo button. Returns
+        the number of pits deleted. The project/company/prospect
+        records themselves are left alone (a project can genuinely
+        exist with zero pits, e.g. freshly initialised); this only ever
+        removes PIT-level data, never silently deletes a project a
+        geologist might still want on record.
+
+        Deletes in FK-safe order (`PRAGMA foreign_keys = ON`): a pit's
+        own intervals/intercepts/block-membership rows first, then the
+        pit itself. Any block that loses member pits this way gets its
+        own estimate recomputed (or removed, if it has none left) via
+        the exact same `_recompute_block` the manual capture write path
+        already uses -- never a stale estimate left behind."""
+        pit_ids = [r["pit_id"] for r in self.conn.execute(
+            "SELECT pit_id FROM pits WHERE project = ?", (project_name,)
+        ).fetchall()]
+        if not pit_ids:
+            return 0
+
+        affected_blocks = {
+            r["block_id"] for pit_id in pit_ids
+            for r in self.conn.execute("SELECT block_id FROM block_pits WHERE pit_id = ?", (pit_id,)).fetchall()
+        }
+        for pit_id in pit_ids:
+            self.conn.execute("DELETE FROM intervals WHERE pit_id = ?", (pit_id,))
+            self.conn.execute("DELETE FROM significant_intercepts WHERE pit_id = ?", (pit_id,))
+            self.conn.execute("DELETE FROM block_pits WHERE pit_id = ?", (pit_id,))
+            self.conn.execute("DELETE FROM pits WHERE pit_id = ?", (pit_id,))
+        self.conn.commit()
+        for block_id in affected_blocks:
+            self._recompute_block(block_id)
+        return len(pit_ids)
+
+    @_locked
     def get_pit_summary(self, pit_id: str) -> PitSummary | None:
         pit = self.get_pit(pit_id)
         if pit is None:
