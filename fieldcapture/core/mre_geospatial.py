@@ -31,7 +31,7 @@ request:
      polygon.
   6. ordinary kriging of each block (25 m max search radius).
   7. the user's explicit dilution (8-12%) and specific-gravity
-     (1.2-1.5 t/m3) conventions, applied per block with metal content
+     (1.2-1.5 t/m³) conventions, applied per block with metal content
      conserved under dilution (diluted volume x diluted grade == raw
      volume x raw grade -- dilution redistributes grade over more
      apparent mass, it does not invent or destroy gold).
@@ -101,7 +101,7 @@ def validate_specific_gravity(value: float) -> None:
     lo, hi = SPECIFIC_GRAVITY_RANGE
     if not (lo <= value <= hi):
         raise ValueError(
-            f"specific gravity must be {lo:g}-{hi:g} t/m3 (auriferous gravel), got {value:g} t/m3"
+            f"specific gravity must be {lo:g}-{hi:g} t/m³ (auriferous gravel), got {value:g} t/m³"
         )
 
 

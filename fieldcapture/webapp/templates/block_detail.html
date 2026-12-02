@@ -9,7 +9,7 @@
     <form method="post" action="{{ url_for('block_params', block_id=block.block_id) }}">
       <div class="field"><label for="area_sqm">Area (sqm)</label>
         <input type="number" step="any" min="0" name="area_sqm" id="area_sqm" value="{{ block.area_sqm }}" required></div>
-      <div class="field"><label for="density_t_m3">Density (t/m3)</label>
+      <div class="field"><label for="density_t_m3">Density (t/m³)</label>
         <input type="number" step="any" min="0" name="density_t_m3" id="density_t_m3" value="{{ block.density_t_m3 }}" required></div>
       <button type="submit">Update</button>
     </form>
@@ -21,7 +21,7 @@
     <table>
       <tr><td>Average Grade (g/m³)</td><td>{{ "%.4f"|format(estimate.average_grade_g_m3) }}</td></tr>
       <tr><td>Average Thickness (m)</td><td>{{ "%.4f"|format(estimate.average_thickness_m) }}</td></tr>
-      <tr><td>Volume (m3)</td><td>{{ "%.2f"|format(estimate.volume_m3) }}</td></tr>
+      <tr><td>Volume (m³)</td><td>{{ "%.2f"|format(estimate.volume_m3) }}</td></tr>
       <tr><td>Tonnage (t)</td><td>{{ "%.2f"|format(estimate.tonnage_t) }}</td></tr>
       <tr><td>Resource (Oz)</td><td>{{ "%.2f"|format(estimate.resource_oz) }}</td></tr>
       <tr><td>90% Recoverable (Oz)</td><td>{{ "%.2f"|format(estimate.recoverable_90pct_oz) }}</td></tr>

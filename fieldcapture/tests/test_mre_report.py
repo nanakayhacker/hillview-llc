@@ -14,6 +14,7 @@ pytest.importorskip("docx")
 pytest.importorskip("reportlab")
 from shapely.geometry import Polygon  # noqa: E402
 
+from core.gis import GisError
 from core.mapping import generate_target_resource_map
 from core.models import GisLayer, IntervalInput, MreTarget, PitHeader
 from core.mre_geospatial import estimate_target
@@ -101,3 +102,23 @@ def test_generate_target_pdf_builds_a_real_pdf_file(estimated_target):
 def test_jorc_disclaimer_is_explicit_about_not_being_compliant_on_its_own():
     assert "NOT" in JORC_DISCLAIMER
     assert "Competent Person" in JORC_DISCLAIMER
+
+
+def test_generate_target_resource_map_raises_a_clean_giserror_when_the_boundary_file_is_unreadable(estimated_target):
+    """Real bug, reported directly: a user could not download a
+    target's report at all. Root cause: `core.mapping._load_layer_gdf`
+    let a raw pyogrio/fiona driver exception escape uncaught whenever
+    the boundary layer's own file failed to read for any reason (moved,
+    deleted, a transient Windows file lock) -- which every caller's own
+    `except (GisError, ImportError)` in webapp/app.py's report/map
+    routes never caught, so the whole download 500'd instead of
+    cleanly flashing an error. Reproduced here directly by pointing the
+    boundary layer at a file that no longer exists."""
+    repo, target, layer, blocks, tmp_path = estimated_target
+    missing_layer = GisLayer(
+        id=layer.id, project=layer.project, purpose=layer.purpose, kind=layer.kind,
+        file_path="no/such/file.shp", display_name=layer.display_name,
+        epsg_code=layer.epsg_code, geometry_type=layer.geometry_type, uploaded_at=layer.uploaded_at,
+    )
+    with pytest.raises(GisError, match="could not be read"):
+        generate_target_resource_map(repo, target, missing_layer, tmp_path, tmp_path / "map.jpg")

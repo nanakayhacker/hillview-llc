@@ -90,6 +90,11 @@ DEFAULT_EXPORTS_DIR = Path(__file__).resolve().parent.parent / "data" / "exports
 # images live alongside the Excel exports, under their own subfolder.
 DEFAULT_LAYERS_DIR = Path(__file__).resolve().parent.parent / "data" / "gis_layers"
 
+# The 3D Drillhole page's own safe default -- see its route's own
+# comment on the real "whole tab freezes, nav becomes unclickable" bug
+# this guards against.
+DRILLHOLE_3D_DEFAULT_PIT_LIMIT = 15
+
 
 def _import_error_message(feature: str, exc: Exception) -> str:
     """The one message every geopandas-dependent route's `except
@@ -587,9 +592,25 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         if project not in projects:
             project = projects[0] if projects else None
         pits_in_project = [p.pit_id for p in repo.list_pits() if p.project == project] if project else []
-        selected_pits = [p for p in request.args.getlist("pit") if p in pits_in_project]
-        if not selected_pits and pits_in_project:
-            selected_pits = pits_in_project  # every pit in the project by default
+        explicitly_chosen = [p for p in request.args.getlist("pit") if p in pits_in_project]
+        # Real bug, reported directly: arriving at this page with no
+        # explicit pit choice used to default to EVERY pit in the
+        # project at once -- for a real project (137 real pits in
+        # Puruni alone), that is hundreds of individual 3D WebGL
+        # traces rendered the instant the page loads, heavy enough to
+        # freeze the whole browser tab, including its own nav bar, so
+        # a geologist landing here had no safe way to click back out
+        # again. Capped to a small, genuinely light-to-render default;
+        # a geologist who wants more explicitly checks them, at their
+        # own informed cost, never forced on page load.
+        truncated = False
+        if explicitly_chosen:
+            selected_pits = explicitly_chosen
+        elif pits_in_project:
+            selected_pits = pits_in_project[:DRILLHOLE_3D_DEFAULT_PIT_LIMIT]
+            truncated = len(pits_in_project) > DRILLHOLE_3D_DEFAULT_PIT_LIMIT
+        else:
+            selected_pits = []
 
         fragment = None
         if selected_pits:
@@ -603,7 +624,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             companies=companies, company=company,
             projects=projects, project=project,
             pits_in_project=pits_in_project, selected_pits=selected_pits,
-            fragment=fragment,
+            fragment=fragment, truncated=truncated, pit_limit=DRILLHOLE_3D_DEFAULT_PIT_LIMIT,
         )
 
     # ------------------------------------------------------------------
@@ -1521,7 +1542,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow([f"{GRANULARITY_LABELS[granularity]} period-by-period -- {project}"])
-        writer.writerow(["Period", "Pits logged", "% fully assayed", "Avg grade (g/m3)", "Volume washed (m3)"])
+        writer.writerow(["Period", "Pits logged", "% fully assayed", "Avg grade (g/m³)", "Volume washed (m³)"])
         for r in period_rows:
             writer.writerow([r.period, r.pits_logged, f"{r.pct_fully_assayed:.1f}", f"{r.avg_grade_g_m3:.4f}", f"{r.washed_volume_m3:.2f}"])
         writer.writerow([])

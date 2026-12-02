@@ -171,12 +171,12 @@ def build_team_spider(repo: Repository, project: str):
     if not metrics:
         return go.Figure()
 
-    axes = ["Pits logged", "% fully assayed", "Avg grade (g/m³)", "Volume washed (m3)"]
+    axes = ["Pits logged", "% fully assayed", "Avg grade (g/m³)", "Volume washed (m³)"]
     raw = {
         "Pits logged": [m.pit_count for m in metrics],
         "% fully assayed": [m.fully_assayed_pct for m in metrics],
         "Avg grade (g/m³)": [m.avg_grade_g_m3 for m in metrics],
-        "Volume washed (m3)": [m.total_volume_m3 for m in metrics],
+        "Volume washed (m³)": [m.total_volume_m3 for m in metrics],
     }
 
     def _norm(values: list[float]) -> list[float]:
@@ -208,7 +208,7 @@ def build_team_spider(repo: Repository, project: str):
 
 
 def build_washing_kpi_bar(repo: Repository, project: str):
-    """Team KPI: total washed volume (sum of Box Volume, m3) per
+    """Team KPI: total washed volume (sum of Box Volume, m³) per
     logger -- a single-series magnitude bar, sorted descending so the
     highest-output logger reads first."""
     import plotly.graph_objects as go
@@ -218,13 +218,13 @@ def build_washing_kpi_bar(repo: Repository, project: str):
         go.Bar(
             x=[m.logger for m in metrics], y=[m.total_volume_m3 for m in metrics],
             marker=dict(color=CATEGORICAL[0]),
-            hovertemplate="%{x}: %{y:.2f} m3 washed<extra></extra>",
+            hovertemplate="%{x}: %{y:.2f} m³ washed<extra></extra>",
         )
     )
     fig.update_layout(
-        title=f"{project} -- Team KPI: total volume washed (m3)",
+        title=f"{project} -- Team KPI: total volume washed (m³)",
         xaxis=dict(gridcolor=GRIDLINE, linecolor=BASELINE),
-        yaxis=dict(title="m3", gridcolor=GRIDLINE, linecolor=BASELINE, rangemode="tozero"),
+        yaxis=dict(title="m³", gridcolor=GRIDLINE, linecolor=BASELINE, rangemode="tozero"),
         **_LAYOUT_DEFAULTS,
     )
     return fig

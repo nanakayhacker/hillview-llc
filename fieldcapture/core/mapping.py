@@ -93,9 +93,26 @@ def classify_grades(
 
 
 def _load_layer_gdf(layer: GisLayer, layers_dir: Path, target_epsg: int):
+    """Reads one catalogued layer for a map/report. Raises `GisError`
+    on ANY read failure, not just a missing CRS -- confirmed as a real
+    bug, not hypothetical: a layer that failed to read for any reason
+    (moved/deleted file, a transient Windows file-sharing lock on a
+    just-extracted shapefile, a corrupt re-save) used to raise the raw
+    pyogrio/fiona driver exception straight out of this function,
+    uncaught by every caller's own `except (GisError, ImportError)`
+    block -- the exact "report/map is not downloadable" symptom a user
+    hit in practice (a plain 500, not a clean error message). The
+    matching fix for the live-map/portfolio/geological-repository
+    `.geojson` endpoints (`webapp/app.py`'s `_read_layer_as_wgs84`)
+    never reached this module's own separate map-generation path."""
     import geopandas as gpd
 
-    gdf = gpd.read_file(layers_dir / layer.file_path)
+    try:
+        gdf = gpd.read_file(layers_dir / layer.file_path)
+    except GisError:
+        raise
+    except Exception as exc:
+        raise GisError(f"layer {layer.display_name!r} could not be read ({exc})") from exc
     if gdf.crs is None:
         raise GisError(f"layer {layer.display_name!r} has no CRS")
     return gdf.to_crs(epsg=target_epsg)

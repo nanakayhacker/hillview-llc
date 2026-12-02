@@ -30,6 +30,13 @@
   {% endif %}
 </form>
 
+{% if truncated %}
+  <div class="flash flash-error" style="margin-bottom:10px;">
+    This project has {{ pits_in_project|length }} pits -- showing the first {{ pit_limit }} by default so this page
+    stays responsive (rendering all of them at once can freeze the tab). Check specific pits above and click
+    "Update" to see others instead.
+  </div>
+{% endif %}
 {% if fragment %}
   <script src="{{ url_for('static', filename='vendor/plotly.min.js') }}"></script>
   <div class="card">{{ fragment | safe }}</div>
