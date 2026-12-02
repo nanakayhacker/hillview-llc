@@ -24,6 +24,7 @@ from pathlib import Path
 
 from flask import Flask, Response, flash, redirect, render_template, request, send_from_directory, url_for
 
+from core.bulk_import import parse_and_import_workbook
 from core.dashboard import render_dashboard_fragments
 from core.drillhole_3d import build_drillhole_3d
 from core.export_excel import export_all
@@ -110,6 +111,36 @@ def _import_error_message(feature: str, exc: Exception) -> str:
         f"{feature} failed to load its geospatial libraries on this Desktop build "
         f"({exc.__class__.__name__}: {exc}) -- this is a packaging bug, not an expected "
         "limitation. Please report this error, including the exact text above."
+    )
+
+
+_VECTOR_GLOB_PRIORITY: tuple[str, ...] = ("*.shp", "*.tab", "*.mif")
+
+
+def _find_extracted_vector_file(extract_dir: Path) -> Path:
+    """Finds the one vector file a zipped upload actually contains, in
+    priority order: an ESRI shapefile's own `.shp` first (the original,
+    still most common case), else a MapInfo native `.tab` bundle, else
+    a MapInfo plain-text `.mif` (its companion `.mid` is expected right
+    alongside it in the same zip -- GDAL's "MapInfo File" driver reads
+    it automatically when both land in the same directory, exactly
+    like `.shp`'s own `.shx`/`.dbf`/`.prj` siblings). Confirmed directly
+    that `core.gis.inspect_vector_file` already reads both `.tab` and
+    `.mif` correctly via GDAL's own MapInfo driver with no changes
+    needed there -- this is the one real gap: this route used to look
+    for `*.shp` only, so a zipped MapInfo file (no `.shp` inside at
+    all) was wrongly rejected as "the uploaded zip has no .shp file in
+    it" even though it was perfectly readable. Raises GisError, the one
+    exception type every upload route already handles, if none of the
+    three are present."""
+    for pattern in _VECTOR_GLOB_PRIORITY:
+        matches = list(extract_dir.glob(pattern))
+        if matches:
+            return matches[0]
+    raise GisError(
+        "the uploaded zip has no .shp, .tab or .mif file in it -- zip a shapefile "
+        "(.shp/.shx/.dbf/.prj), a MapInfo TAB bundle (.tab/.dat/.map/.id), or a MapInfo "
+        "MIF/MID pair (.mif/.mid) together and try again"
     )
 
 
@@ -344,6 +375,64 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             flash(w, "error")
         return redirect(url_for("pit_detail", pit_id=pit.pit_id))
 
+    # ------------------------------------------------------------------
+    # Bulk pit data upload -- a reusable, web-UI-driven generalisation
+    # of the one-off historical import scripts (scripts/import_*_
+    # historical.py). See core/bulk_import.py's own module docstring for
+    # the full design: company/project specified explicitly (never
+    # inferred from the uploaded sheet's own, typo-prone Project/
+    # Prospect columns), idempotent re-upload for an ongoing field
+    # campaign, and the Au Weight 0.0025 g synthetic-placeholder rule.
+    # ------------------------------------------------------------------
+
+    @app.route("/bulk-import", methods=["GET", "POST"])
+    def bulk_import_page():
+        if request.method != "POST":
+            return render_template("bulk_import.html", form={}, projects=[r["name"] for r in repo.list_projects()])
+
+        project_name = request.form.get("project_name", "").strip()
+        company = request.form.get("company", "").strip() or None
+        country = request.form.get("country", "").strip() or None
+        pit_prefix = request.form.get("pit_prefix", "").strip().upper() or None
+        upload = request.files.get("file")
+
+        if not project_name:
+            flash("A project name is required.", "error")
+            return redirect(url_for("bulk_import_page"))
+        if not upload or not upload.filename:
+            flash("No file selected.", "error")
+            return redirect(url_for("bulk_import_page"))
+        if Path(upload.filename).suffix.lower() not in (".xlsx", ".xlsm"):
+            flash(f"Unsupported file type {upload.filename!r} -- upload an Excel workbook (.xlsx).", "error")
+            return redirect(url_for("bulk_import_page"))
+
+        upload_dir = app.exports_dir / "_bulk_import_uploads"
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        saved_path = upload_dir / f"{uuid.uuid4().hex[:8]}_{upload.filename}"
+        upload.save(saved_path)
+
+        try:
+            report = parse_and_import_workbook(
+                repo, saved_path, project_name=project_name, company=company, country=country, pit_prefix=pit_prefix,
+            )
+        except Exception as exc:  # workbook read failures (corrupt file, wrong shape) must never 500 this route
+            flash(f"Could not import that workbook: {exc}", "error")
+            return redirect(url_for("bulk_import_page"))
+
+        if report.project_error:
+            flash(f"Not imported: {report.project_error}", "error")
+            return redirect(url_for("bulk_import_page"))
+
+        flash(
+            f"{project_name!r}: {report.pits_created} pit(s) created, {report.pits_updated} pit(s) updated, "
+            f"{report.total_intervals_imported} interval(s) imported, {report.total_au_weight_autofilled} Au Weight "
+            "value(s) auto-filled with the 0.0025 g placeholder (see docs/BULK_PIT_DATA_IMPORT.md).",
+            "success",
+        )
+        if report.total_intervals_rejected:
+            flash(f"{report.total_intervals_rejected} interval(s) were rejected by validation -- see the report below.", "error")
+        return render_template("bulk_import_result.html", report=report, project_name=project_name)
+
     @app.route("/projects/new", methods=["POST"])
     def project_new():
         next_page = request.form.get("redirect_to")
@@ -565,10 +654,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                 with zipfile.ZipFile(zip_path) as zf:
                     zf.extractall(extract_dir)
                 zip_path.unlink()
-                shp_files = list(extract_dir.glob("*.shp"))
-                if not shp_files:
-                    raise GisError("the uploaded zip has no .shp file in it")
-                file_path = shp_files[0]
+                file_path = _find_extracted_vector_file(extract_dir)
                 info = inspect_vector_file(file_path)
                 kind, geometry_type = "vector", info.geometry_type
                 epsg_code = info.epsg_code
@@ -581,13 +667,17 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                 epsg_code = info.epsg_code
                 rel_path = str(file_path.relative_to(app.layers_dir))
             else:
-                flash(f"Unsupported file type {suffix!r} -- upload a zipped shapefile (.zip) or GeoTIFF (.tif).", "error")
+                flash(
+                    f"Unsupported file type {suffix!r} -- upload a zipped shapefile, MapInfo file (.tab/.mif), "
+                    "or a GeoTIFF (.tif).",
+                    "error",
+                )
                 return redirect(url_for("geology_repository_page", country=country))
         except GisError as exc:
             flash(f"Could not use that file: {exc}", "error")
             return redirect(url_for("geology_repository_page", country=country))
         except zipfile.BadZipFile:
-            flash(f"{upload.filename!r} is not a valid zip file -- zip the .shp/.shx/.dbf/.prj files together and try again.", "error")
+            flash(f"{upload.filename!r} is not a valid zip file -- zip your vector file's own set of associated files (.shp/.shx/.dbf/.prj, or a MapInfo .tab/.mif bundle) together and try again.", "error")
             return redirect(url_for("geology_repository_page", country=country))
         except ImportError as exc:
             flash(_import_error_message("The geological repository", exc), "error")
@@ -1202,10 +1292,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                 with zipfile.ZipFile(zip_path) as zf:
                     zf.extractall(extract_dir)
                 zip_path.unlink()
-                shp_files = list(extract_dir.glob("*.shp"))
-                if not shp_files:
-                    raise GisError("the uploaded zip has no .shp file in it")
-                file_path = shp_files[0]
+                file_path = _find_extracted_vector_file(extract_dir)
                 info = inspect_vector_file(file_path)
                 kind, geometry_type = "vector", info.geometry_type
                 epsg_code = info.epsg_code
@@ -1218,7 +1305,11 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                 epsg_code = info.epsg_code
                 rel_path = str(file_path.relative_to(app.layers_dir))
             else:
-                flash(f"Unsupported file type {suffix!r} -- upload a zipped shapefile (.zip) or GeoTIFF (.tif).", "error")
+                flash(
+                    f"Unsupported file type {suffix!r} -- upload a zipped shapefile, MapInfo file (.tab/.mif), "
+                    "or a GeoTIFF (.tif).",
+                    "error",
+                )
                 return redirect(url_for("gis_page", project=project))
         except GisError as exc:
             flash(f"Could not use that file: {exc}", "error")
@@ -1228,7 +1319,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             # clicking the real Upload button against a malformed file
             # in a real browser and watching it crash uncaught into a
             # raw 500 instead of this clean message.
-            flash(f"{upload.filename!r} is not a valid zip file -- zip the .shp/.shx/.dbf/.prj files together and try again.", "error")
+            flash(f"{upload.filename!r} is not a valid zip file -- zip your vector file's own set of associated files (.shp/.shx/.dbf/.prj, or a MapInfo .tab/.mif bundle) together and try again.", "error")
             return redirect(url_for("gis_page", project=project))
         except ImportError as exc:
             # geopandas/rasterio etc. are Desktop-only (requirements-android.txt

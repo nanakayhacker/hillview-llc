@@ -107,6 +107,64 @@ def test_inspect_vector_file_rejects_mixed_geometry_types(tmp_path):
         inspect_vector_file(path)
 
 
+def test_inspect_vector_file_accepts_a_mix_of_polygon_and_multipolygon(tmp_path):
+    """Real bug, confirmed directly: Polygon and MultiPolygon are the
+    SAME geometry's single- and multi-part forms, not an incompatible
+    mix -- a real-world shapefile with both (e.g. a tenement boundary
+    with a disjoint exclusion area) used to be wrongly rejected by the
+    same "mixed geometry types" check the test above correctly exercises
+    for a genuinely incompatible mix (Point next to LineString)."""
+    gpd = pytest.importorskip("geopandas")
+    from shapely.geometry import MultiPolygon, Polygon
+
+    single = Polygon([(0, 0), (1, 0), (1, 1), (0, 1)])
+    multi = MultiPolygon([
+        Polygon([(10, 10), (11, 10), (11, 11), (10, 11)]),
+        Polygon([(20, 20), (21, 20), (21, 21), (20, 21)]),
+    ])
+    path = tmp_path / "mixed_polygon.shp"
+    gpd.GeoDataFrame({"name": ["a", "b"]}, geometry=[single, multi], crs="EPSG:32621").to_file(path)
+
+    info = inspect_vector_file(path)
+    assert info.feature_count == 2
+    assert info.geometry_type == "Polygon"  # the single-part family name, per every existing caller's expectation
+
+
+def test_inspect_vector_file_accepts_pure_multipolygon(tmp_path):
+    gpd = pytest.importorskip("geopandas")
+    from shapely.geometry import MultiPolygon, Polygon
+
+    multi = MultiPolygon([
+        Polygon([(0, 0), (1, 0), (1, 1), (0, 1)]),
+        Polygon([(10, 10), (11, 10), (11, 11), (10, 11)]),
+    ])
+    path = tmp_path / "pure_multi.shp"
+    gpd.GeoDataFrame({"name": ["a"]}, geometry=[multi], crs="EPSG:32621").to_file(path)
+
+    info = inspect_vector_file(path)
+    assert info.geometry_type == "MultiPolygon"
+
+
+@pytest.mark.parametrize("ext,driver", [("tab", "MapInfo File"), ("mif", "MapInfo File")])
+def test_inspect_vector_file_reads_mapinfo_files(tmp_path, ext, driver):
+    """GDAL's own "MapInfo File" OGR driver handles both the native TAB
+    bundle and the plain-text MIF/MID interchange pair -- confirmed
+    directly that `inspect_vector_file` already reads both correctly
+    with zero code changes needed here; this is a real regression test
+    for that, not a fix."""
+    gpd = pytest.importorskip("geopandas")
+    from shapely.geometry import Polygon
+
+    boundary = Polygon([(229200, 699500), (231700, 700100), (232100, 697600), (229000, 696900)])
+    path = tmp_path / f"boundary.{ext}"
+    gpd.GeoDataFrame({"name": ["b"]}, geometry=[boundary], crs="EPSG:32621").to_file(path, driver=driver)
+
+    info = inspect_vector_file(path)
+    assert info.epsg_code == 32621
+    assert info.geometry_type == "Polygon"
+    assert info.feature_count == 1
+
+
 def test_inspect_raster_file_reads_real_crs_and_extent(tmp_path):
     rasterio = pytest.importorskip("rasterio")
     import numpy as np

@@ -12,9 +12,9 @@ import zipfile
 import pytest
 
 gpd = pytest.importorskip("geopandas")
-from shapely.geometry import Polygon  # noqa: E402
+from shapely.geometry import MultiPolygon, Polygon  # noqa: E402
 
-from core.models import Block, IntervalInput, PitHeader
+from core.models import Block, GisLayer, IntervalInput, PitHeader
 from webapp.app import create_app
 
 
@@ -28,16 +28,25 @@ def app_and_client(tmp_path):
         yield app, c
 
 
-def _zipped_shapefile(tmp_path, name, geometry, epsg=32621):
+def _zipped_vector_file(tmp_path, name, geometries, epsg=32621, driver="ESRI Shapefile", ext="shp"):
+    """Generalises the original `_zipped_shapefile` to any GDAL-backed
+    vector format/driver -- used to build real MapInfo (.tab/.mif)
+    fixtures too, the same way the shapefile ones are built: a real
+    geopandas/fiona write, never a hand-crafted/mocked file."""
     build_dir = tmp_path / f"build_{name}"
     build_dir.mkdir()
-    gpd.GeoDataFrame({"n": [name]}, geometry=[geometry], crs=f"EPSG:{epsg}").to_file(build_dir / f"{name}.shp")
+    gdf = gpd.GeoDataFrame({"n": list(range(len(geometries)))}, geometry=geometries, crs=f"EPSG:{epsg}")
+    gdf.to_file(build_dir / f"{name}.{ext}", driver=driver)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         for f in build_dir.iterdir():
             zf.write(f, f.name)
     buf.seek(0)
     return buf
+
+
+def _zipped_shapefile(tmp_path, name, geometry, epsg=32621):
+    return _zipped_vector_file(tmp_path, name, [geometry], epsg=epsg)
 
 
 def _seed_real_pit(app):
@@ -353,3 +362,126 @@ def test_gis_upload_shows_the_honest_desktop_message_when_geopandas_import_fails
     assert b"isn't available on Android" not in resp.data
     assert b"packaging bug" in resp.data
     assert b"DLL load failed" in resp.data
+
+
+def test_gis_upload_accepts_a_mix_of_polygon_and_multipolygon_features(app_and_client, tmp_path):
+    """Real bug, confirmed directly: a shapefile with a Polygon feature
+    next to a MultiPolygon one (an ordinary real-world situation -- a
+    tenement boundary with a disjoint exclusion area, say) used to be
+    wrongly rejected as "mixed geometry types ... not supported",
+    since `Polygon` and `MultiPolygon` are the same geometry's single-
+    and multi-part forms, not an incompatible mix."""
+    app, client = app_and_client
+    single = Polygon([(229200, 699500), (231700, 700100), (232100, 697600), (229000, 696900)])
+    multi = MultiPolygon([
+        Polygon([(100000, 600000), (100100, 600000), (100100, 600100), (100000, 600100)]),
+        Polygon([(200000, 600000), (200100, 600000), (200100, 600100), (200000, 600100)]),
+    ])
+    zip_buf = _zipped_vector_file(tmp_path, "mixed", [single, multi])
+    resp = client.post(
+        "/gis/upload",
+        data={"project": "ASUNAFU", "purpose": "boundary", "file": (zip_buf, "mixed.zip")},
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+    assert b"Could not use that file" not in resp.data
+    layers = app.repo.list_gis_layers("ASUNAFU")
+    assert len(layers) == 1
+    assert layers[0].geometry_type == "Polygon"
+
+
+def test_gis_upload_accepts_a_zipped_mapinfo_tab_file(app_and_client, tmp_path):
+    """Real gap, confirmed directly: `inspect_vector_file` already reads
+    a MapInfo TAB bundle correctly via GDAL's own "MapInfo File" driver
+    with no changes needed, but the upload route used to look for a
+    `.shp` file inside the extracted zip ONLY, so a zipped TAB bundle
+    (which has no `.shp` at all) was wrongly rejected as "the uploaded
+    zip has no .shp file in it"."""
+    app, client = app_and_client
+    boundary = Polygon([(229200, 699500), (231700, 700100), (232100, 697600), (229000, 696900)])
+    zip_buf = _zipped_vector_file(tmp_path, "tabfile", [boundary], driver="MapInfo File", ext="tab")
+    resp = client.post(
+        "/gis/upload",
+        data={"project": "ASUNAFU", "purpose": "boundary", "file": (zip_buf, "tabfile.zip")},
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+    assert b"Could not use that file" not in resp.data
+    assert b"has no .shp" not in resp.data
+    layers = app.repo.list_gis_layers("ASUNAFU")
+    assert len(layers) == 1
+    assert layers[0].epsg_code == 32621
+    assert layers[0].geometry_type == "Polygon"
+
+
+def test_gis_upload_accepts_a_zipped_mapinfo_mif_file(app_and_client, tmp_path):
+    """The plain-text MIF/MID MapInfo interchange pair, zipped the same
+    way a shapefile's own multi-file set already is."""
+    app, client = app_and_client
+    boundary = Polygon([(229200, 699500), (231700, 700100), (232100, 697600), (229000, 696900)])
+    zip_buf = _zipped_vector_file(tmp_path, "miffile", [boundary], driver="MapInfo File", ext="mif")
+    resp = client.post(
+        "/gis/upload",
+        data={"project": "ASUNAFU", "purpose": "boundary", "file": (zip_buf, "miffile.zip")},
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+    assert b"Could not use that file" not in resp.data
+    layers = app.repo.list_gis_layers("ASUNAFU")
+    assert len(layers) == 1
+    assert layers[0].epsg_code == 32621
+
+
+def test_live_map_geojson_serializes_a_multipolygon_boundary_layer_correctly(app_and_client, tmp_path):
+    """shapely's own `__geo_interface__` (what every GeoJSON-producing
+    route here uses) already serializes MultiPolygon/MultiLineString/
+    MultiPoint geometries correctly natively -- confirmed here with a
+    real two-part boundary, not assumed, since this is what the
+    Leaflet frontend actually renders."""
+    app, client = app_and_client
+    _seed_real_pit(app)
+    app.repo.set_project_epsg_code("Puruni 3 Blocks", 32621)
+
+    multi_boundary = MultiPolygon([
+        Polygon([(229200, 699500), (230000, 699500), (230000, 700100), (229200, 700100)]),
+        Polygon([(230500, 697000), (231700, 697000), (231700, 697600), (230500, 697600)]),
+    ])
+    # Built directly under app.layers_dir so the route can find it at its own stored relative path.
+    real_dir = app.layers_dir / "Puruni 3 Blocks"
+    real_dir.mkdir(parents=True, exist_ok=True)
+    gpd.GeoDataFrame({"n": ["b"]}, geometry=[multi_boundary], crs="EPSG:32621").to_file(real_dir / "boundary.shp")
+    app.repo.add_gis_layer(GisLayer(
+        id=None, project="Puruni 3 Blocks", purpose="boundary", kind="vector",
+        file_path="Puruni 3 Blocks/boundary.shp", display_name="boundary",
+        epsg_code=32621, geometry_type="MultiPolygon", uploaded_at=dt.datetime.now(),
+    ))
+
+    resp = client.get("/map/Puruni 3 Blocks.geojson")
+    assert resp.status_code == 200
+    features = json.loads(resp.data)["features"]
+    boundary_features = [f for f in features if f["properties"].get("layer") == "boundary"]
+    assert len(boundary_features) == 1
+    geom = boundary_features[0]["geometry"]
+    assert geom["type"] == "MultiPolygon"
+    assert len(geom["coordinates"]) == 2  # both disjoint parts present
+
+
+def test_geology_repository_upload_accepts_a_zipped_mapinfo_tab_file(app_and_client, tmp_path):
+    """The same MapInfo-format fix, through the Geological Repository
+    module's own (previously duplicated) upload route."""
+    app, client = app_and_client
+    boundary = Polygon([(0, 0), (1, 0), (1, 1), (0, 1)])
+    zip_buf = _zipped_vector_file(tmp_path, "country_tab", [boundary], driver="MapInfo File", ext="tab")
+    resp = client.post(
+        "/geology-repository/upload",
+        data={"country": "Guyana", "file": (zip_buf, "country_tab.zip")},
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+    assert b"Could not use that file" not in resp.data
+    layers = app.repo.list_country_geology_layers("Guyana")
+    assert len(layers) == 1

@@ -276,14 +276,46 @@ def inspect_vector_file(path: str | Path) -> VectorLayerInfo:
     if gdf.empty:
         raise GisError(f"{path}: contains no features")
     geometry_types = set(gdf.geometry.geom_type.unique())
-    if len(geometry_types) > 1:
+    family = _geometry_family(geometry_types)
+    if family is None:
         raise GisError(f"{path}: mixed geometry types {geometry_types} -- not supported, split into separate files")
     return VectorLayerInfo(
         epsg_code=epsg,
-        geometry_type=next(iter(geometry_types)),
+        geometry_type=family,
         feature_count=len(gdf),
         bounds=tuple(gdf.total_bounds),
     )
+
+
+# A shapefile (or MapInfo file) legitimately mixes a geometry's single-
+# and multi-part forms within one layer -- a tenement boundary with a
+# disjoint exclusion area is an ordinary real-world MultiPolygon next to
+# plain Polygon features in the very same file, not a data error.
+# Confirmed directly: a real geopandas-written shapefile with one
+# Polygon feature and one MultiPolygon feature round-trips as
+# `{"Polygon", "MultiPolygon"}` from `gdf.geometry.geom_type`, which the
+# OLD strict "any mix at all is invalid" check wrongly rejected. Only a
+# genuinely incompatible mix (e.g. Point next to Polygon) still is.
+_GEOMETRY_FAMILIES: tuple[frozenset[str], ...] = (
+    frozenset({"Polygon", "MultiPolygon"}),
+    frozenset({"LineString", "MultiLineString"}),
+    frozenset({"Point", "MultiPoint"}),
+)
+
+
+def _geometry_family(geometry_types: set[str]) -> str | None:
+    """`None` means genuinely incompatible -- caller raises. Otherwise
+    returns the single-part name of the matching family (what every
+    existing caller of `inspect_vector_file`/`GisLayer.geometry_type`
+    already expects, e.g. `"Polygon"`, not `"MultiPolygon"`), even when
+    the file's own features are MultiPolygon, a mix of both, or (same
+    family, already unambiguous) just MultiPolygon alone."""
+    if len(geometry_types) == 1:
+        return next(iter(geometry_types))
+    for family in _GEOMETRY_FAMILIES:
+        if geometry_types <= family:
+            return min(family, key=len)  # the single-part name, e.g. "Polygon"
+    return None
 
 
 def inspect_raster_file(path: str | Path) -> RasterLayerInfo:

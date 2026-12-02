@@ -9,7 +9,7 @@ import datetime as dt
 import pytest
 
 gpd = pytest.importorskip("geopandas")
-from shapely.geometry import LineString, Polygon  # noqa: E402
+from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon  # noqa: E402
 
 from core.gis import GisError
 from core.mapping import classify_grades, generate_pit_grade_map, generate_resource_map
@@ -128,6 +128,66 @@ def test_generate_resource_map_renders_with_real_computed_block_estimate(repo, t
     estimate = repo.get_block_estimate("B1")
     assert estimate is not None  # the real reactive cascade already computed this on create_block
 
+    out = generate_resource_map(repo, "Puruni 3 Blocks", "B1", tmp_path, tmp_path / "resource.png")
+    assert out.exists()
+    assert out.stat().st_size > 1000
+
+
+def test_generate_pit_grade_map_renders_with_a_multipolygon_boundary_layer(repo, tmp_path):
+    """geopandas/matplotlib's own `.plot()` handles MultiPolygon the same
+    as Polygon natively -- confirmed here with a real rendered map and a
+    real MultiPolygon fixture (a disjoint two-part boundary), not just
+    assumed from the library's reputation."""
+    _seed_project(repo)
+    for i in range(1, 4):
+        _seed_pit(repo, f"PRN{i:03d}", 229500 + i * 150, 697000 + i * 80, 0.02 * i)
+
+    boundary = MultiPolygon([
+        Polygon([(229200, 699500), (230000, 699500), (230000, 700100), (229200, 700100)]),
+        Polygon([(230500, 697000), (231700, 697000), (231700, 697600), (230500, 697600)]),
+    ])
+    gpd.GeoDataFrame({"n": ["b"]}, geometry=[boundary], crs="EPSG:32621").to_file(tmp_path / "boundary.shp")
+    repo.add_gis_layer(
+        GisLayer(id=None, project="Puruni 3 Blocks", purpose="boundary", kind="vector",
+                 file_path="boundary.shp", display_name="Boundary", epsg_code=32621,
+                 geometry_type="MultiPolygon", uploaded_at=dt.datetime.now())
+    )
+
+    out = generate_pit_grade_map(repo, "Puruni 3 Blocks", tmp_path, tmp_path / "map.png")
+    assert out.exists()
+    assert out.stat().st_size > 1000
+
+
+def test_generate_resource_map_renders_with_multipolygon_block_and_multilinestring_contours(repo, tmp_path):
+    _seed_project(repo)
+    for i in range(1, 4):
+        _seed_pit(repo, f"PRN{i:03d}", 229500 + i * 150, 697000 + i * 80, 0.15)
+
+    block_poly = MultiPolygon([
+        Polygon([(229400, 696950), (230200, 696950), (230200, 697600), (229400, 697600)]),
+        Polygon([(230400, 697700), (231000, 697700), (231000, 698200), (230400, 698200)]),
+    ])
+    gpd.GeoDataFrame({"b": ["B1"]}, geometry=[block_poly], crs="EPSG:32621").to_file(tmp_path / "block.shp")
+    repo.add_gis_layer(
+        GisLayer(id=None, project="Puruni 3 Blocks", purpose="block", kind="vector", file_path="block.shp",
+                 display_name="Block B1", epsg_code=32621, geometry_type="MultiPolygon",
+                 uploaded_at=dt.datetime.now())
+    )
+    contour = MultiLineString([
+        LineString([(229000, 697000), (230000, 697500)]),
+        LineString([(230500, 697200), (231000, 697000)]),
+    ])
+    gpd.GeoDataFrame({"e": [90]}, geometry=[contour], crs="EPSG:32621").to_file(tmp_path / "contour.shp")
+    repo.add_gis_layer(
+        GisLayer(id=None, project="Puruni 3 Blocks", purpose="contour", kind="vector", file_path="contour.shp",
+                 display_name="Contours", epsg_code=32621, geometry_type="MultiLineString",
+                 uploaded_at=dt.datetime.now())
+    )
+
+    repo.create_block(
+        Block(block_id="B1", target_name=None, area_sqm=50000, density_t_m3=1.5,
+              pit_ids=["PRN001", "PRN002", "PRN003"])
+    )
     out = generate_resource_map(repo, "Puruni 3 Blocks", "B1", tmp_path, tmp_path / "resource.png")
     assert out.exists()
     assert out.stat().st_size > 1000

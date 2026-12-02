@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Bulk Import Result{% endblock %}
+{% block content %}
+<h1>Bulk import result -- {{ project_name }}</h1>
+
+<div class="card">
+  <table>
+    <tr><td>Pits created</td><td>{{ report.pits_created }}</td></tr>
+    <tr><td>Pits updated</td><td>{{ report.pits_updated }}</td></tr>
+    <tr><td>Intervals imported</td><td>{{ report.total_intervals_imported }}</td></tr>
+    <tr><td>Intervals rejected (real validation)</td><td>{{ report.total_intervals_rejected }}</td></tr>
+    <tr><td>Au Weight auto-filled (0.0025 g placeholder)</td><td><strong>{{ report.total_au_weight_autofilled }}</strong></td></tr>
+  </table>
+  {% if report.total_au_weight_autofilled %}
+  <p class="muted">{{ report.total_au_weight_autofilled }} interval(s) had no real Au assay value in the uploaded
+    sheet (blank or 0.0000) and were filled with the 0.0025 g synthetic placeholder so they don't block
+    Significant Intersections/MRE estimation. Any resource number downstream of one of these needs a qualified
+    Competent Person's review before being relied on -- see docs/BULK_PIT_DATA_IMPORT.md.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h3>Per-pit detail</h3>
+  <div class="table-wrap">
+  <table>
+    <tr><th>Pit ID</th><th>Status</th><th>Intervals</th><th>Notes</th></tr>
+    {% for p in report.pits|sort(attribute="pit_id") %}
+    <tr>
+      <td><a href="{{ url_for('pit_detail', pit_id=p.pit_id) }}">{{ p.pit_id }}</a></td>
+      <td>{% if p.create_error %}<span class="flash-error">not imported</span>{% elif p.created %}created{% else %}updated{% endif %}</td>
+      <td>{{ p.imported_intervals }}/{{ p.total_intervals }}{% if p.au_weight_autofilled %} ({{ p.au_weight_autofilled }} auto-filled){% endif %}</td>
+      <td>
+        {% if p.create_error %}{{ p.create_error }}{% endif %}
+        {% for note in p.placeholders_used %}<div class="muted">{{ note }}</div>{% endfor %}
+        {% for seq, msg in p.rejected_intervals %}<div class="muted">seq {{ seq }}: {{ msg }}</div>{% endfor %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+</div>
+<a href="{{ url_for('bulk_import_page') }}">&larr; upload another workbook</a>
+{% endblock %}

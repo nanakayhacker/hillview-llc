@@ -3,8 +3,11 @@
 {% block content %}
 <h1>GIS Maps</h1>
 <p class="muted">Desktop-only (geopandas/rasterio need a native toolchain Android's Chaquopy build doesn't provide
-  -- see docs/GIS_MAPPING.md). Upload a zipped shapefile (.shp + .shx + .dbf + .prj, zipped together) or a GeoTIFF
-  with a real coordinate reference system; nothing here is reprojected or rewritten on disk, ever.</p>
+  -- see docs/GIS_MAPPING.md). Upload a zipped shapefile (.shp + .shx + .dbf + .prj, zipped together), a zipped
+  MapInfo file (.tab + its .dat/.map/.id, or a .mif + .mid pair), or a GeoTIFF, with a real coordinate reference
+  system; nothing here is reprojected or rewritten on disk, ever. A single file can mix Polygon and MultiPolygon
+  features (e.g. a boundary with a disjoint exclusion area) -- only a genuinely incompatible mix of geometry
+  types (e.g. points next to polygons) is rejected.</p>
 
 {% if projects %}
 <div class="card">
@@ -50,7 +53,7 @@
       </select>
     </div>
     <div class="field">
-      <label for="file">File (.zip of a shapefile, or .tif/.tiff)</label>
+      <label for="file">File (.zip of a shapefile or MapInfo .tab/.mif file, or .tif/.tiff)</label>
       <input type="file" name="file" id="file" accept=".zip,.tif,.tiff" required>
     </div>
     <button type="submit">Upload</button>
