@@ -56,6 +56,14 @@ _PURPOSE_STYLE: dict[str, dict] = {
     "other": {"edgecolor": "gray", "facecolor": "none", "linewidth": 0.5, "zorder": 1},
 }
 
+# The same outline colours as `_PURPOSE_STYLE`, re-exposed as a plain,
+# JSON-serialisable mapping -- the live (Leaflet) map's own JS cannot
+# import a Python dict directly, so `webapp/app.py` passes this to the
+# template for the "no attribute looked stylable" fallback case,
+# keeping the live map and the static maps using the SAME colour per
+# purpose rather than two independently-maintained palettes.
+PURPOSE_OUTLINE_COLORS: dict[str, str] = {p: s["edgecolor"] for p, s in _PURPOSE_STYLE.items()}
+
 
 @dataclass(frozen=True)
 class GradeClass:
@@ -92,10 +100,219 @@ def classify_grades(
     return class_indices, classes
 
 
+# A small, visually distinct categorical palette, used whenever an
+# uploaded layer's own attribute column is identified as categorical
+# (a handful of distinct string values) -- kept separate from
+# GRADE_CLASS_COLORS, which is reserved for the grade-specific
+# green->red convention used everywhere grade itself is shown.
+CATEGORICAL_LAYER_COLORS: tuple[str, ...] = (
+    "#1b9e77", "#d95f02", "#7570b3", "#e7298a", "#66a61e", "#e6ab02", "#a6761d", "#666666",
+)
+
+# A bare feature-ID column (whatever the uploading software called it)
+# is unique per feature and categorises nothing -- skipped when
+# looking for a stylable attribute, never offered as "12 categories of
+# the same thing repeated once each".
+_ID_LIKE_FIELD_NAMES = {"fid", "id", "objectid", "gid", "shape_id", "index"}
+
+
+@dataclass(frozen=True)
+class SymbologyEntry:
+    label: str
+    color: str
+
+
+@dataclass(frozen=True)
+class SymbologyPlan:
+    """What `pick_layer_symbology` decided for one layer: a real
+    attribute-driven scheme (`kind` "categorical" or "graduated"), or
+    `kind="fallback"` (no attribute column looked stylable -- the
+    caller uses the existing purpose-based `_PURPOSE_STYLE` colour
+    instead, never nothing). `class_index` has one entry per row of
+    the GeoDataFrame it was computed from, in the SAME row order,
+    indexing into `entries` (-1 for a row whose own value was null) --
+    the same "class index aligned to the data" shape `classify_grades`
+    already returns for pit grades, generalised to an arbitrary
+    attribute column."""
+
+    kind: str  # "categorical" | "graduated" | "fallback"
+    field: str | None
+    entries: list[SymbologyEntry]
+    class_index: list[int]
+
+
+def pick_layer_symbology(gdf) -> SymbologyPlan:
+    """Picks ONE attribute column to symbolise an uploaded layer by --
+    the same idea `classify_grades` already applies to pit grade,
+    generalised to an arbitrary uploaded shapefile/MapInfo file whose
+    attribute schema is not known in advance.
+
+    Heuristic, documented here rather than buried: scans the layer's
+    own attribute columns in their own file order (skipping the
+    geometry column and any bare feature-ID field -- see
+    `_ID_LIKE_FIELD_NAMES`) for the FIRST one that is either:
+
+    - numeric (int/float, not bool) with at least two distinct real
+      values -> GRADUATED, 4 equal-interval classes over its own real
+      min/max. Equal-interval, not `classify_grades`'s own fixed
+      domain-meaningful breaks (0.09 g/m³ etc.), since an arbitrary
+      uploaded attribute's own meaningful breakpoints cannot be known
+      in advance the way grade's can.
+    - text with between 2 and 12 distinct non-null values ->
+      CATEGORICAL, one colour per distinct value, in first-seen order.
+      12 is a practical ceiling: a column with more distinct values
+      than that reads as closer to a free-text/ID field than a real
+      category, and produces an unreadable legend -- skipped in favour
+      of the next candidate column, or the fallback if none qualify.
+
+    Returns `kind="fallback"` (empty entries) if nothing qualifies --
+    the caller is expected to fall back to the existing purpose-based
+    style, never silently render nothing."""
+    import pandas as pd
+
+    if gdf is None or gdf.empty:
+        return SymbologyPlan(kind="fallback", field=None, entries=[], class_index=[])
+
+    geometry_col = gdf.geometry.name
+    for col in gdf.columns:
+        if col == geometry_col or col.strip().lower() in _ID_LIKE_FIELD_NAMES:
+            continue
+        series = gdf[col]
+        non_null = series.dropna()
+        if non_null.empty:
+            continue
+
+        if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
+            values = non_null.astype(float)
+            lo, hi = float(values.min()), float(values.max())
+            if hi <= lo:
+                continue  # every real value identical -- nothing to grade by, try the next column
+            n_classes = 4
+            edges = [lo + (hi - lo) * i / n_classes for i in range(n_classes + 1)]
+            class_index = []
+            for v in series:
+                if pd.isna(v):
+                    class_index.append(-1)
+                    continue
+                v = float(v)
+                idx = n_classes - 1
+                for i in range(n_classes):
+                    if v <= edges[i + 1] or i == n_classes - 1:
+                        idx = i
+                        break
+                class_index.append(idx)
+            entries = [
+                SymbologyEntry(
+                    label=f"{col}: {edges[i]:.2f} - {edges[i + 1]:.2f}",
+                    color=GRADE_CLASS_COLORS[i % len(GRADE_CLASS_COLORS)],
+                )
+                for i in range(n_classes)
+            ]
+            return SymbologyPlan(kind="graduated", field=col, entries=entries, class_index=class_index)
+
+        distinct = list(dict.fromkeys(str(v) for v in non_null))
+        if 2 <= len(distinct) <= 12:
+            color_by_value = {v: CATEGORICAL_LAYER_COLORS[i % len(CATEGORICAL_LAYER_COLORS)] for i, v in enumerate(distinct)}
+            class_index = [distinct.index(str(v)) if pd.notna(v) else -1 for v in series]
+            entries = [SymbologyEntry(label=f"{col}: {v}", color=color_by_value[v]) for v in distinct]
+            return SymbologyPlan(kind="categorical", field=col, entries=entries, class_index=class_index)
+
+    return SymbologyPlan(kind="fallback", field=None, entries=[], class_index=[])
+
+
+def _is_point_family(geometry_type: str | None) -> bool:
+    return geometry_type in ("Point", "MultiPoint")
+
+
+def _is_line_family(geometry_type: str | None) -> bool:
+    return geometry_type in ("LineString", "MultiLineString")
+
+
+def _plot_outline_with_halo(gdf, ax, geometry_type: str | None, color: str, linewidth: float = 1.6, zorder: float = 5.0) -> None:
+    """Draws gdf's own outline with a wide, light 'halo' stroke
+    underneath a narrower, saturated stroke of `color` on top -- keeps
+    a vector layer's outline readable against a visually busy or
+    similarly-coloured satellite basemap/raster/other layer, instead of
+    a single thin line that can disappear against it. Polygon layers
+    get their boundary outlined this way (any fill is a separate plot
+    call by the caller, underneath this one); line layers get the line
+    itself outlined. Point layers are skipped here -- a point marker's
+    own dark edgecolor already gives it enough contrast (verified by
+    looking at the rendered output), and a halo around a small marker
+    reads as visual noise rather than help."""
+    if _is_point_family(geometry_type):
+        return
+    if _is_line_family(geometry_type):
+        gdf.plot(ax=ax, color="white", linewidth=linewidth + 2.2, zorder=zorder - 0.1, capstyle="round")
+        gdf.plot(ax=ax, color=color, linewidth=linewidth, zorder=zorder, capstyle="round")
+    else:  # polygon family (and the "other"/unknown fallback -- treated as area-like)
+        gdf.plot(ax=ax, facecolor="none", edgecolor="white", linewidth=linewidth + 2.2, zorder=zorder - 0.1)
+        gdf.plot(ax=ax, facecolor="none", edgecolor=color, linewidth=linewidth, zorder=zorder)
+
+
+def plot_layer_with_symbology(gdf, ax, layer: GisLayer) -> SymbologyPlan:
+    """The one entry point both the static maps below and (via its own
+    Python-side equivalent for the live map, `pick_layer_symbology`
+    reused directly there) the interactive map use: draws `gdf` with
+    attribute-based fill symbology where a stylable column exists,
+    falling back to the existing purpose-based `_PURPOSE_STYLE`
+    colour otherwise -- and ALWAYS draws the halo-outlined boundary on
+    top, regardless of which fill path was used, so every layer's own
+    outline stays legible against the basemap. Returns the
+    `SymbologyPlan` actually used, so a caller can build a matching
+    legend."""
+    style = _PURPOSE_STYLE.get(layer.purpose, _PURPOSE_STYLE["other"])
+    outline_color = style.get("edgecolor", "black")
+    geometry_type = layer.geometry_type
+    is_point = _is_point_family(geometry_type)
+    base_linewidth = style.get("linewidth", 1.0)
+    base_zorder = style.get("zorder", 1)
+
+    plan = pick_layer_symbology(gdf)
+
+    if plan.kind == "fallback":
+        gdf.plot(ax=ax, **style, label=layer.display_name)
+        if not is_point:
+            _plot_outline_with_halo(gdf, ax, geometry_type, outline_color, linewidth=base_linewidth, zorder=base_zorder + 0.5)
+        return plan
+
+    for i, entry in enumerate(plan.entries):
+        idx = [j for j, c in enumerate(plan.class_index) if c == i]
+        if not idx:
+            continue
+        subset = gdf.iloc[idx]
+        if is_point:
+            subset.plot(
+                ax=ax, color=entry.color, markersize=style.get("markersize", 24),
+                edgecolor="black", linewidth=0.6, zorder=base_zorder + 1, label=entry.label,
+            )
+        else:
+            subset.plot(ax=ax, facecolor=entry.color, edgecolor="none", alpha=style.get("alpha", 0.75), zorder=base_zorder, label=entry.label)
+            _plot_outline_with_halo(subset, ax, geometry_type, outline_color, linewidth=base_linewidth, zorder=base_zorder + 0.5)
+    return plan
+
+
 def _load_layer_gdf(layer: GisLayer, layers_dir: Path, target_epsg: int):
+    """Reads one catalogued layer for a map/report. Raises `GisError`
+    on ANY read failure, not just a missing CRS -- confirmed as a real
+    bug, not hypothetical: a layer that failed to read for any reason
+    (moved/deleted file, a transient Windows file-sharing lock on a
+    just-extracted shapefile, a corrupt re-save) used to raise the raw
+    pyogrio/fiona driver exception straight out of this function,
+    uncaught by every caller's own `except (GisError, ImportError)`
+    block -- the exact "report/map is not downloadable" symptom a user
+    hit in practice (a plain 500, not a clean error message). The
+    matching fix for the live-map/portfolio/geological-repository
+    `.geojson` endpoints (`webapp/app.py`'s `_read_layer_as_wgs84`)
+    never reached this module's own separate map-generation path."""
     import geopandas as gpd
 
-    gdf = gpd.read_file(layers_dir / layer.file_path)
+    try:
+        gdf = gpd.read_file(layers_dir / layer.file_path)
+    except GisError:
+        raise
+    except Exception as exc:
+        raise GisError(f"layer {layer.display_name!r} could not be read ({exc})") from exc
     if gdf.crs is None:
         raise GisError(f"layer {layer.display_name!r} has no CRS")
     return gdf.to_crs(epsg=target_epsg)
@@ -167,13 +384,12 @@ def generate_pit_grade_map(
     fig, ax = plt.subplots(figsize=(10, 10))
 
     for layer in layers:
-        style = _PURPOSE_STYLE.get(layer.purpose, _PURPOSE_STYLE["other"])
         if layer.kind == "raster":
             with rasterio.open(layers_dir / layer.file_path) as src:
                 rasterio.plot.show(src, ax=ax)
         else:
             gdf = _load_layer_gdf(layer, layers_dir, target_epsg)
-            gdf.plot(ax=ax, **style, label=layer.display_name)
+            plot_layer_with_symbology(gdf, ax, layer)
 
     pit_grades: list[tuple] = []
     for p in repo.list_pits():
@@ -240,8 +456,9 @@ def generate_target_resource_map(
 
     boundary_gdf = _load_layer_gdf(boundary_layer, layers_dir, target_epsg)
     boundary_gdf.plot(ax=ax, facecolor="none", edgecolor="magenta", linewidth=1.8, zorder=5, label="Target boundary")
+    _plot_outline_with_halo(boundary_gdf, ax, boundary_layer.geometry_type, "magenta", linewidth=1.8, zorder=5.5)
 
-    half = 10.0  # BLOCK_SIZE_M / 2, kept a local literal to avoid a core/mapping<->core/mre_geospatial import
+    half = target.block_size_m / 2  # block size is now an editable per-target setting, not a fixed constant
     grades = [b.diluted_grade_g_m3 for b in blocks]
     class_idx, classes = classify_grades(grades, DEFAULT_GRADE_BREAKS_G_M3)
     squares = [box(b.block_x - half, b.block_y - half, b.block_x + half, b.block_y + half) for b in blocks]
@@ -314,11 +531,14 @@ def generate_resource_map(
     fig, ax = plt.subplots(figsize=(10, 10))
 
     for layer in contour_layers:
-        _load_layer_gdf(layer, layers_dir, target_epsg).plot(ax=ax, **_PURPOSE_STYLE["contour"])
+        contour_gdf = _load_layer_gdf(layer, layers_dir, target_epsg)
+        contour_gdf.plot(ax=ax, **_PURPOSE_STYLE["contour"])
+        _plot_outline_with_halo(contour_gdf, ax, layer.geometry_type, _PURPOSE_STYLE["contour"]["edgecolor"], linewidth=_PURPOSE_STYLE["contour"]["linewidth"], zorder=_PURPOSE_STYLE["contour"]["zorder"] + 0.5)
     for layer in block_layers:
         gdf = _load_layer_gdf(layer, layers_dir, target_epsg)
         label = f"{block_id}: {estimate.average_grade_g_m3:.3f} g/m³" if estimate else block_id
         gdf.plot(ax=ax, facecolor="#fdd49e", edgecolor="black", linewidth=1.0, alpha=0.6, label=label)
+        _plot_outline_with_halo(gdf, ax, layer.geometry_type, "black", linewidth=1.0, zorder=3.5)
 
     member_pits = [repo.get_pit(pid) for pid in block.pit_ids]
     member_pits = [p for p in member_pits if p is not None]

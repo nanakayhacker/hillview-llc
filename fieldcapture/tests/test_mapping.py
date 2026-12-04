@@ -12,7 +12,13 @@ gpd = pytest.importorskip("geopandas")
 from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon  # noqa: E402
 
 from core.gis import GisError
-from core.mapping import classify_grades, generate_pit_grade_map, generate_resource_map
+from core.mapping import (
+    PURPOSE_OUTLINE_COLORS,
+    classify_grades,
+    generate_pit_grade_map,
+    generate_resource_map,
+    pick_layer_symbology,
+)
 from core.models import Block, GisLayer, IntervalInput, PitHeader
 from db.repository import Repository
 
@@ -57,6 +63,92 @@ def test_classify_grades_matches_real_reference_legend_style():
     assert [c.count for c in classes] == [3, 1, 1, 1]
     assert classes[0].label.startswith("0.00 - 0.09")
     assert "(3)" in classes[0].label
+
+
+def test_pick_layer_symbology_prefers_the_first_real_categorical_column():
+    """Real geopandas-built fixture, not mocked -- a geology layer with
+    an ID-like column (skipped) and a real lithology column (picked),
+    2 distinct values within the 2-12 categorical window."""
+    gdf = gpd.GeoDataFrame(
+        {"OBJECTID": [1, 2, 3], "LITHOLOGY": ["GRAVEL", "CLAY", "GRAVEL"]},
+        geometry=[Polygon([(0, 0), (1, 0), (1, 1), (0, 1)])] * 3,
+        crs="EPSG:32621",
+    )
+    plan = pick_layer_symbology(gdf)
+    assert plan.kind == "categorical"
+    assert plan.field == "LITHOLOGY"
+    assert len(plan.entries) == 2
+    assert plan.class_index[0] == plan.class_index[2]  # both GRAVEL rows share a colour
+    assert plan.class_index[1] != plan.class_index[0]
+
+
+def test_pick_layer_symbology_graduates_a_real_numeric_column():
+    gdf = gpd.GeoDataFrame(
+        {"ELEV_M": [10.0, 55.0, 32.5]},
+        geometry=[Polygon([(0, 0), (1, 0), (1, 1), (0, 1)])] * 3,
+        crs="EPSG:32621",
+    )
+    plan = pick_layer_symbology(gdf)
+    assert plan.kind == "graduated"
+    assert plan.field == "ELEV_M"
+    assert len(plan.entries) == 4
+    assert plan.class_index[0] == 0  # the lowest real value lands in the lowest class
+    assert plan.class_index[1] == 3  # the highest real value lands in the highest class
+
+
+def test_pick_layer_symbology_falls_back_when_only_id_like_columns_exist():
+    gdf = gpd.GeoDataFrame(
+        {"FID": [1, 2]}, geometry=[Polygon([(0, 0), (1, 0), (1, 1), (0, 1)])] * 2, crs="EPSG:32621",
+    )
+    plan = pick_layer_symbology(gdf)
+    assert plan.kind == "fallback"
+    assert plan.entries == []
+
+
+def test_pick_layer_symbology_falls_back_on_too_many_distinct_categories():
+    """13 distinct strings reads as closer to a free-text/ID field than
+    a real category -- the fallback (purpose-based) colour is used
+    instead of an unreadable 13-entry legend."""
+    gdf = gpd.GeoDataFrame(
+        {"NOTE": [f"unique-{i}" for i in range(13)]},
+        geometry=[Polygon([(i, 0), (i + 1, 0), (i + 1, 1), (i, 1)]) for i in range(13)],
+        crs="EPSG:32621",
+    )
+    plan = pick_layer_symbology(gdf)
+    assert plan.kind == "fallback"
+
+
+def test_purpose_outline_colors_cover_every_known_purpose():
+    for purpose in ("boundary", "geology", "contour", "block", "other"):
+        assert purpose in PURPOSE_OUTLINE_COLORS
+
+
+def test_generate_pit_grade_map_renders_with_a_real_categorical_geology_layer(repo, tmp_path):
+    """Exercises the new attribute-based fill path end to end: a real
+    geology layer with a real LITHOLOGY column renders without raising,
+    producing a non-trivial image -- not just the old single-colour
+    purpose fallback."""
+    _seed_project(repo)
+    _seed_pit(repo, "PRN001", 230000, 697000, 0.1)
+
+    gdf = gpd.GeoDataFrame(
+        {"LITHOLOGY": ["GRAVEL", "CLAY"]},
+        geometry=[
+            Polygon([(229000, 696800), (229800, 696800), (229800, 697600), (229000, 697600)]),
+            Polygon([(230200, 696800), (231000, 696800), (231000, 697600), (230200, 697600)]),
+        ],
+        crs="EPSG:32621",
+    )
+    gdf.to_file(tmp_path / "geology.shp")
+    repo.add_gis_layer(
+        GisLayer(id=None, project="Puruni 3 Blocks", purpose="geology", kind="vector",
+                 file_path="geology.shp", display_name="Geology", epsg_code=32621,
+                 geometry_type="Polygon", uploaded_at=dt.datetime.now())
+    )
+
+    out = generate_pit_grade_map(repo, "Puruni 3 Blocks", tmp_path, tmp_path / "map.png")
+    assert out.exists()
+    assert out.stat().st_size > 1000
 
 
 def test_generate_pit_grade_map_requires_epsg_code(repo, tmp_path):

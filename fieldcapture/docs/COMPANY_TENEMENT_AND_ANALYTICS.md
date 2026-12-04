@@ -154,6 +154,69 @@ here excludes a completed project from its own comparisons -- a
 completed project simply gets no new pits, so its own numbers stop
 changing on their own, with no separate stop switch to build.
 
+### Real drill-down (day/week/month/quarter), and five more charts
+
+Direct user request: "allow me to transcend deep down into day
+specifics, week specifics, month specifics and quarterly specifics."
+Before this, the time slicer could only show ONE flat granularity at a
+time over the project's whole history -- `aggregate_by_period` already
+supported being called with any granularity for any date range in
+principle, but nothing in `/analytics` ever did that; there was no
+actual drill-down *interaction*.
+
+Now it does: each row in the period-by-period table is a real link
+(`core.time_series.period_bounds` converts a period label like
+`"2026-Q1"` back into its own real calendar start/end dates) to the
+SAME chart at the next finer granularity
+(`core.time_series.NEXT_FINER`: year -> quarter -> month -> week ->
+day), scoped to exactly that period's own date range via two new
+optional `date_from`/`date_to` parameters on `aggregate_by_period` and
+`build_pivot_table`. The drilled-down view is a real, bookmarkable URL
+(`/analytics?granularity=week&from=2026-01-01&to=2026-03-31`), matching
+this app's own existing convention for server-rendered state via query
+params (`live_map_page`'s `?project=A&project=B`,
+`drillhole_3d_page`'s `?company=...&project=...&pit=...`) rather than
+client-side-only state that vanishes on refresh. A breadcrumb
+("Drilled down to 2026-01-01 to 2026-03-31") with a "View full
+history" link is always shown alongside a drilled-down view, so a
+geologist is never left with no way back up to the overview -- the
+same "never trap the user on a page" care this session already applied
+to the 3D Drillhole page's own pit-count cap (see `docs/ANDROID_APP.md`
+-- a different real freeze risk, same underlying principle). A
+malformed/hand-edited date in the URL falls back to the full history
+rather than crashing the page.
+
+Five new charts were added to the existing five (`core/dashboard.py`),
+all built from numbers this app already computes correctly elsewhere
+-- no new arithmetic invented at the display layer:
+- **Zone share of logged metres** (`build_zone_donut`) -- overburden
+  vs. ore vs. saprock/saprolite, answering "how much of what we logged
+  was actually ore-bearing" directly (a GRAVEL interval's own
+  LITHOLOGY alone doesn't say this -- it could be ORE or OVERBURDEN
+  zone).
+- **Recovery significance share** (`build_recovery_significance_donut`)
+  -- reads the significance half straight back off each interval's own
+  already-stored `recovery_remarks` canonical id (`"{significance}|
+  {size_classes}"`, set once at capture/bulk-import time), never
+  re-classifying raw text. Intervals with no remark at all are
+  excluded, not folded into "Nil" -- a blank remark and an explicit nil
+  observation are not the same claim.
+- **Significant intercept grade distribution** (`build_grade_histogram`)
+  -- every Module 3 intercept's own grade, binned; a project whose
+  grade trend line looks flat can still hide a bimodal ore-vs-marginal
+  split this shows directly.
+- **Pit status snapshot** (`build_pit_status_bar`) -- a real-time count
+  of open/complete/locked pits right now, the one number the other
+  charts (all of which look at logged DATA, not pit STATE) don't show.
+- **Cumulative pits logged** (`build_cumulative_pits_trend`) --
+  complementary to the existing per-week grade trend: a running total
+  by week, the shape that actually reads as "is the campaign slowing
+  down," which a per-period bar chart alone doesn't show as clearly.
+
+`render_dashboard_fragments` now returns 10 fragments, not 5 --
+`tests/test_dashboard.py`'s own fragment-count test is updated to
+match.
+
 ## Tenement portfolio: stage-colored map, boundary overlay
 
 `/portfolio`: pick a company, see every one of its projects grouped by

@@ -16,11 +16,16 @@ from core.models import GisLayer, IntervalInput, MreTarget, PitHeader
 from core.mre_geospatial import (
     BLOCK_SIZE_M,
     estimate_target,
+    export_target_blocks_shapefile,
     generate_block_grid,
     pits_in_boundary,
     samples_from_pits,
+    validate_block_size_m,
     validate_dilution_pct,
+    validate_ga_config,
+    validate_max_search_radius_m,
     validate_specific_gravity,
+    validate_variogram_model_choice,
 )
 from db.repository import Repository
 
@@ -192,3 +197,172 @@ def test_validate_dilution_pct_rejects_outside_8_to_12_percent(value):
 def test_validate_specific_gravity_rejects_outside_1_2_to_1_5(value):
     with pytest.raises(ValueError, match="1.2-1.5"):
         validate_specific_gravity(value)
+
+
+def test_validate_variogram_model_choice_rejects_an_unknown_model():
+    validate_variogram_model_choice("exponential")  # a real choice does not raise
+    with pytest.raises(ValueError, match="spherical"):
+        validate_variogram_model_choice("linear")
+
+
+@pytest.mark.parametrize("value", [4.9, 100.1])
+def test_validate_block_size_m_rejects_outside_its_sane_bound(value):
+    with pytest.raises(ValueError, match="5-100"):
+        validate_block_size_m(value)
+
+
+@pytest.mark.parametrize("value", [4.9, 200.1])
+def test_validate_max_search_radius_m_rejects_outside_its_sane_bound(value):
+    with pytest.raises(ValueError, match="5-200"):
+        validate_max_search_radius_m(value)
+
+
+def test_validate_ga_config_rejects_an_unreasonable_population_or_generations():
+    validate_ga_config(40, 60)  # the real default does not raise
+    with pytest.raises(ValueError, match="10-500"):
+        validate_ga_config(5, 60)
+    with pytest.raises(ValueError, match="10-500"):
+        validate_ga_config(40, 5000)
+
+
+def _dense_pit_coords(n: int = 15) -> list[tuple[str, float, float]]:
+    return [(f"PRN{i:03d}", 500010 + (i % 5) * 20, 6000010 + (i // 5) * 20) for i in range(1, n + 1)]
+
+
+def test_estimate_target_uses_the_targets_own_stored_parameters_by_default(tmp_path):
+    """The whole point of making these editable: a target's own stored
+    `variogram_model_choice`/`block_size_m`/etc are what actually gets
+    used when `estimate_target` is called with no explicit overrides --
+    exactly how the real webapp route calls it."""
+    repo = _repo_with_pits(tmp_path, _dense_pit_coords())
+    layer = _boundary_layer(tmp_path)
+    layer_id = repo.add_gis_layer(layer)
+    repo.create_mre_target(target := MreTarget(
+        target_id="TGT1", project="Puruni 3 Blocks", boundary_layer_id=layer_id,
+        dilution_pct=10.0, specific_gravity=1.35, created_at=dt.datetime.now(),
+        variogram_model_choice="exponential", block_size_m=50.0, max_search_radius_m=25.0,
+    ))
+
+    result = estimate_target(repo, target, layer, tmp_path)
+    assert result.variogram.model == "exponential"
+    # 100m boundary / 50m blocks -> a 2x2 grid of candidate centres (<= 4 blocks),
+    # a real, observably different outcome from the 20m default's up-to-25 blocks.
+    assert len(result.blocks) <= 4
+
+
+def test_estimate_target_explicit_overrides_win_over_the_targets_own_stored_parameters(tmp_path):
+    repo = _repo_with_pits(tmp_path, _dense_pit_coords())
+    layer = _boundary_layer(tmp_path)
+    layer_id = repo.add_gis_layer(layer)
+    repo.create_mre_target(target := MreTarget(
+        target_id="TGT1", project="Puruni 3 Blocks", boundary_layer_id=layer_id,
+        dilution_pct=10.0, specific_gravity=1.35, created_at=dt.datetime.now(),
+        variogram_model_choice="spherical", block_size_m=20.0, max_search_radius_m=25.0,
+    ))
+
+    result = estimate_target(repo, target, layer, tmp_path, model_name="gaussian", block_size_m=50.0)
+    assert result.variogram.model == "gaussian"
+    assert len(result.blocks) <= 4
+
+
+def test_export_target_blocks_shapefile_round_trips_a_real_square_polygon_block_model(tmp_path):
+    repo = _repo_with_pits(tmp_path, _dense_pit_coords())
+    layer = _boundary_layer(tmp_path)
+    layer_id = repo.add_gis_layer(layer)
+    repo.create_mre_target(target := MreTarget(
+        target_id="TGT1", project="Puruni 3 Blocks", boundary_layer_id=layer_id,
+        dilution_pct=10.0, specific_gravity=1.35, created_at=dt.datetime.now(),
+    ))
+    result = estimate_target(repo, target, layer, tmp_path)
+    repo.save_target_estimation("TGT1", result.variogram, result.blocks)
+    stored_target = repo.get_mre_target("TGT1")
+
+    zip_path = export_target_blocks_shapefile(repo, stored_target, tmp_path, tmp_path / "out")
+    assert zip_path.exists()
+    assert zip_path.suffix == ".zip"
+
+    import zipfile
+
+    with zipfile.ZipFile(zip_path) as zf:
+        names = zf.namelist()
+        assert any(n.endswith(".shp") for n in names)
+        assert any(n.endswith(".shx") for n in names)
+        assert any(n.endswith(".dbf") for n in names)
+        assert any(n.endswith(".prj") for n in names)
+        zf.extractall(tmp_path / "extracted")
+
+    shp_files = list((tmp_path / "extracted").glob("*.shp"))
+    assert len(shp_files) == 1
+    read_back = gpd.read_file(shp_files[0])
+    expected_blocks = repo.get_mre_target_blocks("TGT1")
+    assert len(read_back) == len(expected_blocks)
+    assert read_back.crs.to_epsg() == EPSG
+
+    # every feature is a real BLOCK_SIZE_M x BLOCK_SIZE_M square.
+    for geom in read_back.geometry:
+        assert geom.geom_type == "Polygon"
+        assert geom.area == pytest.approx(BLOCK_SIZE_M ** 2, rel=1e-6)
+
+    # attributes round-trip real values, not placeholders.
+    first = expected_blocks[0]
+    match = read_back[read_back["target_id"] == "TGT1"].iloc[0]
+    assert match["n_samples"] in {b.n_samples_used for b in expected_blocks}
+    assert match["class"] in {"Measured", "Indicated", "Inferred"}
+
+
+def test_mre_targets_table_migrates_cleanly_from_the_old_pre_editable_params_schema(tmp_path):
+    """A real on-disk database created BEFORE this feature existed has
+    an `mre_targets` table with none of the five new editable-parameter
+    columns. `Repository.__init__`'s own `_migrate_existing_tables`
+    must add them (with the same defaults a fresh database gets from
+    schema.sql) without losing any existing row, never raising on an
+    old on-device database."""
+    import sqlite3
+
+    db_path = tmp_path / "old_style.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """CREATE TABLE mre_targets (
+               target_id         TEXT PRIMARY KEY,
+               project           TEXT NOT NULL,
+               boundary_layer_id INTEGER NOT NULL,
+               dilution_pct      REAL NOT NULL,
+               specific_gravity  REAL NOT NULL,
+               variogram_model   TEXT,
+               nugget            REAL,
+               sill              REAL,
+               range_m           REAL,
+               anisotropy_ratio  REAL,
+               azimuth_deg       REAL,
+               created_at        TEXT NOT NULL,
+               estimated_at      TEXT
+           )"""
+    )
+    conn.execute(
+        "INSERT INTO mre_targets (target_id, project, boundary_layer_id, dilution_pct, specific_gravity, created_at) "
+        "VALUES ('OLD1', 'Some Project', 1, 10.0, 1.35, '2026-01-01T00:00:00')"
+    )
+    conn.commit()
+    conn.close()
+
+    repo = Repository(str(db_path))
+    target = repo.get_mre_target("OLD1")
+    assert target is not None  # the pre-existing row survived the migration
+    assert target.target_id == "OLD1"
+    assert target.variogram_model_choice == "spherical"
+    assert target.block_size_m == 20.0
+    assert target.max_search_radius_m == 25.0
+    assert target.ga_population_size == 40
+    assert target.ga_generations == 60
+
+
+def test_export_target_blocks_shapefile_raises_when_the_target_has_not_been_estimated(tmp_path):
+    repo = _repo_with_pits(tmp_path, [("PRN001", 500050, 6000050)])
+    layer = _boundary_layer(tmp_path)
+    layer_id = repo.add_gis_layer(layer)
+    repo.create_mre_target(target := MreTarget(
+        target_id="TGT1", project="Puruni 3 Blocks", boundary_layer_id=layer_id,
+        dilution_pct=10.0, specific_gravity=1.35, created_at=dt.datetime.now(),
+    ))
+    with pytest.raises(GisError, match="not been estimated yet"):
+        export_target_blocks_shapefile(repo, target, tmp_path, tmp_path / "out")

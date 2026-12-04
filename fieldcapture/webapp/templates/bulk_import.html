@@ -34,4 +34,33 @@
   <button type="submit">Upload and import</button>
 </form>
 </div>
+
+{% if pit_counts %}
+<div class="card">
+  <h3>Delete previously uploaded data</h3>
+  <p class="muted">Removes every pit (and its own intervals/significant intercepts/block assignment) for one
+    project -- never the project/company record itself. Type the project name exactly to confirm; this cannot be
+    undone.</p>
+  <div class="table-wrap">
+  <table>
+    <tr><th>Project</th><th>Pits</th><th></th></tr>
+    {% for project_name, count in pit_counts.items()|sort %}
+    <tr>
+      <td>{{ project_name }}</td>
+      <td>{{ count }}</td>
+      <td>
+        <form method="post" action="{{ url_for('bulk_import_delete') }}" class="inline-form"
+              onsubmit="return confirm('Permanently delete all ' + {{ count|tojson }} + ' pit(s) under {{ project_name|tojson }}? This cannot be undone.');">
+          <input type="hidden" name="project_name" value="{{ project_name }}">
+          <input type="text" name="confirm_name" placeholder="Type {{ project_name }} to confirm" required
+                 style="width:220px;">
+          <button type="submit" class="btn-small btn-secondary">Delete</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+</div>
+{% endif %}
 {% endblock %}

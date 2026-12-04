@@ -24,6 +24,8 @@ new dependency and no new platform-verification gap.
 """
 from __future__ import annotations
 
+import calendar
+import datetime as dt
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Literal
@@ -35,6 +37,14 @@ Granularity = Literal["day", "week", "month", "quarter", "year"]
 GRANULARITIES: tuple[Granularity, ...] = ("day", "week", "month", "quarter", "year")
 GRANULARITY_LABELS: dict[Granularity, str] = {
     "day": "Daily", "week": "Weekly", "month": "Monthly", "quarter": "Quarterly", "year": "Yearly",
+}
+
+# Coarse -> fine, for the Analytics page's own drill-down links ("click a
+# quarter's own row to see that quarter's own weeks"). `None` at "day"
+# means there is nothing finer to drill into -- the UI's own stopping
+# point, not an error.
+NEXT_FINER: dict[Granularity, Granularity | None] = {
+    "year": "quarter", "quarter": "month", "month": "week", "week": "day", "day": None,
 }
 
 METRICS = ("pits_logged", "pct_fully_assayed", "avg_grade_g_m3", "washed_volume_m3")
@@ -66,6 +76,37 @@ def period_key(date, granularity: Granularity) -> str:
     raise ValueError(f"unknown granularity {granularity!r}")
 
 
+def period_bounds(period: str, granularity: Granularity) -> tuple[dt.date, dt.date]:
+    """The inclusive (start, end) real calendar dates a `period_key`
+    label covers -- the Analytics page's own drill-down links use this
+    to scope a finer-granularity view to exactly the coarser period a
+    geologist clicked (e.g. "2026-Q1" -> Jan 1 to Mar 31), not a
+    client-side guess."""
+    if granularity == "day":
+        d = dt.date.fromisoformat(period)
+        return d, d
+    if granularity == "week":
+        year_s, week_s = period.split("-W")
+        start = dt.date.fromisocalendar(int(year_s), int(week_s), 1)
+        return start, start + dt.timedelta(days=6)
+    if granularity == "month":
+        year_s, month_s = period.split("-")
+        year, month = int(year_s), int(month_s)
+        last_day = calendar.monthrange(year, month)[1]
+        return dt.date(year, month, 1), dt.date(year, month, last_day)
+    if granularity == "quarter":
+        year_s, q_s = period.split("-Q")
+        year, q = int(year_s), int(q_s)
+        start_month = (q - 1) * 3 + 1
+        end_month = start_month + 2
+        last_day = calendar.monthrange(year, end_month)[1]
+        return dt.date(year, start_month, 1), dt.date(year, end_month, last_day)
+    if granularity == "year":
+        year = int(period)
+        return dt.date(year, 1, 1), dt.date(year, 12, 31)
+    raise ValueError(f"unknown granularity {granularity!r}")
+
+
 @dataclass(frozen=True)
 class PeriodMetrics:
     period: str
@@ -75,18 +116,30 @@ class PeriodMetrics:
     washed_volume_m3: float
 
 
-def _project_pits(repo: Repository, project: str):
-    return [p for p in repo.list_pits() if p.project == project]
+def _project_pits(repo: Repository, project: str, date_from: dt.date | None = None, date_to: dt.date | None = None):
+    pits = [p for p in repo.list_pits() if p.project == project]
+    if date_from is not None:
+        pits = [p for p in pits if p.date >= date_from]
+    if date_to is not None:
+        pits = [p for p in pits if p.date <= date_to]
+    return pits
 
 
-def aggregate_by_period(repo: Repository, project: str, granularity: Granularity) -> list[PeriodMetrics]:
+def aggregate_by_period(
+    repo: Repository, project: str, granularity: Granularity,
+    date_from: dt.date | None = None, date_to: dt.date | None = None,
+) -> list[PeriodMetrics]:
     """One row per period that has at least one logged pit, in
     chronological order. Every number here is recomputed from the
     current state of the database on every call -- there is no cached
     "last generated" report to go stale, the same reactive rule the
-    rest of this app already follows."""
+    rest of this app already follows. `date_from`/`date_to` (both
+    inclusive) scope this to one coarser period's own date range --
+    the Analytics page's own drill-down ("see this quarter's own
+    weeks") -- without them, this is the project's whole history, same
+    as before this parameter existed."""
     buckets: dict[str, list] = defaultdict(list)
-    for pit in _project_pits(repo, project):
+    for pit in _project_pits(repo, project, date_from, date_to):
         buckets[period_key(pit.date, granularity)].append(pit)
 
     rows: list[PeriodMetrics] = []
@@ -169,7 +222,8 @@ def current_period_comparison(rows: list[PeriodMetrics]) -> list[PeriodCompariso
 
 
 def build_pivot_table(
-    repo: Repository, project: str, granularity: Granularity, value: str = "pits_logged"
+    repo: Repository, project: str, granularity: Granularity, value: str = "pits_logged",
+    date_from: dt.date | None = None, date_to: dt.date | None = None,
 ) -> tuple[list[str], list[str], dict[str, dict[str, float]]]:
     """A period (rows) x logger (columns) cross-tab, summed -- the same
     reader-facing result as an Excel PivotTable with Period on rows,
@@ -178,14 +232,15 @@ def build_pivot_table(
     Returns (sorted period labels, sorted logger names, {period:
     {logger: value}}) -- plain data, rendered as an HTML table by the
     caller, not a pandas DataFrame (see this module's own docstring on
-    why)."""
+    why). `date_from`/`date_to`: see `aggregate_by_period`'s own
+    docstring -- the same drill-down scoping, applied here too."""
     if value not in ("pits_logged", "washed_volume_m3"):
         raise ValueError(f"unsupported pivot value {value!r}")
 
     table: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     loggers: set[str] = set()
     periods: set[str] = set()
-    for pit in _project_pits(repo, project):
+    for pit in _project_pits(repo, project, date_from, date_to):
         period = period_key(pit.date, granularity)
         periods.add(period)
         loggers.add(pit.logger)

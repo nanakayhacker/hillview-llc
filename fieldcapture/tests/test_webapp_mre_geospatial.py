@@ -117,3 +117,108 @@ def test_mre_target_new_shows_prompt_when_no_boundary_layer_uploaded(app_and_cli
     resp = client.get("/mre-targets/new?project=Puruni 3 Blocks")
     assert resp.status_code == 200
     assert b"no uploaded boundary polygon yet" in resp.data
+
+
+def _create_target_and_boundary(app, client, tmp_path, **extra_form):
+    _seed_pits_and_crs(app)
+    zip_buf = _zipped_shapefile(tmp_path, "target_boundary", BOUNDARY)
+    client.post(
+        "/gis/upload",
+        data={"project": "Puruni 3 Blocks", "purpose": "block", "file": (zip_buf, "target_boundary.zip")},
+        content_type="multipart/form-data",
+    )
+    layer = app.repo.list_gis_layers("Puruni 3 Blocks", purpose="block")[0]
+    form = {
+        "project": "Puruni 3 Blocks", "target_id": "TGT1", "boundary_layer_id": str(layer.id),
+        "dilution_pct": "10", "specific_gravity": "1.35",
+    }
+    form.update(extra_form)
+    client.post("/mre-targets/new", data=form)
+    return layer
+
+
+def test_mre_target_new_accepts_editable_estimation_parameters(app_and_client, tmp_path):
+    app, client = app_and_client
+    _create_target_and_boundary(
+        app, client, tmp_path,
+        variogram_model_choice="exponential", block_size_m="50", max_search_radius_m="25",
+        ga_population_size="20", ga_generations="30",
+    )
+    target = app.repo.get_mre_target("TGT1")
+    assert target is not None
+    assert target.variogram_model_choice == "exponential"
+    assert target.block_size_m == 50.0
+    assert target.ga_population_size == 20
+    assert target.ga_generations == 30
+
+
+def test_mre_target_params_edit_changes_the_next_estimation_and_clears_a_stale_block_model(app_and_client, tmp_path):
+    app, client = app_and_client
+    _create_target_and_boundary(app, client, tmp_path)
+
+    resp = client.post("/mre-targets/TGT1/estimate")
+    assert resp.status_code == 302
+    target = app.repo.get_mre_target("TGT1")
+    assert target.estimated_at is not None
+    assert target.variogram_model_choice == "spherical"
+
+    # editing parameters after a run must clear the now-stale block model.
+    resp = client.post("/mre-targets/TGT1/params", data={
+        "dilution_pct": "10", "specific_gravity": "1.35", "variogram_model_choice": "exponential",
+        "block_size_m": "50", "max_search_radius_m": "25", "ga_population_size": "40", "ga_generations": "60",
+    }, follow_redirects=True)
+    assert resp.status_code == 200
+    assert b"previous block model was cleared" in resp.data
+
+    target = app.repo.get_mre_target("TGT1")
+    assert target.variogram_model_choice == "exponential"
+    assert target.block_size_m == 50.0
+    assert target.estimated_at is None
+    assert app.repo.get_mre_target_blocks("TGT1") == []
+
+    # re-running now actually uses the newly-edited parameters.
+    resp = client.post("/mre-targets/TGT1/estimate")
+    assert resp.status_code == 302
+    target = app.repo.get_mre_target("TGT1")
+    assert target.estimated_at is not None
+    assert target.variogram_model == "exponential"
+    assert len(app.repo.get_mre_target_blocks("TGT1")) <= 4  # 100m boundary / 50m blocks
+
+
+def test_mre_target_params_rejects_an_out_of_range_value_without_changing_anything(app_and_client, tmp_path):
+    app, client = app_and_client
+    _create_target_and_boundary(app, client, tmp_path)
+
+    resp = client.post("/mre-targets/TGT1/params", data={
+        "dilution_pct": "50", "specific_gravity": "1.35", "variogram_model_choice": "spherical",
+        "block_size_m": "20", "max_search_radius_m": "25", "ga_population_size": "40", "ga_generations": "60",
+    }, follow_redirects=True)
+    assert resp.status_code == 200
+    assert b"Could not update parameters" in resp.data
+    target = app.repo.get_mre_target("TGT1")
+    assert target.dilution_pct == 10.0  # unchanged
+
+
+def test_mre_target_blocks_shapefile_download_returns_a_real_attachment_zip(app_and_client, tmp_path):
+    app, client = app_and_client
+    _create_target_and_boundary(app, client, tmp_path)
+    client.post("/mre-targets/TGT1/estimate")
+
+    resp = client.get("/mre-targets/TGT1/blocks.zip")
+    assert resp.status_code == 200
+    assert "attachment" in resp.headers.get("Content-Disposition", "")
+
+    import zipfile
+    import io
+
+    with zipfile.ZipFile(io.BytesIO(resp.data)) as zf:
+        assert any(n.endswith(".shp") for n in zf.namelist())
+
+
+def test_mre_target_blocks_shapefile_download_before_estimation_flashes_an_error(app_and_client, tmp_path):
+    app, client = app_and_client
+    _create_target_and_boundary(app, client, tmp_path)
+
+    resp = client.get("/mre-targets/TGT1/blocks.zip", follow_redirects=True)
+    assert resp.status_code == 200
+    assert b"has not been estimated yet" in resp.data

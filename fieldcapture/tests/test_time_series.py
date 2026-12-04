@@ -14,6 +14,7 @@ from core.time_series import (
     build_pivot_table,
     compare_consecutive_periods,
     current_period_comparison,
+    period_bounds,
     period_key,
 )
 from db.repository import Repository
@@ -130,3 +131,51 @@ def test_build_pivot_table_period_by_logger(repo):
 def test_build_pivot_table_rejects_an_unsupported_value(repo):
     with pytest.raises(ValueError):
         build_pivot_table(repo, "TS", "month", value="avg_grade_g_m3")
+
+
+def test_period_bounds_round_trips_every_granularity():
+    assert period_bounds("2026-03-15", "day") == (dt.date(2026, 3, 15), dt.date(2026, 3, 15))
+
+    y, w, _ = dt.date(2026, 3, 15).isocalendar()
+    start, end = period_bounds(f"{y}-W{w:02d}", "week")
+    assert (end - start).days == 6
+    assert start.weekday() == 0  # Monday
+    assert start <= dt.date(2026, 3, 15) <= end
+
+    assert period_bounds("2026-02", "month") == (dt.date(2026, 2, 1), dt.date(2026, 2, 28))  # 2026 not a leap year
+    assert period_bounds("2024-02", "month") == (dt.date(2024, 2, 1), dt.date(2024, 2, 29))  # real leap year
+
+    assert period_bounds("2026-Q1", "quarter") == (dt.date(2026, 1, 1), dt.date(2026, 3, 31))
+    assert period_bounds("2026-Q4", "quarter") == (dt.date(2026, 10, 1), dt.date(2026, 12, 31))
+
+    assert period_bounds("2026", "year") == (dt.date(2026, 1, 1), dt.date(2026, 12, 31))
+
+    # Every period_key() output must round-trip back through period_bounds()
+    # to a range that still contains the original date -- the exact property
+    # the Analytics page's own drill-down links depend on.
+    for d in (dt.date(2026, 1, 1), dt.date(2026, 6, 30), dt.date(2026, 12, 31)):
+        for g in ("day", "week", "month", "quarter", "year"):
+            start, end = period_bounds(period_key(d, g), g)
+            assert start <= d <= end
+
+
+def test_aggregate_by_period_date_range_scopes_to_one_coarser_periods_own_bounds(repo):
+    """The literal drill-down case: a quarter's own weekly breakdown
+    must include ONLY that quarter's pits, not the project's whole
+    history, even though more pits exist outside the range."""
+    _pit(repo, "TS001", dt.date(2026, 1, 5), "Alice", au_weight=0.1, headpan=80)   # in Q1
+    _pit(repo, "TS002", dt.date(2026, 3, 20), "Bob", au_weight=0.1, headpan=80)    # in Q1
+    _pit(repo, "TS003", dt.date(2026, 4, 2), "Alice", au_weight=0.1, headpan=80)   # in Q2 -- must be excluded
+
+    q1_start, q1_end = period_bounds("2026-Q1", "quarter")
+    weekly_in_q1 = aggregate_by_period(repo, "TS", "week", date_from=q1_start, date_to=q1_end)
+    assert sum(r.pits_logged for r in weekly_in_q1) == 2  # TS001 + TS002 only
+
+    # Scoping the pivot table the same way must agree with the above.
+    periods, loggers, table = build_pivot_table(repo, "TS", "week", date_from=q1_start, date_to=q1_end)
+    total = sum(v for row in table.values() for v in row.values())
+    assert total == 2
+
+    # No date filter at all is unchanged: still sees the whole project history.
+    full_history = aggregate_by_period(repo, "TS", "week")
+    assert sum(r.pits_logged for r in full_history) == 3

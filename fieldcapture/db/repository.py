@@ -125,6 +125,23 @@ class Repository:
         for column, sql_type in additions.items():
             if column not in existing:
                 self.conn.execute(f"ALTER TABLE projects ADD COLUMN {column} {sql_type}")
+
+        # mre_targets: the geologist's own editable input settings for
+        # the next estimation run (see core/models.py's MreTarget docstring
+        # and db/schema.sql's own comment) -- added after this table's
+        # first release, so an existing on-disk database needs these
+        # backfilled with the same defaults schema.sql gives a fresh one.
+        existing_mre = {row["name"] for row in self.conn.execute("PRAGMA table_info(mre_targets)").fetchall()}
+        mre_additions = {
+            "variogram_model_choice": "TEXT NOT NULL DEFAULT 'spherical'",
+            "block_size_m": "REAL NOT NULL DEFAULT 20.0",
+            "max_search_radius_m": "REAL NOT NULL DEFAULT 25.0",
+            "ga_population_size": "INTEGER NOT NULL DEFAULT 40",
+            "ga_generations": "INTEGER NOT NULL DEFAULT 60",
+        }
+        for column, sql_type in mre_additions.items():
+            if column not in existing_mre:
+                self.conn.execute(f"ALTER TABLE mre_targets ADD COLUMN {column} {sql_type}")
         self.conn.commit()
 
     def _repair_projects_with_no_prospect(self) -> None:
@@ -486,6 +503,43 @@ class Repository:
         return [self.get_pit(r["pit_id"]) for r in rows]
 
     @_locked
+    def delete_project_pits(self, project_name: str) -> int:
+        """Deletes every pit (and its own intervals/significant
+        intercepts/block assignment) for one project -- the Bulk Import
+        module's own "delete the uploaded data" undo button. Returns
+        the number of pits deleted. The project/company/prospect
+        records themselves are left alone (a project can genuinely
+        exist with zero pits, e.g. freshly initialised); this only ever
+        removes PIT-level data, never silently deletes a project a
+        geologist might still want on record.
+
+        Deletes in FK-safe order (`PRAGMA foreign_keys = ON`): a pit's
+        own intervals/intercepts/block-membership rows first, then the
+        pit itself. Any block that loses member pits this way gets its
+        own estimate recomputed (or removed, if it has none left) via
+        the exact same `_recompute_block` the manual capture write path
+        already uses -- never a stale estimate left behind."""
+        pit_ids = [r["pit_id"] for r in self.conn.execute(
+            "SELECT pit_id FROM pits WHERE project = ?", (project_name,)
+        ).fetchall()]
+        if not pit_ids:
+            return 0
+
+        affected_blocks = {
+            r["block_id"] for pit_id in pit_ids
+            for r in self.conn.execute("SELECT block_id FROM block_pits WHERE pit_id = ?", (pit_id,)).fetchall()
+        }
+        for pit_id in pit_ids:
+            self.conn.execute("DELETE FROM intervals WHERE pit_id = ?", (pit_id,))
+            self.conn.execute("DELETE FROM significant_intercepts WHERE pit_id = ?", (pit_id,))
+            self.conn.execute("DELETE FROM block_pits WHERE pit_id = ?", (pit_id,))
+            self.conn.execute("DELETE FROM pits WHERE pit_id = ?", (pit_id,))
+        self.conn.commit()
+        for block_id in affected_blocks:
+            self._recompute_block(block_id)
+        return len(pit_ids)
+
+    @_locked
     def get_pit_summary(self, pit_id: str) -> PitSummary | None:
         pit = self.get_pit(pit_id)
         if pit is None:
@@ -749,14 +803,96 @@ class Repository:
     def create_mre_target(self, target: MreTarget) -> None:
         self.conn.execute(
             """INSERT INTO mre_targets
-                   (target_id, project, boundary_layer_id, dilution_pct, specific_gravity, created_at)
-               VALUES (?,?,?,?,?,?)""",
+                   (target_id, project, boundary_layer_id, dilution_pct, specific_gravity, created_at,
+                    variogram_model_choice, block_size_m, max_search_radius_m, ga_population_size, ga_generations)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 target.target_id, target.project, target.boundary_layer_id,
                 target.dilution_pct, target.specific_gravity, target.created_at.isoformat(),
+                target.variogram_model_choice, target.block_size_m, target.max_search_radius_m,
+                target.ga_population_size, target.ga_generations,
             ),
         )
         self.conn.commit()
+
+    @_locked
+    def update_mre_target_params(self, target_id: str, updates: dict) -> list[ValidationError]:
+        """Edits a target's own INPUT settings for its next estimation
+        run (never the fitted-output columns, which only
+        `save_target_estimation` ever writes). Same "return a list of
+        ValidationErrors, write nothing on any error" convention as
+        `update_pit_header`.
+
+        If this target already has a stored block model, changing ANY
+        of these inputs invalidates it immediately (the block model on
+        file was built from the OLD settings; leaving it in place next
+        to new input settings would silently misrepresent which
+        parameters actually produced it) -- the fitted-output columns
+        and every `mre_target_blocks` row are wiped in the same
+        transaction, the same "never leave inconsistent state" rule
+        this app applies everywhere else (e.g. a block losing its only
+        member pit via `delete_project_pits`). The geologist must
+        explicitly re-run estimation to get a new result."""
+        from core.mre_geospatial import (
+            validate_block_size_m,
+            validate_dilution_pct,
+            validate_ga_config,
+            validate_max_search_radius_m,
+            validate_specific_gravity,
+            validate_variogram_model_choice,
+        )
+
+        current = self.get_mre_target(target_id)
+        if current is None:
+            return [ValidationError(field="target_id", message=f"No such target {target_id!r}")]
+
+        editable = {
+            "dilution_pct", "specific_gravity", "variogram_model_choice",
+            "block_size_m", "max_search_radius_m", "ga_population_size", "ga_generations",
+        }
+        unknown = set(updates) - editable
+        if unknown:
+            return [ValidationError(field=f, message=f"{f!r} is not an editable target parameter") for f in sorted(unknown)]
+
+        validators = {
+            "dilution_pct": validate_dilution_pct,
+            "specific_gravity": validate_specific_gravity,
+            "variogram_model_choice": validate_variogram_model_choice,
+            "block_size_m": validate_block_size_m,
+            "max_search_radius_m": validate_max_search_radius_m,
+        }
+        errors: list[ValidationError] = []
+        for field, value in updates.items():
+            if field in validators:
+                try:
+                    validators[field](value)
+                except ValueError as exc:
+                    errors.append(ValidationError(field=field, message=str(exc)))
+        if "ga_population_size" in updates or "ga_generations" in updates:
+            try:
+                validate_ga_config(
+                    updates.get("ga_population_size", current.ga_population_size),
+                    updates.get("ga_generations", current.ga_generations),
+                )
+            except ValueError as exc:
+                errors.append(ValidationError(field="ga_population_size", message=str(exc)))
+        if errors:
+            return errors
+
+        set_clause = ", ".join(f"{f} = ?" for f in updates)
+        params = list(updates.values()) + [target_id]
+        self.conn.execute(f"UPDATE mre_targets SET {set_clause} WHERE target_id = ?", params)
+        if current.estimated_at is not None:
+            self.conn.execute("DELETE FROM mre_target_blocks WHERE target_id = ?", (target_id,))
+            self.conn.execute(
+                """UPDATE mre_targets
+                       SET variogram_model = NULL, nugget = NULL, sill = NULL, range_m = NULL,
+                           anisotropy_ratio = NULL, azimuth_deg = NULL, estimated_at = NULL
+                     WHERE target_id = ?""",
+                (target_id,),
+            )
+        self.conn.commit()
+        return []
 
     @_locked
     def get_mre_target(self, target_id: str) -> MreTarget | None:
@@ -841,6 +977,9 @@ def _row_to_mre_target(row: sqlite3.Row) -> MreTarget:
         variogram_model=row["variogram_model"], nugget=row["nugget"], sill=row["sill"], range_m=row["range_m"],
         anisotropy_ratio=row["anisotropy_ratio"], azimuth_deg=row["azimuth_deg"],
         estimated_at=dt.datetime.fromisoformat(row["estimated_at"]) if row["estimated_at"] else None,
+        variogram_model_choice=row["variogram_model_choice"], block_size_m=row["block_size_m"],
+        max_search_radius_m=row["max_search_radius_m"], ga_population_size=row["ga_population_size"],
+        ga_generations=row["ga_generations"],
     )
 
 

@@ -132,6 +132,71 @@ current stored block model (never a stale cached report):
 txt` (not `requirements-android.txt`), matching the existing Module 6
 GIS dependency split.
 
+## Editable estimation parameters
+
+Per the user's own explicit request ("make the geospatial MRE module
+editable so that I can edit the input parameters prior to the block
+modelling building process"), a target's own estimation inputs are no
+longer fixed at the original hardcoded defaults:
+
+- variogram model (spherical / exponential / gaussian)
+- block size (m) -- default 20, the user's own original spec
+- max search radius (m) -- default 25, the user's own original spec
+- GA population size and generations (the two most meaningful fit-
+  quality/runtime levers; the GA's own `elite_fraction`/`mutation_rate`/
+  `mutation_scale` stay at their code defaults, to avoid an over-
+  exposed form a field geologist isn't expected to tune)
+
+**Design decision**: these are set on the `MreTarget` row itself (new
+`variogram_model_choice`/`block_size_m`/`max_search_radius_m`/
+`ga_population_size`/`ga_generations` columns, defaults matching the
+previous hardcoded values so an existing target behaves identically
+until edited), editable both at target creation (`/mre-targets/new`)
+and any time afterward via an "Edit parameters" form on the target's
+own detail page (`/mre-targets/<id>/params`) -- not re-entered on every
+single estimation run. This matches the page's own existing "Run/
+Re-run estimation" button (a bare form with no fields) and the already-
+established convention for `dilution_pct`/`specific_gravity`: a
+geologist sets these once, then re-runs as the field campaign's own
+data grows, without re-typing the same settings each time.
+`core/mre_geospatial.estimate_target` reads these straight off the
+target by default; explicit keyword overrides remain available for
+direct callers (e.g. tests) that want to try a one-off combination
+without persisting it.
+
+**Stale-result safety**: editing any of these parameters on a target
+that already has a stored block model immediately clears that model
+(and the fitted variogram fields) -- the stored blocks were built from
+the OLD settings, so leaving them in place next to new input settings
+would silently misrepresent what actually produced them. The geologist
+must explicitly re-run estimation afterward to get a result that
+matches the new settings. `Repository.update_mre_target_params` is the
+one write path this goes through.
+
+An existing on-disk database (created before this feature existed) has
+no `mre_targets` columns for any of this -- `Repository.
+_migrate_existing_tables` adds them with the same defaults a fresh
+database gets, the same pattern already used for `projects.company`/
+`country`/`tenement_stage`.
+
+## 2D surface map + downloadable ESRI shapefile
+
+Per the user's own explicit request, each estimated target's own block
+model is also exportable as a real, downloadable ESRI shapefile (`.zip`
+containing `.shp`/`.shx`/`.dbf`/`.prj`) -- `core/mre_geospatial.
+export_target_blocks_shapefile`, reachable from the target detail page
+("Block shapefile (ZIP)") and `/mre-targets/<id>/blocks.zip`. Every
+block becomes one real square polygon feature (its own `block_size_m`
+on a side, centred on `block_x`/`block_y`), with every `MreTargetBlock`
+field as an attribute (grade, diluted grade, kriging variance, samples
+used, thickness, volume, tonnage, resource oz, classification), in the
+target's own project CRS (`block_x`/`block_y` are already in it -- no
+reprojection needed). This is the real, inspectable 2D counterpart to
+the 3D block model and the JPEG/PDF resource map: every number in it
+traces back to the same `mre_target_blocks` rows every other output
+already reads from, openable directly in any GIS tool, never a static
+picture of the data.
+
 ## Windows GIS-visualization fix (same session)
 
 Separately from Module 4B, the Live Map / Portfolio / Geological

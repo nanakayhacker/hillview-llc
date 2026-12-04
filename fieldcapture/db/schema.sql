@@ -201,7 +201,17 @@ CREATE TABLE IF NOT EXISTS mre_targets (
     anisotropy_ratio  REAL,
     azimuth_deg       REAL,
     created_at        TEXT NOT NULL,
-    estimated_at       TEXT           -- NULL until the kriging run has completed at least once
+    estimated_at       TEXT,          -- NULL until the kriging run has completed at least once
+    -- The geologist's own INPUT settings for the next (re-)estimation
+    -- run -- editable any time via the "Edit parameters" form, distinct
+    -- from the FITTED output columns above. Defaults match
+    -- core/mre_geospatial.py's own BLOCK_SIZE_M/MAX_SEARCH_RADIUS_M and
+    -- core/geostatistics.py's own GAFitConfig defaults.
+    variogram_model_choice TEXT NOT NULL DEFAULT 'spherical',
+    block_size_m           REAL NOT NULL DEFAULT 20.0,
+    max_search_radius_m    REAL NOT NULL DEFAULT 25.0,
+    ga_population_size     INTEGER NOT NULL DEFAULT 40,
+    ga_generations          INTEGER NOT NULL DEFAULT 60
 );
 
 -- One row per 20m x 20m block in a target's own block model -- the

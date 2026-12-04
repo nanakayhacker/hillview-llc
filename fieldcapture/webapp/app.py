@@ -44,14 +44,26 @@ from core.mapping import (
     generate_pit_grade_map,
     generate_resource_map,
     generate_target_resource_map,
+    pick_layer_symbology,
+    PURPOSE_OUTLINE_COLORS,
 )
 from core.models import Block, CountryGeologyLayer, GisLayer, IntervalInput, MreTarget, PitHeader
 from core.mre_geospatial import (
+    BLOCK_SIZE_M_RANGE,
     DILUTION_PCT_RANGE,
+    GA_GENERATIONS_RANGE,
+    GA_POPULATION_SIZE_RANGE,
+    MAX_SEARCH_RADIUS_M_RANGE,
     SPECIFIC_GRAVITY_RANGE,
+    VARIOGRAM_MODEL_CHOICES,
     estimate_target,
+    export_target_blocks_shapefile,
+    validate_block_size_m,
     validate_dilution_pct,
+    validate_ga_config,
+    validate_max_search_radius_m,
     validate_specific_gravity,
+    validate_variogram_model_choice,
 )
 from core.mre_report import generate_target_docx, generate_target_pdf, generate_target_xlsx
 from core.project_setup import (
@@ -69,10 +81,12 @@ from core.time_series import (
     GRANULARITIES,
     GRANULARITY_LABELS,
     METRIC_LABELS,
+    NEXT_FINER,
     aggregate_by_period,
     build_pivot_table,
     compare_consecutive_periods,
     current_period_comparison,
+    period_bounds,
 )
 from core.validation import (
     COMMENTS_OPTIONS,
@@ -89,6 +103,11 @@ DEFAULT_EXPORTS_DIR = Path(__file__).resolve().parent.parent / "data" / "exports
 # vector/raster files are kept here exactly as uploaded; generated map
 # images live alongside the Excel exports, under their own subfolder.
 DEFAULT_LAYERS_DIR = Path(__file__).resolve().parent.parent / "data" / "gis_layers"
+
+# The 3D Drillhole page's own safe default -- see its route's own
+# comment on the real "whole tab freezes, nav becomes unclickable" bug
+# this guards against.
+DRILLHOLE_3D_DEFAULT_PIT_LIMIT = 15
 
 
 def _import_error_message(feature: str, exc: Exception) -> str:
@@ -385,10 +404,19 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
     # campaign, and the Au Weight 0.0025 g synthetic-placeholder rule.
     # ------------------------------------------------------------------
 
+    def _project_pit_counts() -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for p in repo.list_pits():
+            counts[p.project] = counts.get(p.project, 0) + 1
+        return counts
+
     @app.route("/bulk-import", methods=["GET", "POST"])
     def bulk_import_page():
         if request.method != "POST":
-            return render_template("bulk_import.html", form={}, projects=[r["name"] for r in repo.list_projects()])
+            return render_template(
+                "bulk_import.html", form={}, projects=[r["name"] for r in repo.list_projects()],
+                pit_counts=_project_pit_counts(),
+            )
 
         project_name = request.form.get("project_name", "").strip()
         company = request.form.get("company", "").strip() or None
@@ -432,6 +460,31 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         if report.total_intervals_rejected:
             flash(f"{report.total_intervals_rejected} interval(s) were rejected by validation -- see the report below.", "error")
         return render_template("bulk_import_result.html", report=report, project_name=project_name)
+
+    @app.route("/bulk-import/delete", methods=["POST"])
+    def bulk_import_delete():
+        """Deletes every pit this (or any other) upload put under one
+        project -- the undo button for a bulk import, per the user's
+        own explicit request. Requires typing the exact project name
+        back as a confirmation (the same "measure twice" pattern this
+        app already uses for an equally destructive action), since this
+        can remove a real field campaign's worth of data in one click
+        and `Repository.delete_project_pits` has no further undo of its
+        own."""
+        project_name = request.form.get("project_name", "").strip()
+        confirm_name = request.form.get("confirm_name", "").strip()
+        if not project_name:
+            flash("No project selected.", "error")
+            return redirect(url_for("bulk_import_page"))
+        if confirm_name != project_name:
+            flash(f"Not deleted: typed confirmation {confirm_name!r} did not match {project_name!r} exactly.", "error")
+            return redirect(url_for("bulk_import_page"))
+        deleted = repo.delete_project_pits(project_name)
+        if deleted:
+            flash(f"Deleted {deleted} pit(s) and all their intervals/intercepts from {project_name!r}.", "success")
+        else:
+            flash(f"{project_name!r} has no pits to delete.", "error")
+        return redirect(url_for("bulk_import_page"))
 
     @app.route("/projects/new", methods=["POST"])
     def project_new():
@@ -587,9 +640,25 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         if project not in projects:
             project = projects[0] if projects else None
         pits_in_project = [p.pit_id for p in repo.list_pits() if p.project == project] if project else []
-        selected_pits = [p for p in request.args.getlist("pit") if p in pits_in_project]
-        if not selected_pits and pits_in_project:
-            selected_pits = pits_in_project  # every pit in the project by default
+        explicitly_chosen = [p for p in request.args.getlist("pit") if p in pits_in_project]
+        # Real bug, reported directly: arriving at this page with no
+        # explicit pit choice used to default to EVERY pit in the
+        # project at once -- for a real project (137 real pits in
+        # Puruni alone), that is hundreds of individual 3D WebGL
+        # traces rendered the instant the page loads, heavy enough to
+        # freeze the whole browser tab, including its own nav bar, so
+        # a geologist landing here had no safe way to click back out
+        # again. Capped to a small, genuinely light-to-render default;
+        # a geologist who wants more explicitly checks them, at their
+        # own informed cost, never forced on page load.
+        truncated = False
+        if explicitly_chosen:
+            selected_pits = explicitly_chosen
+        elif pits_in_project:
+            selected_pits = pits_in_project[:DRILLHOLE_3D_DEFAULT_PIT_LIMIT]
+            truncated = len(pits_in_project) > DRILLHOLE_3D_DEFAULT_PIT_LIMIT
+        else:
+            selected_pits = []
 
         fragment = None
         if selected_pits:
@@ -603,7 +672,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             companies=companies, company=company,
             projects=projects, project=project,
             pits_in_project=pits_in_project, selected_pits=selected_pits,
-            fragment=fragment,
+            fragment=fragment, truncated=truncated, pit_limit=DRILLHOLE_3D_DEFAULT_PIT_LIMIT,
         )
 
     # ------------------------------------------------------------------
@@ -1026,6 +1095,17 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             projects=[r["name"] for r in repo.list_projects()], project=project, targets=targets,
         )
 
+    def _mre_param_ranges() -> dict:
+        """Shared range/choice context for the target-creation form and
+        the "Edit parameters" form on the detail page -- one place to
+        keep these in sync with core/mre_geospatial.py's own validators."""
+        return dict(
+            dilution_range=DILUTION_PCT_RANGE, sg_range=SPECIFIC_GRAVITY_RANGE,
+            variogram_choices=VARIOGRAM_MODEL_CHOICES, block_size_range=BLOCK_SIZE_M_RANGE,
+            max_radius_range=MAX_SEARCH_RADIUS_M_RANGE, ga_pop_range=GA_POPULATION_SIZE_RANGE,
+            ga_gen_range=GA_GENERATIONS_RANGE,
+        )
+
     @app.route("/mre-targets/new", methods=["GET", "POST"])
     def mre_target_new():
         project = _current_project()
@@ -1037,28 +1117,76 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                 boundary_layer_id = int(request.form["boundary_layer_id"])
                 dilution_pct = float(request.form["dilution_pct"])
                 specific_gravity = float(request.form["specific_gravity"])
+                variogram_model_choice = request.form.get("variogram_model_choice", "spherical")
+                block_size_m = float(request.form.get("block_size_m") or 20.0)
+                max_search_radius_m = float(request.form.get("max_search_radius_m") or 25.0)
+                ga_population_size = int(request.form.get("ga_population_size") or 40)
+                ga_generations = int(request.form.get("ga_generations") or 60)
                 validate_dilution_pct(dilution_pct)
                 validate_specific_gravity(specific_gravity)
+                validate_variogram_model_choice(variogram_model_choice)
+                validate_block_size_m(block_size_m)
+                validate_max_search_radius_m(max_search_radius_m)
+                validate_ga_config(ga_population_size, ga_generations)
                 repo.create_mre_target(MreTarget(
                     target_id=target_id, project=project, boundary_layer_id=boundary_layer_id,
                     dilution_pct=dilution_pct, specific_gravity=specific_gravity, created_at=dt.datetime.now(),
+                    variogram_model_choice=variogram_model_choice, block_size_m=block_size_m,
+                    max_search_radius_m=max_search_radius_m, ga_population_size=ga_population_size,
+                    ga_generations=ga_generations,
                 ))
             except (KeyError, ValueError) as exc:
                 flash(f"Could not create target: {exc}", "error")
                 return render_template(
                     "mre_target_new.html", projects=[r["name"] for r in repo.list_projects()], project=project,
-                    boundary_layers=boundary_layers, form=request.form,
-                    dilution_range=DILUTION_PCT_RANGE, sg_range=SPECIFIC_GRAVITY_RANGE,
+                    boundary_layers=boundary_layers, form=request.form, **_mre_param_ranges(),
                 )
             except Exception as exc:  # sqlite IntegrityError (duplicate/missing FK), etc.
                 flash(f"Could not create target: {exc}", "error")
                 return redirect(url_for("mre_target_new", project=project))
-            flash(f"Target {target_id} created. Run its estimation next.", "success")
+            flash(f"Target {target_id} created. Edit its parameters below if needed, then run its estimation.", "success")
             return redirect(url_for("mre_target_detail", target_id=target_id))
         return render_template(
             "mre_target_new.html", projects=[r["name"] for r in repo.list_projects()], project=project,
-            boundary_layers=boundary_layers, form={}, dilution_range=DILUTION_PCT_RANGE, sg_range=SPECIFIC_GRAVITY_RANGE,
+            boundary_layers=boundary_layers, form={}, **_mre_param_ranges(),
         )
+
+    @app.route("/mre-targets/<target_id>/params", methods=["POST"])
+    def mre_target_params(target_id: str):
+        """Edits a target's own estimation input settings any time
+        before (or between) runs -- the user's own explicit "editable
+        ... prior to the block modelling building process" request.
+        Invalidates any existing block model (see
+        `Repository.update_mre_target_params`'s own docstring) rather
+        than leaving a stored result that no longer matches its own
+        recorded settings."""
+        target = repo.get_mre_target(target_id)
+        if target is None:
+            flash(f"No such target {target_id!r}.", "error")
+            return redirect(url_for("mre_targets_list"))
+        try:
+            updates = {
+                "dilution_pct": float(request.form["dilution_pct"]),
+                "specific_gravity": float(request.form["specific_gravity"]),
+                "variogram_model_choice": request.form.get("variogram_model_choice", "spherical"),
+                "block_size_m": float(request.form["block_size_m"]),
+                "max_search_radius_m": float(request.form["max_search_radius_m"]),
+                "ga_population_size": int(request.form["ga_population_size"]),
+                "ga_generations": int(request.form["ga_generations"]),
+            }
+        except (KeyError, ValueError) as exc:
+            flash(f"Could not update parameters: {exc}", "error")
+            return redirect(url_for("mre_target_detail", target_id=target_id))
+        errors = repo.update_mre_target_params(target_id, updates)
+        if errors:
+            for err in errors:
+                flash(f"Could not update parameters: {err.message}", "error")
+        else:
+            msg = "Parameters updated."
+            if target.estimated_at is not None:
+                msg += " The previous block model was cleared -- run estimation again to get a new result."
+            flash(msg, "success")
+        return redirect(url_for("mre_target_detail", target_id=target_id))
 
     @app.route("/mre-targets/<target_id>")
     def mre_target_detail(target_id: str):
@@ -1155,6 +1283,26 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             flash(f"Could not generate the {fmt.upper()} report: {exc}", "error")
             return redirect(url_for("mre_target_detail", target_id=target_id))
         return send_from_directory(reports_dir, out_path.name, as_attachment=True)
+
+    @app.route("/mre-targets/<target_id>/blocks.zip")
+    def mre_target_blocks_shapefile(target_id: str):
+        """The 2D surface output: every estimated block as a real
+        20x20m (or whatever block size was used) square polygon
+        feature, downloadable as a real ESRI shapefile (.shp/.shx/.dbf/
+        .prj, zipped) -- the user's own explicit "transformed into
+        downloadable ESRI shapefile with all its associated working
+        files" request."""
+        target, _, _ = _mre_target_or_none(target_id)
+        if target is None:
+            flash(f"Target {target_id!r} has not been estimated yet.", "error")
+            return redirect(url_for("mre_target_detail", target_id=target_id))
+        reports_dir = app.layers_dir / target.project / "mre_reports"
+        try:
+            zip_path = export_target_blocks_shapefile(repo, target, app.layers_dir, reports_dir)
+        except (GisError, ImportError) as exc:
+            flash(f"Could not export the block shapefile: {exc}", "error")
+            return redirect(url_for("mre_target_detail", target_id=target_id))
+        return send_from_directory(reports_dir, zip_path.name, as_attachment=True)
 
     # ------------------------------------------------------------------
     # Synthesis / export (Phase 3): one click regenerates all five
@@ -1412,20 +1560,53 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             selected_projects=selected,
             grade_breaks=DEFAULT_GRADE_BREAKS_G_M3,
             grade_colors=GRADE_CLASS_COLORS,
+            purpose_colors=PURPOSE_OUTLINE_COLORS,
         )
+
+    def _raster_footprint_wgs84(layer):
+        """The raster's own extent, reprojected to WGS84, as a plain
+        rectangle GeoJSON geometry -- Leaflet cannot render an arbitrary
+        GeoTIFF's own pixels without a tile server (not attempted here;
+        see docs/GIS_MAPPING.md), but at minimum a geologist should see
+        WHERE on the map an uploaded raster covers, with a visible,
+        halo-contrasted outline like every other layer, rather than the
+        raster being completely invisible on this page. Returns None on
+        any read failure, same degrade-gracefully convention as
+        `_read_layer_as_wgs84`."""
+        try:
+            import rasterio
+            from rasterio.warp import transform_bounds
+
+            with rasterio.open(app.layers_dir / layer.file_path) as src:
+                if src.crs is None:
+                    return None
+                west, south, east, north = transform_bounds(src.crs, "EPSG:4326", *src.bounds)
+            return {
+                "type": "Polygon",
+                "coordinates": [[[west, south], [east, south], [east, north], [west, north], [west, south]]],
+            }
+        except Exception:
+            return None
 
     @app.route("/map/<project>.geojson")
     def live_map_data(project: str):
-        """One project's pits + (if uploaded) boundary, as WGS84 GeoJSON
-        -- plain point geometries (never circles; styling by grade is the
-        front-end's job, see live_map.html) with the pit's own ID and
-        grade as properties, so the map can label and color each point.
-        The project's CRS is used if explicitly set, else the same
+        """One project's pits plus every one of its own uploaded GIS
+        layers (not just the boundary -- a real gap this used to have:
+        geology/contour/block/other-purpose layers were never shown on
+        this page at all), as WGS84 GeoJSON. Each vector layer's own
+        features carry a `class_index` property into a matching entry
+        in the response's own top-level `layers` list -- the live-map
+        equivalent of `core.mapping.pick_layer_symbology`'s graduated/
+        categorical styling plan for the static maps, computed the
+        exact same way, so the two stay visually consistent. Pit points
+        keep their own existing grade-based colouring untouched. The
+        project's CRS is used if explicitly set, else the same
         auto-detection agent `_suggested_epsg` uses -- transiently, for
         this view only; never silently persisted to projects.epsg_code
         without the geologist confirming it on the GIS Maps page."""
         epsg_code = repo.get_project_epsg_code(project) or _suggested_epsg(project)
         features = []
+        layers_meta = []
         if epsg_code is not None:
             try:
                 zone, northern = epsg_to_utm_zone(epsg_code)
@@ -1444,24 +1625,56 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                             },
                         }
                     )
-                # The property boundary, if the geologist uploaded one --
-                # this part DOES need geopandas (vector reprojection of an
-                # arbitrary polygon isn't reducible to the pure-point
-                # formula above), so it's wrapped to degrade gracefully
-                # rather than crash where geopandas isn't importable, or
-                # the file can't be read for any other reason.
-                for layer in repo.list_gis_layers(project, purpose="boundary"):
+                # Every uploaded layer, any purpose -- vector layers get
+                # real attribute-based symbology (or the layer's own
+                # purpose colour if nothing looks stylable); raster
+                # layers get a footprint outline only (see
+                # _raster_footprint_wgs84's own docstring). This DOES
+                # need geopandas/rasterio for the vector/raster reads
+                # respectively, so each is wrapped to degrade gracefully
+                # (skip just that one layer) rather than crash where
+                # geopandas isn't importable, or a file can't be read.
+                for layer in repo.list_gis_layers(project):
+                    if layer.kind == "raster":
+                        footprint = _raster_footprint_wgs84(layer)
+                        if footprint is None:
+                            continue
+                        layers_meta.append({
+                            "layer_id": layer.id, "display_name": layer.display_name, "purpose": layer.purpose,
+                            "geometry_type": "Polygon", "is_raster_footprint": True,
+                            "symbology": {"kind": "fallback", "field": None, "entries": []},
+                        })
+                        features.append({
+                            "type": "Feature", "geometry": footprint,
+                            "properties": {"layer_id": layer.id, "layer": layer.display_name, "project": project, "class_index": -1},
+                        })
+                        continue
+
                     gdf = _read_layer_as_wgs84(layer)
                     if gdf is None:
                         continue
-                    for geom in gdf.geometry:
+                    plan = pick_layer_symbology(gdf)
+                    layers_meta.append({
+                        "layer_id": layer.id, "display_name": layer.display_name, "purpose": layer.purpose,
+                        "geometry_type": layer.geometry_type,
+                        "symbology": {
+                            "kind": plan.kind, "field": plan.field,
+                            "entries": [{"label": e.label, "color": e.color} for e in plan.entries],
+                        },
+                    })
+                    for i, geom in enumerate(gdf.geometry):
                         features.append(
-                            {"type": "Feature", "geometry": geom.__geo_interface__,
-                             "properties": {"layer": layer.display_name, "project": project}}
+                            {
+                                "type": "Feature", "geometry": geom.__geo_interface__,
+                                "properties": {
+                                    "layer_id": layer.id, "layer": layer.display_name, "project": project,
+                                    "class_index": plan.class_index[i] if i < len(plan.class_index) else -1,
+                                },
+                            }
                         )
             except GisError:
                 pass
-        return {"type": "FeatureCollection", "features": features}
+        return {"type": "FeatureCollection", "features": features, "layers": layers_meta}
 
     # ------------------------------------------------------------------
     # Module 7 -- BI dashboard (donut/trend/spider/KPI/3D). Plotly is
@@ -1470,6 +1683,17 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
 
     @app.route("/analytics")
     def analytics_page():
+        """The time slicer's own drill-down: `?from=...&to=...` (both
+        ISO dates) scopes every number on this page to one coarser
+        period's own real calendar range -- set by clicking a period
+        row below, never typed by hand, though the URL is a real,
+        bookmarkable/shareable one, same as `live_map_page`'s own
+        `?project=A&project=B` convention. `drill_from`/`drill_label`
+        (the breadcrumb) and a "View full history" link are always
+        shown together with a drilled-down view, so a geologist is
+        never left with no way back up to the overview -- the same
+        "never trap the user" care `drillhole_3d_page`'s own pit-count
+        cap already applies for a different real freeze risk."""
         project = _current_project()
         fragments = render_dashboard_fragments(repo, project) if project else []
 
@@ -1480,12 +1704,35 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         if pivot_value not in ("pits_logged", "washed_volume_m3"):
             pivot_value = "pits_logged"
 
-        period_rows = aggregate_by_period(repo, project, granularity) if project else []
+        date_from = date_to = None
+        drill_label = None
+        try:
+            if request.args.get("from"):
+                date_from = dt.date.fromisoformat(request.args["from"])
+            if request.args.get("to"):
+                date_to = dt.date.fromisoformat(request.args["to"])
+        except ValueError:
+            date_from = date_to = None  # a malformed/hand-edited URL just falls back to the full history, never 500s
+        if date_from and date_to:
+            drill_label = f"{date_from.isoformat()} to {date_to.isoformat()}"
+
+        period_rows = aggregate_by_period(repo, project, granularity, date_from, date_to) if project else []
         comparisons = compare_consecutive_periods(period_rows)
         current_comparisons = current_period_comparison(period_rows)
         pivot_periods, pivot_loggers, pivot_table = (
-            build_pivot_table(repo, project, granularity, value=pivot_value) if project else ([], [], {})
+            build_pivot_table(repo, project, granularity, value=pivot_value, date_from=date_from, date_to=date_to)
+            if project else ([], [], {})
         )
+
+        next_finer = NEXT_FINER[granularity]
+        drill_urls: dict[str, str] = {}
+        if next_finer and project:
+            for row in period_rows:
+                start, end = period_bounds(row.period, granularity)
+                drill_urls[row.period] = url_for(
+                    "analytics_page", project=project, granularity=next_finer,
+                    **{"from": start.isoformat(), "to": end.isoformat()},
+                )
 
         return render_template(
             "analytics.html",
@@ -1494,7 +1741,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             period_rows=period_rows, comparisons=comparisons, current_comparisons=current_comparisons,
             metric_labels=METRIC_LABELS,
             pivot_periods=pivot_periods, pivot_loggers=pivot_loggers, pivot_table=pivot_table,
-            pivot_value=pivot_value,
+            pivot_value=pivot_value, drill_urls=drill_urls, drill_label=drill_label,
         )
 
     @app.route("/analytics/export.csv")
@@ -1514,14 +1761,24 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         pivot_value = request.args.get("pivot_value", "pits_logged")
         if pivot_value not in ("pits_logged", "washed_volume_m3"):
             pivot_value = "pits_logged"
+        date_from = date_to = None
+        try:
+            if request.args.get("from"):
+                date_from = dt.date.fromisoformat(request.args["from"])
+            if request.args.get("to"):
+                date_to = dt.date.fromisoformat(request.args["to"])
+        except ValueError:
+            date_from = date_to = None
 
-        period_rows = aggregate_by_period(repo, project, granularity)
-        pivot_periods, pivot_loggers, pivot_table = build_pivot_table(repo, project, granularity, value=pivot_value)
+        period_rows = aggregate_by_period(repo, project, granularity, date_from, date_to)
+        pivot_periods, pivot_loggers, pivot_table = build_pivot_table(
+            repo, project, granularity, value=pivot_value, date_from=date_from, date_to=date_to
+        )
 
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow([f"{GRANULARITY_LABELS[granularity]} period-by-period -- {project}"])
-        writer.writerow(["Period", "Pits logged", "% fully assayed", "Avg grade (g/m3)", "Volume washed (m3)"])
+        writer.writerow(["Period", "Pits logged", "% fully assayed", "Avg grade (g/m³)", "Volume washed (m³)"])
         for r in period_rows:
             writer.writerow([r.period, r.pits_logged, f"{r.pct_fully_assayed:.1f}", f"{r.avg_grade_g_m3:.4f}", f"{r.washed_volume_m3:.2f}"])
         writer.writerow([])

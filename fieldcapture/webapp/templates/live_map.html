@@ -33,12 +33,21 @@
   <div id="grade-legend" style="display:flex;flex-wrap:wrap;gap:14px;"></div>
 </div>
 
+<div class="card" style="margin-top:12px;">
+  <h3>Uploaded layers</h3>
+  <p class="muted">Each layer is coloured by its own attribute where one looks stylable (shown as "field: value"
+    below); otherwise by its own purpose, the same colour the static GIS Maps exports use. Every outline is drawn
+    with a light "halo" underneath so it stays readable over the satellite imagery regardless of basemap colour.</p>
+  <div id="layer-legend" style="display:flex;flex-wrap:wrap;gap:14px;"><span class="muted">No layers uploaded for the selected project(s) yet.</span></div>
+</div>
+
 <script src="{{ url_for('static', filename='vendor/leaflet/leaflet.js') }}"></script>
 <script>
 (function () {
   var selectedProjects = {{ selected_projects | tojson }};
   var breaks = {{ grade_breaks | tojson }};        // e.g. [0.0, 0.09, 0.3, 0.8]
   var colors = {{ grade_colors | tojson }};         // one color per class, same order as core.mapping.GRADE_CLASS_COLORS
+  var purposeColors = {{ purpose_colors | tojson }}; // core.mapping.PURPOSE_OUTLINE_COLORS -- same colour per purpose as the static maps
   var notAssayedColor = '#9CA3AF';
 
   function classColor(grade) {
@@ -85,6 +94,30 @@
     });
   }
 
+  // A diamond marker for an uploaded POINT/MultiPoint layer's own
+  // features -- deliberately a different shape from a pit's own square
+  // marker, so the two are never confused, with a white-then-dark
+  // double edge for the same halo-contrast reasoning as every other
+  // layer's own outline below.
+  function layerPointIcon(color) {
+    return L.divIcon({
+      className: 'layer-point-icon',
+      html: '<span style="display:block;width:10px;height:10px;background:' + color +
+            ';border:1.5px solid #ffffff;outline:1px solid #191919;transform:rotate(45deg);"></span>',
+      iconSize: [10, 10], iconAnchor: [5, 5],
+    });
+  }
+
+  function isPointFeature(feature) {
+    var t = feature.geometry && feature.geometry.type;
+    return t === 'Point' || t === 'MultiPoint';
+  }
+
+  function isPolygonFeature(feature) {
+    var t = feature.geometry && feature.geometry.type;
+    return t === 'Polygon' || t === 'MultiPolygon';
+  }
+
   // A failed fetch here used to be swallowed completely silently --
   // from the geologist's side, an uploaded layer that failed to load
   // for ANY reason (including a real, since-fixed server-side bug)
@@ -96,7 +129,34 @@
     el.textContent = 'Could not load the map data for ' + project + ' (' + detail + ').';
   }
 
-  var allBounds = [];
+  // One legend entry per real layer (deduplicated by layer_id across
+  // however many projects are selected at once), built up as each
+  // project's own response arrives.
+  var seenLayerIds = {};
+  var layerLegendEl = document.getElementById('layer-legend');
+  function addLayerToLegend(meta) {
+    if (seenLayerIds[meta.layer_id]) return;
+    seenLayerIds[meta.layer_id] = true;
+    if (layerLegendEl.querySelector('.muted')) { layerLegendEl.innerHTML = ''; }
+    var swatches;
+    if (meta.symbology.kind === 'fallback') {
+      var color = purposeColors[meta.purpose] || purposeColors.other || '#888888';
+      swatches = '<span style="display:inline-block;width:12px;height:12px;background:' + color +
+        ';border:1px solid #191919;margin-right:4px;"></span>' + (meta.purpose) + ' (no stylable attribute)';
+    } else {
+      swatches = meta.symbology.entries.map(function (e) {
+        return '<span style="display:inline-flex;align-items:center;margin-right:8px;">' +
+          '<span style="display:inline-block;width:12px;height:12px;background:' + e.color +
+          ';border:1px solid #191919;margin-right:4px;"></span>' + e.label + '</span>';
+      }).join('');
+    }
+    var block = document.createElement('div');
+    block.style.cssText = 'flex-basis:100%;';
+    block.innerHTML = '<strong>' + meta.display_name + '</strong><br>' + swatches;
+    layerLegendEl.appendChild(block);
+  }
+
+  var allLayersGroup = L.featureGroup().addTo(map);
   var fetches = selectedProjects.map(function (project) {
     return fetch('/map/' + encodeURIComponent(project) + '.geojson')
       .then(function (r) {
@@ -104,29 +164,80 @@
         return r.json();
       })
       .then(function (geojson) {
-        L.geoJSON(geojson, {
+        var layersById = {};
+        (geojson.layers || []).forEach(function (m) { layersById[m.layer_id] = m; addLayerToLegend(m); });
+
+        function layerFeatureColor(feature) {
+          var meta = layersById[feature.properties.layer_id];
+          if (!meta) return purposeColors.other || '#888888';
+          var sym = meta.symbology;
+          var idx = feature.properties.class_index;
+          if (sym.kind !== 'fallback' && idx != null && idx >= 0 && sym.entries[idx]) return sym.entries[idx].color;
+          return purposeColors[meta.purpose] || purposeColors.other || '#888888';
+        }
+
+        var pitFeatures = geojson.features.filter(function (f) { return f.properties.pit_id != null; });
+        var layerFeatures = geojson.features.filter(function (f) { return f.properties.layer_id != null; });
+        var nonPointLayerFeatures = { type: 'FeatureCollection', features: layerFeatures.filter(function (f) { return !isPointFeature(f); }) };
+        var pointLayerFeatures = { type: 'FeatureCollection', features: layerFeatures.filter(isPointFeature) };
+
+        // Halo casing pass -- a wide, light outline UNDERNEATH every
+        // uploaded polygon/line layer's own real-coloured outline
+        // (added next, on top), so it reads clearly against the
+        // satellite basemap no matter how similarly-coloured the
+        // imagery underneath happens to be at that spot.
+        var casingLayer = L.geoJSON(nonPointLayerFeatures, {
+          style: function () { return { color: '#ffffff', weight: 5, opacity: 0.9, fillOpacity: 0 }; },
+        }).addTo(map);
+        allLayersGroup.addLayer(casingLayer);
+
+        var styledLayer = L.geoJSON(nonPointLayerFeatures, {
+          style: function (f) {
+            var color = layerFeatureColor(f);
+            return { color: color, weight: 2.5, opacity: 1, fillColor: color, fillOpacity: isPolygonFeature(f) ? 0.45 : 0 };
+          },
+          onEachFeature: function (f, lyr) {
+            var meta = layersById[f.properties.layer_id];
+            var name = meta ? meta.display_name : f.properties.layer;
+            lyr.bindPopup('<b>' + name + '</b>' + (meta && meta.is_raster_footprint ? '<br>Raster extent -- view the full image on the GIS Maps page\'s own generated map.' : ''));
+          },
+        }).addTo(map);
+        allLayersGroup.addLayer(styledLayer);
+
+        var pointLayer = L.geoJSON(pointLayerFeatures, {
+          pointToLayer: function (f, latlng) {
+            return L.marker(latlng, { icon: layerPointIcon(layerFeatureColor(f)) });
+          },
+          onEachFeature: function (f, lyr) {
+            var meta = layersById[f.properties.layer_id];
+            lyr.bindPopup('<b>' + (meta ? meta.display_name : f.properties.layer) + '</b>');
+          },
+        }).addTo(map);
+        allLayersGroup.addLayer(pointLayer);
+
+        var pitLayer = L.geoJSON({ type: 'FeatureCollection', features: pitFeatures }, {
           pointToLayer: function (feature, latlng) {
             var grade = feature.properties.grade_g_m3;
             var marker = L.marker(latlng, { icon: pitIcon(classColor(grade)) });
-            if (feature.properties.pit_id) {
-              marker.bindTooltip(feature.properties.pit_id, { permanent: true, direction: 'right', className: 'pit-id-label', offset: [6, 0] });
-              marker.bindPopup(
-                '<b>' + feature.properties.pit_id + '</b> (' + feature.properties.project + ')<br>' +
-                (grade == null ? 'Not yet fully assayed' : 'Pit Block Grade: ' + grade.toFixed(3) + ' g/m³') +
-                '<br>Status: ' + feature.properties.status
-              );
-            }
-            allBounds.push(latlng);
+            marker.bindTooltip(feature.properties.pit_id, { permanent: true, direction: 'right', className: 'pit-id-label', offset: [6, 0] });
+            marker.bindPopup(
+              '<b>' + feature.properties.pit_id + '</b> (' + feature.properties.project + ')<br>' +
+              (grade == null ? 'Not yet fully assayed' : 'Pit Block Grade: ' + grade.toFixed(3) + ' g/m³') +
+              '<br>Status: ' + feature.properties.status
+            );
             return marker;
           },
-          style: { color: 'magenta', weight: 2, fill: false },
         }).addTo(map);
+        allLayersGroup.addLayer(pitLayer);
       })
       .catch(function (err) { showMapError(project, err.message); });
   });
 
   Promise.all(fetches).then(function () {
-    if (allBounds.length) map.fitBounds(L.latLngBounds(allBounds), { padding: [20, 20] });
+    if (allLayersGroup.getLayers().length) {
+      var bounds = allLayersGroup.getBounds();
+      if (bounds.isValid()) map.fitBounds(bounds, { padding: [20, 20] });
+    }
   });
 })();
 </script>
