@@ -28,6 +28,26 @@
     <div class="field"><label for="specific_gravity">Specific gravity (t/m³) <span class="muted">({{ sg_range[0] }}-{{ sg_range[1] }})</span></label>
       <input type="number" step="any" min="{{ sg_range[0] }}" max="{{ sg_range[1] }}" name="specific_gravity" id="specific_gravity" value="{{ form.get('specific_gravity','1.35') }}" required></div>
   </div>
+  <h3>Estimation parameters <span class="muted">(editable here, and any time later before running)</span></h3>
+  <div class="grid-2">
+    <div class="field"><label for="variogram_model_choice">Variogram model</label>
+      <select name="variogram_model_choice" id="variogram_model_choice">
+        {% for m in variogram_choices %}<option value="{{ m }}" {% if form.get('variogram_model_choice') == m %}selected{% endif %}>{{ m }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="field"><label for="block_size_m">Block size (m) <span class="muted">({{ block_size_range[0] }}-{{ block_size_range[1] }})</span></label>
+      <input type="number" step="any" min="{{ block_size_range[0] }}" max="{{ block_size_range[1] }}" name="block_size_m" id="block_size_m" value="{{ form.get('block_size_m','20') }}"></div>
+  </div>
+  <div class="grid-2">
+    <div class="field"><label for="max_search_radius_m">Max search radius (m) <span class="muted">({{ max_radius_range[0] }}-{{ max_radius_range[1] }})</span></label>
+      <input type="number" step="any" min="{{ max_radius_range[0] }}" max="{{ max_radius_range[1] }}" name="max_search_radius_m" id="max_search_radius_m" value="{{ form.get('max_search_radius_m','25') }}"></div>
+  </div>
+  <div class="grid-2">
+    <div class="field"><label for="ga_population_size">GA population size <span class="muted">({{ ga_pop_range[0] }}-{{ ga_pop_range[1] }})</span></label>
+      <input type="number" step="1" min="{{ ga_pop_range[0] }}" max="{{ ga_pop_range[1] }}" name="ga_population_size" id="ga_population_size" value="{{ form.get('ga_population_size','40') }}"></div>
+    <div class="field"><label for="ga_generations">GA generations <span class="muted">({{ ga_gen_range[0] }}-{{ ga_gen_range[1] }})</span></label>
+      <input type="number" step="1" min="{{ ga_gen_range[0] }}" max="{{ ga_gen_range[1] }}" name="ga_generations" id="ga_generations" value="{{ form.get('ga_generations','60') }}"></div>
+  </div>
   <button type="submit">Create Target</button>
 </form>
 </div>

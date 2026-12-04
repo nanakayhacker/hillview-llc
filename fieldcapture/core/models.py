@@ -185,7 +185,21 @@ class MreTarget:
     validated ranges (core/mre_geospatial.py), and the fitted
     variogram once an estimation run has completed. `variogram_model`
     and friends stay `None` until `estimated_at` is set -- a target
-    can exist, referenced and re-run, long before it has a result."""
+    can exist, referenced and re-run, long before it has a result.
+
+    `variogram_model_choice`/`block_size_m`/`max_search_radius_m`/
+    `ga_population_size`/`ga_generations` are the geologist's own INPUT
+    settings for the next estimation run -- editable any time before
+    (or between) runs via the Geospatial MRE "Edit parameters" form,
+    per the user's own explicit request. Kept distinct from
+    `variogram_model`/`nugget`/`sill`/`range_m` above, which are the
+    fitted OUTPUT of the most recent run and are never hand-edited.
+    Defaults match `core/mre_geospatial.py`'s own
+    `BLOCK_SIZE_M`/`MAX_SEARCH_RADIUS_M` and `core/geostatistics.py`'s
+    own `GAFitConfig` defaults (duplicated here as literals, not
+    imported, to avoid a core.models -> core.mre_geospatial import in
+    the wrong direction -- core/mre_geospatial.py already imports FROM
+    this module)."""
 
     target_id: str
     project: str
@@ -200,6 +214,11 @@ class MreTarget:
     anisotropy_ratio: float | None = None
     azimuth_deg: float | None = None
     estimated_at: _dt.datetime | None = None
+    variogram_model_choice: str = "spherical"
+    block_size_m: float = 20.0
+    max_search_radius_m: float = 25.0
+    ga_population_size: int = 40
+    ga_generations: int = 60
 
 
 @dataclass(frozen=True)

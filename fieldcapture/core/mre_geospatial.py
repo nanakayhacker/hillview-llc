@@ -80,8 +80,17 @@ if TYPE_CHECKING:
 DILUTION_PCT_RANGE: tuple[float, float] = (8.0, 12.0)
 SPECIFIC_GRAVITY_RANGE: tuple[float, float] = (1.2, 1.5)
 
-BLOCK_SIZE_M = 20.0  # "titling 20m X 20m square block building system"
-MAX_SEARCH_RADIUS_M = 25.0  # "maximum radial distance for estimation ... should be maximum 25 meters"
+BLOCK_SIZE_M = 20.0  # "titling 20m X 20m square block building system" -- the default, now editable per target
+MAX_SEARCH_RADIUS_M = 25.0  # "maximum radial distance for estimation ... should be maximum 25 meters" -- default, editable
+
+VARIOGRAM_MODEL_CHOICES: tuple[str, ...] = ("spherical", "exponential", "gaussian")
+# Sane bounds on the GA's own tunables -- wide enough for a real fit,
+# narrow enough that a typo (e.g. an extra zero) can't make a single
+# estimation run hang for minutes on a field laptop.
+BLOCK_SIZE_M_RANGE: tuple[float, float] = (5.0, 100.0)
+MAX_SEARCH_RADIUS_M_RANGE: tuple[float, float] = (5.0, 200.0)
+GA_POPULATION_SIZE_RANGE: tuple[int, int] = (10, 500)
+GA_GENERATIONS_RANGE: tuple[int, int] = (10, 500)
 
 # The correct gram-per-troy-ounce constant -- core/mre.py's own
 # corrected value (see docs/DATA_ISSUES.md), reused verbatim rather
@@ -103,6 +112,32 @@ def validate_specific_gravity(value: float) -> None:
         raise ValueError(
             f"specific gravity must be {lo:g}-{hi:g} t/m³ (auriferous gravel), got {value:g} t/m³"
         )
+
+
+def validate_variogram_model_choice(value: str) -> None:
+    if value not in VARIOGRAM_MODEL_CHOICES:
+        raise ValueError(f"variogram model must be one of {VARIOGRAM_MODEL_CHOICES}, got {value!r}")
+
+
+def validate_block_size_m(value: float) -> None:
+    lo, hi = BLOCK_SIZE_M_RANGE
+    if not (lo <= value <= hi):
+        raise ValueError(f"block size must be {lo:g}-{hi:g} m, got {value:g} m")
+
+
+def validate_max_search_radius_m(value: float) -> None:
+    lo, hi = MAX_SEARCH_RADIUS_M_RANGE
+    if not (lo <= value <= hi):
+        raise ValueError(f"max search radius must be {lo:g}-{hi:g} m, got {value:g} m")
+
+
+def validate_ga_config(population_size: int, generations: int) -> None:
+    pop_lo, pop_hi = GA_POPULATION_SIZE_RANGE
+    gen_lo, gen_hi = GA_GENERATIONS_RANGE
+    if not (pop_lo <= population_size <= pop_hi):
+        raise ValueError(f"GA population size must be {pop_lo}-{pop_hi}, got {population_size}")
+    if not (gen_lo <= generations <= gen_hi):
+        raise ValueError(f"GA generations must be {gen_lo}-{gen_hi}, got {generations}")
 
 
 def _boundary_geometry(boundary_layer: GisLayer, layers_dir, target_epsg: int):
@@ -250,15 +285,34 @@ class TargetEstimationResult:
 
 
 def estimate_target(
-    repo, target, boundary_layer: GisLayer, layers_dir, ga_config: GAFitConfig | None = None
+    repo, target, boundary_layer: GisLayer, layers_dir,
+    model_name: str | None = None,
+    block_size_m: float | None = None,
+    max_radius_m: float | None = None,
+    ga_config: GAFitConfig | None = None,
 ) -> TargetEstimationResult:
     """Runs the full geospatially-constrained estimation for one
     target: point-in-polygon pit filtering -> enriched interval samples
-    -> GA variogram fit -> 20x20 m block grid -> ordinary kriging ->
+    -> GA variogram fit -> block grid -> ordinary kriging ->
     dilution/specific-gravity -> indicative classification. Raises
     GisError (never silently returns an empty/fabricated result) if
-    there is not enough real data to estimate from."""
-    from core.geostatistics import experimental_variogram, fit_variogram_ga, ordinary_krige_point
+    there is not enough real data to estimate from.
+
+    `model_name`/`block_size_m`/`max_radius_m`/`ga_config` default to
+    the TARGET's OWN stored input settings (`variogram_model_choice`,
+    `block_size_m`, `max_search_radius_m`, `ga_population_size`/
+    `ga_generations`) -- the geologist's own editable parameters, per
+    the user's explicit request to edit these before each build -- so a
+    caller that passes nothing gets exactly what the target's own
+    "Edit parameters" form last set (or the documented defaults, for a
+    target created before this was editable)."""
+    from core.geostatistics import GAFitConfig, experimental_variogram, fit_variogram_ga, ordinary_krige_point
+
+    model_name = model_name or target.variogram_model_choice
+    block_size_m = block_size_m or target.block_size_m
+    max_radius_m = max_radius_m or target.max_search_radius_m
+    if ga_config is None:
+        ga_config = GAFitConfig(population_size=target.ga_population_size, generations=target.ga_generations)
 
     pits = pits_in_boundary(repo, target.project, boundary_layer, layers_dir)
     samples = samples_from_pits(repo, pits)
@@ -269,29 +323,29 @@ def estimate_target(
             "and krige a block model"
         )
 
-    bins = experimental_variogram(samples, max_lag_m=MAX_SEARCH_RADIUS_M, n_bins=10)
+    bins = experimental_variogram(samples, max_lag_m=max_radius_m, n_bins=10)
     if not bins:
         raise GisError(
-            f"target {target.target_id!r}: no sample pairs fall within the {MAX_SEARCH_RADIUS_M:g} m search radius "
+            f"target {target.target_id!r}: no sample pairs fall within the {max_radius_m:g} m search radius "
             "-- too sparse to fit a variogram for this target"
         )
-    variogram = fit_variogram_ga(bins, max_range_m=MAX_SEARCH_RADIUS_M, config=ga_config)
+    variogram = fit_variogram_ga(bins, max_range_m=max_radius_m, model_name=model_name, config=ga_config)
 
     target_epsg = repo.get_project_epsg_code(target.project)
-    centers = generate_block_grid(boundary_layer, layers_dir, target_epsg)
+    centers = generate_block_grid(boundary_layer, layers_dir, target_epsg, block_size_m=block_size_m)
     thickness_points = pit_intercept_thicknesses(repo, pits)
 
     dilution_fraction = target.dilution_pct / 100.0
     blocks: list[MreTargetBlock] = []
     for bx, by in centers:
-        kriged = ordinary_krige_point(samples, bx, by, 0.0, variogram, max_radius_m=MAX_SEARCH_RADIUS_M, min_samples=2)
+        kriged = ordinary_krige_point(samples, bx, by, 0.0, variogram, max_radius_m=max_radius_m, min_samples=2)
         if kriged is None:
             continue
-        thickness_m = _idw_thickness(thickness_points, bx, by, MAX_SEARCH_RADIUS_M)
+        thickness_m = _idw_thickness(thickness_points, bx, by, max_radius_m)
         if thickness_m is None or thickness_m <= 0:
             continue
 
-        raw_volume_m3 = BLOCK_SIZE_M * BLOCK_SIZE_M * thickness_m
+        raw_volume_m3 = block_size_m * block_size_m * thickness_m
         # Dilution: grade is reduced and apparent (diluted) volume/mass
         # is increased by the same factor, so total metal content is
         # conserved -- raw_volume * raw_grade == diluted_volume *
@@ -313,3 +367,62 @@ def estimate_target(
         )
 
     return TargetEstimationResult(variogram=variogram, blocks=blocks, n_samples=len(samples), n_pits=len(pits))
+
+
+def export_target_blocks_shapefile(repo, target, layers_dir, out_dir) -> "Path":
+    """The "2D surface output map ... transformed into downloadable
+    ESRI shapefile with all its associated working files" deliverable:
+    every one of this target's own stored 20x20m (or whatever
+    `target.block_size_m` was at estimation time) blocks becomes one
+    real square Polygon feature, with every `MreTargetBlock` field as
+    an attribute, in the target's own project CRS (the same CRS the
+    kriging itself ran in -- block_x/block_y are already in it, so no
+    reprojection). Zipped into one `.zip` containing the real
+    `.shp`/`.shx`/`.dbf`/`.prj` set a GIS tool expects, the same way a
+    geologist already uploads a boundary polygon to this app. Raises
+    GisError if the target has not been estimated yet (never writes an
+    empty/fabricated shapefile)."""
+    import zipfile
+    from pathlib import Path
+
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    blocks = repo.get_mre_target_blocks(target.target_id)
+    if not blocks:
+        raise GisError(f"target {target.target_id!r} has not been estimated yet -- no blocks to export")
+
+    target_epsg = repo.get_project_epsg_code(target.project)
+    if target_epsg is None:
+        raise GisError(f"project {target.project!r} has no epsg_code set -- cannot export a georeferenced shapefile")
+
+    half = target.block_size_m / 2
+    gdf = gpd.GeoDataFrame(
+        {
+            "target_id": [b.target_id for b in blocks],
+            "grade_gm3": [b.grade_g_m3 for b in blocks],
+            "dil_grade": [b.diluted_grade_g_m3 for b in blocks],
+            "krig_var": [b.kriging_variance for b in blocks],
+            "n_samples": [b.n_samples_used for b in blocks],
+            "thick_m": [b.thickness_m for b in blocks],
+            "volume_m3": [b.volume_m3 for b in blocks],
+            "tonnage_t": [b.tonnage_t for b in blocks],
+            "resrc_oz": [b.resource_oz for b in blocks],
+            "class": [b.classification for b in blocks],
+        },
+        geometry=[box(b.block_x - half, b.block_y - half, b.block_x + half, b.block_y + half) for b in blocks],
+        crs=f"EPSG:{target_epsg}",
+    )
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    shp_dir = out_dir / f"{target.target_id}_blocks_shp"
+    shp_dir.mkdir(exist_ok=True)
+    shp_path = shp_dir / f"{target.target_id}_blocks.shp"
+    gdf.to_file(shp_path, driver="ESRI Shapefile")
+
+    zip_path = out_dir / f"{target.target_id}_blocks.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        for f in shp_dir.iterdir():
+            zf.write(f, f.name)
+    return zip_path

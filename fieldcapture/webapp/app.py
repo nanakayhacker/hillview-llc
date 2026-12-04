@@ -49,11 +49,21 @@ from core.mapping import (
 )
 from core.models import Block, CountryGeologyLayer, GisLayer, IntervalInput, MreTarget, PitHeader
 from core.mre_geospatial import (
+    BLOCK_SIZE_M_RANGE,
     DILUTION_PCT_RANGE,
+    GA_GENERATIONS_RANGE,
+    GA_POPULATION_SIZE_RANGE,
+    MAX_SEARCH_RADIUS_M_RANGE,
     SPECIFIC_GRAVITY_RANGE,
+    VARIOGRAM_MODEL_CHOICES,
     estimate_target,
+    export_target_blocks_shapefile,
+    validate_block_size_m,
     validate_dilution_pct,
+    validate_ga_config,
+    validate_max_search_radius_m,
     validate_specific_gravity,
+    validate_variogram_model_choice,
 )
 from core.mre_report import generate_target_docx, generate_target_pdf, generate_target_xlsx
 from core.project_setup import (
@@ -1083,6 +1093,17 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             projects=[r["name"] for r in repo.list_projects()], project=project, targets=targets,
         )
 
+    def _mre_param_ranges() -> dict:
+        """Shared range/choice context for the target-creation form and
+        the "Edit parameters" form on the detail page -- one place to
+        keep these in sync with core/mre_geospatial.py's own validators."""
+        return dict(
+            dilution_range=DILUTION_PCT_RANGE, sg_range=SPECIFIC_GRAVITY_RANGE,
+            variogram_choices=VARIOGRAM_MODEL_CHOICES, block_size_range=BLOCK_SIZE_M_RANGE,
+            max_radius_range=MAX_SEARCH_RADIUS_M_RANGE, ga_pop_range=GA_POPULATION_SIZE_RANGE,
+            ga_gen_range=GA_GENERATIONS_RANGE,
+        )
+
     @app.route("/mre-targets/new", methods=["GET", "POST"])
     def mre_target_new():
         project = _current_project()
@@ -1094,28 +1115,76 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                 boundary_layer_id = int(request.form["boundary_layer_id"])
                 dilution_pct = float(request.form["dilution_pct"])
                 specific_gravity = float(request.form["specific_gravity"])
+                variogram_model_choice = request.form.get("variogram_model_choice", "spherical")
+                block_size_m = float(request.form.get("block_size_m") or 20.0)
+                max_search_radius_m = float(request.form.get("max_search_radius_m") or 25.0)
+                ga_population_size = int(request.form.get("ga_population_size") or 40)
+                ga_generations = int(request.form.get("ga_generations") or 60)
                 validate_dilution_pct(dilution_pct)
                 validate_specific_gravity(specific_gravity)
+                validate_variogram_model_choice(variogram_model_choice)
+                validate_block_size_m(block_size_m)
+                validate_max_search_radius_m(max_search_radius_m)
+                validate_ga_config(ga_population_size, ga_generations)
                 repo.create_mre_target(MreTarget(
                     target_id=target_id, project=project, boundary_layer_id=boundary_layer_id,
                     dilution_pct=dilution_pct, specific_gravity=specific_gravity, created_at=dt.datetime.now(),
+                    variogram_model_choice=variogram_model_choice, block_size_m=block_size_m,
+                    max_search_radius_m=max_search_radius_m, ga_population_size=ga_population_size,
+                    ga_generations=ga_generations,
                 ))
             except (KeyError, ValueError) as exc:
                 flash(f"Could not create target: {exc}", "error")
                 return render_template(
                     "mre_target_new.html", projects=[r["name"] for r in repo.list_projects()], project=project,
-                    boundary_layers=boundary_layers, form=request.form,
-                    dilution_range=DILUTION_PCT_RANGE, sg_range=SPECIFIC_GRAVITY_RANGE,
+                    boundary_layers=boundary_layers, form=request.form, **_mre_param_ranges(),
                 )
             except Exception as exc:  # sqlite IntegrityError (duplicate/missing FK), etc.
                 flash(f"Could not create target: {exc}", "error")
                 return redirect(url_for("mre_target_new", project=project))
-            flash(f"Target {target_id} created. Run its estimation next.", "success")
+            flash(f"Target {target_id} created. Edit its parameters below if needed, then run its estimation.", "success")
             return redirect(url_for("mre_target_detail", target_id=target_id))
         return render_template(
             "mre_target_new.html", projects=[r["name"] for r in repo.list_projects()], project=project,
-            boundary_layers=boundary_layers, form={}, dilution_range=DILUTION_PCT_RANGE, sg_range=SPECIFIC_GRAVITY_RANGE,
+            boundary_layers=boundary_layers, form={}, **_mre_param_ranges(),
         )
+
+    @app.route("/mre-targets/<target_id>/params", methods=["POST"])
+    def mre_target_params(target_id: str):
+        """Edits a target's own estimation input settings any time
+        before (or between) runs -- the user's own explicit "editable
+        ... prior to the block modelling building process" request.
+        Invalidates any existing block model (see
+        `Repository.update_mre_target_params`'s own docstring) rather
+        than leaving a stored result that no longer matches its own
+        recorded settings."""
+        target = repo.get_mre_target(target_id)
+        if target is None:
+            flash(f"No such target {target_id!r}.", "error")
+            return redirect(url_for("mre_targets_list"))
+        try:
+            updates = {
+                "dilution_pct": float(request.form["dilution_pct"]),
+                "specific_gravity": float(request.form["specific_gravity"]),
+                "variogram_model_choice": request.form.get("variogram_model_choice", "spherical"),
+                "block_size_m": float(request.form["block_size_m"]),
+                "max_search_radius_m": float(request.form["max_search_radius_m"]),
+                "ga_population_size": int(request.form["ga_population_size"]),
+                "ga_generations": int(request.form["ga_generations"]),
+            }
+        except (KeyError, ValueError) as exc:
+            flash(f"Could not update parameters: {exc}", "error")
+            return redirect(url_for("mre_target_detail", target_id=target_id))
+        errors = repo.update_mre_target_params(target_id, updates)
+        if errors:
+            for err in errors:
+                flash(f"Could not update parameters: {err.message}", "error")
+        else:
+            msg = "Parameters updated."
+            if target.estimated_at is not None:
+                msg += " The previous block model was cleared -- run estimation again to get a new result."
+            flash(msg, "success")
+        return redirect(url_for("mre_target_detail", target_id=target_id))
 
     @app.route("/mre-targets/<target_id>")
     def mre_target_detail(target_id: str):
@@ -1212,6 +1281,26 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             flash(f"Could not generate the {fmt.upper()} report: {exc}", "error")
             return redirect(url_for("mre_target_detail", target_id=target_id))
         return send_from_directory(reports_dir, out_path.name, as_attachment=True)
+
+    @app.route("/mre-targets/<target_id>/blocks.zip")
+    def mre_target_blocks_shapefile(target_id: str):
+        """The 2D surface output: every estimated block as a real
+        20x20m (or whatever block size was used) square polygon
+        feature, downloadable as a real ESRI shapefile (.shp/.shx/.dbf/
+        .prj, zipped) -- the user's own explicit "transformed into
+        downloadable ESRI shapefile with all its associated working
+        files" request."""
+        target, _, _ = _mre_target_or_none(target_id)
+        if target is None:
+            flash(f"Target {target_id!r} has not been estimated yet.", "error")
+            return redirect(url_for("mre_target_detail", target_id=target_id))
+        reports_dir = app.layers_dir / target.project / "mre_reports"
+        try:
+            zip_path = export_target_blocks_shapefile(repo, target, app.layers_dir, reports_dir)
+        except (GisError, ImportError) as exc:
+            flash(f"Could not export the block shapefile: {exc}", "error")
+            return redirect(url_for("mre_target_detail", target_id=target_id))
+        return send_from_directory(reports_dir, zip_path.name, as_attachment=True)
 
     # ------------------------------------------------------------------
     # Synthesis / export (Phase 3): one click regenerates all five

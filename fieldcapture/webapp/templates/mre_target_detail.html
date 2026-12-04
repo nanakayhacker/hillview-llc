@@ -18,6 +18,39 @@
   {% endif %}
 </div>
 
+<div class="card">
+  <h3>Estimation parameters <span class="muted">(editable any time before running -- changing any of these clears
+    an existing block model, since it was built from the OLD settings)</span></h3>
+  <form method="post" action="{{ url_for('mre_target_params', target_id=target.target_id) }}">
+    <div class="grid-2">
+      <div class="field"><label for="dilution_pct">Dilution %</label>
+        <input type="number" step="any" min="8" max="12" name="dilution_pct" id="dilution_pct" value="{{ target.dilution_pct }}" required></div>
+      <div class="field"><label for="specific_gravity">Specific gravity (t/m³)</label>
+        <input type="number" step="any" min="1.2" max="1.5" name="specific_gravity" id="specific_gravity" value="{{ target.specific_gravity }}" required></div>
+    </div>
+    <div class="grid-2">
+      <div class="field"><label for="variogram_model_choice">Variogram model</label>
+        <select name="variogram_model_choice" id="variogram_model_choice">
+          {% for m in ("spherical", "exponential", "gaussian") %}
+            <option value="{{ m }}" {% if target.variogram_model_choice == m %}selected{% endif %}>{{ m }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field"><label for="block_size_m">Block size (m)</label>
+        <input type="number" step="any" min="5" max="100" name="block_size_m" id="block_size_m" value="{{ target.block_size_m }}" required></div>
+    </div>
+    <div class="grid-2">
+      <div class="field"><label for="max_search_radius_m">Max search radius (m)</label>
+        <input type="number" step="any" min="5" max="200" name="max_search_radius_m" id="max_search_radius_m" value="{{ target.max_search_radius_m }}" required></div>
+      <div class="field"><label for="ga_population_size">GA population size</label>
+        <input type="number" step="1" min="10" max="500" name="ga_population_size" id="ga_population_size" value="{{ target.ga_population_size }}" required></div>
+    </div>
+    <div class="field"><label for="ga_generations">GA generations</label>
+      <input type="number" step="1" min="10" max="500" name="ga_generations" id="ga_generations" value="{{ target.ga_generations }}" required></div>
+    <button type="submit" class="btn-small">Update parameters</button>
+  </form>
+</div>
+
 {% if totals %}
 <div class="card">
   <h3>Resource estimate <span class="muted">(indicative -- pending Competent Person review)</span></h3>
@@ -35,6 +68,7 @@
     <a class="btn-small" href="{{ url_for('mre_target_report', target_id=target.target_id, fmt='pdf') }}">PDF report</a>
     <a class="btn-small" href="{{ url_for('mre_target_report', target_id=target.target_id, fmt='xlsx') }}">Excel</a>
     <a class="btn-small" href="{{ url_for('mre_target_report', target_id=target.target_id, fmt='docx') }}">Word</a>
+    <a class="btn-small" href="{{ url_for('mre_target_blocks_shapefile', target_id=target.target_id) }}">Block shapefile (ZIP)</a>
   </p>
 
   <div class="table-wrap">
