@@ -15,6 +15,7 @@ from core.geostatistics import (
     GAFitConfig,
     Sample3D,
     VariogramModel,
+    conditional_simulate,
     directional_experimental_variogram,
     experimental_variogram,
     fit_anisotropy_ga,
@@ -258,3 +259,67 @@ def test_fit_anisotropy_ga_recovers_a_known_anisotropy_ratio_and_azimuth():
 def test_fit_anisotropy_ga_raises_on_no_bins():
     with pytest.raises(ValueError, match="no directional experimental variogram bins"):
         fit_anisotropy_ga([], max_range_m=25.0)
+
+
+def test_conditional_simulate_exactly_reproduces_a_samples_own_value_with_zero_spread():
+    """The defining property of CONDITIONAL simulation (as opposed to
+    an unconditional random field): simulating AT a sample's own exact
+    location must reproduce that sample's own value in every single
+    realisation, with zero spread across them -- the real sample data
+    is honoured exactly, not just approximated."""
+    model = VariogramModel(model="spherical", nugget=0.001, sill=0.03, range_m=20.0, anisotropy_ratio=1.0, azimuth_deg=0.0)
+    samples = [
+        Sample3D(pit_id="A", x=0, y=0, z=0, grade_g_m3=0.12, thickness_m=1.0),
+        Sample3D(pit_id="B", x=12, y=5, z=0, grade_g_m3=0.31, thickness_m=1.0),
+        Sample3D(pit_id="C", x=-8, y=10, z=0, grade_g_m3=0.05, thickness_m=1.0),
+        Sample3D(pit_id="D", x=5, y=-15, z=0, grade_g_m3=0.18, thickness_m=1.0),
+    ]
+    target_points = [(s.x, s.y) for s in samples]
+    results = conditional_simulate(samples, target_points, model, n_realizations=30, seed=1)
+    assert len(results) == len(samples)
+    for s, r in zip(samples, results):
+        # Tiny numerical jitter (added to the covariance matrices' own
+        # diagonals purely to keep their inverse/Cholesky well-posed)
+        # means this isn't bit-exact, but it must be exact to many more
+        # decimal places than the real grade values themselves carry.
+        assert r.p50_g_m3 == pytest.approx(s.grade_g_m3, abs=1e-3)
+        assert r.std_g_m3 == pytest.approx(0.0, abs=1e-3)
+
+
+def test_conditional_simulate_gives_real_spread_and_ordered_percentiles_away_from_data():
+    """Simulating far from every sample (little conditioning
+    information) must show real, non-zero simulated spread, with
+    P10 <= P50 <= P90 always holding by construction (they are real
+    percentiles of the same realisations, not independently estimated
+    numbers that could cross)."""
+    model = VariogramModel(model="spherical", nugget=0.002, sill=0.02, range_m=15.0, anisotropy_ratio=1.0, azimuth_deg=0.0)
+    samples = [
+        Sample3D(pit_id="A", x=0, y=0, z=0, grade_g_m3=0.10, thickness_m=1.0),
+        Sample3D(pit_id="B", x=10, y=0, z=0, grade_g_m3=0.25, thickness_m=1.0),
+        Sample3D(pit_id="C", x=5, y=10, z=0, grade_g_m3=0.15, thickness_m=1.0),
+    ]
+    # Far outside the variogram's own range -- the simulation has almost no
+    # real conditioning information here, so the simulated spread must be
+    # close to the full, unconditional sill-based variance, not near zero.
+    far_point = [(500.0, 500.0)]
+    results = conditional_simulate(samples, far_point, model, n_realizations=200, seed=2)
+    assert len(results) == 1
+    r = results[0]
+    assert r.p10_g_m3 <= r.p50_g_m3 <= r.p90_g_m3
+    assert r.std_g_m3 > 0.05  # real, substantial spread -- not the near-zero spread seen right at a sample
+
+
+def test_conditional_simulate_raises_with_too_few_samples():
+    model = VariogramModel(model="spherical", nugget=0.0, sill=0.02, range_m=20.0, anisotropy_ratio=1.0, azimuth_deg=0.0)
+    samples = [Sample3D(pit_id="A", x=0, y=0, z=0, grade_g_m3=0.1, thickness_m=1.0)]
+    with pytest.raises(ValueError, match="at least 2 samples"):
+        conditional_simulate(samples, [(5.0, 5.0)], model)
+
+
+def test_conditional_simulate_returns_empty_list_for_no_targets():
+    model = VariogramModel(model="spherical", nugget=0.0, sill=0.02, range_m=20.0, anisotropy_ratio=1.0, azimuth_deg=0.0)
+    samples = [
+        Sample3D(pit_id="A", x=0, y=0, z=0, grade_g_m3=0.1, thickness_m=1.0),
+        Sample3D(pit_id="B", x=10, y=0, z=0, grade_g_m3=0.2, thickness_m=1.0),
+    ]
+    assert conditional_simulate(samples, [], model) == []
