@@ -16,20 +16,22 @@ coloured 3D line segment, exactly the same underlying data
 derivation of those four sheets from Module 1's capture data) a real
 drillhole-modelling package would plot from.
 
-Every one of this project's real pits is a vertical hole (Azimuth 0,
-Dip -90 -- confirmed directly against every real SURVEY row on file,
-100% of them, no exceptions; see core/export_excel.py's own docstring),
-so a hole here is simply a vertical line at its own (Easting, Northing)
-from its collar RL down to RL - max depth -- not a general 3D borehole
-trace. If a future project ever logs a non-vertical pit, this will need
-real survey-station interpolation; flagged here rather than silently
-assumed to generalise.
+Every one of this project's real pits logged so far is a vertical hole
+(Azimuth 0, Dip -90 -- confirmed directly against every real SURVEY row
+on file, 100% of them, no exceptions; see core/export_excel.py's own
+docstring). `PitHeader.dip_deg`/`azimuth_deg` default to exactly that
+(-90, 0), so nothing here changes for any pit that never sets them --
+but every interval is now desurveyed for real, via
+`core/drillhole_desurvey.py`'s minimum-curvature-reducing straight-line
+formula, so a pit WITH a real non-vertical reading is placed correctly
+in 3D too, not silently assumed vertical.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 from core.computations import compute_interval
+from core.drillhole_desurvey import Point3D, position_along_straight_hole
 from db.repository import Repository
 
 # Reuses Module 7's own fixed categorical palette (core/dashboard.py) so a
@@ -52,10 +54,12 @@ def _lithology_colors(lithologies: list[str]) -> dict[str, str]:
 @dataclass(frozen=True)
 class DrillholeSegment:
     pit_id: str
-    easting: float
-    northing: float
-    z_from: float  # RL - from_m
-    z_to: float  # RL - to_m
+    x_from: float
+    y_from: float
+    z_from: float
+    x_to: float
+    y_to: float
+    z_to: float
     lithology: str
     description: str | None
     grade_g_m3: float | None
@@ -63,16 +67,26 @@ class DrillholeSegment:
 
 
 def _pit_segments(repo: Repository, pit_id: str) -> list[DrillholeSegment]:
+    """Desurveys every interval along the pit's own real (dip, azimuth)
+    reading -- see core/drillhole_desurvey.py. For the real, universal
+    case on file today (dip=-90, azimuth=0, every pit vertical), this
+    reduces to exactly the previous `(pit.easting, pit.northing,
+    pit.rl - depth)` formula; for an inclined hole, each interval's own
+    endpoints now correctly drift in (x, y) with depth too, not just z."""
     pit = repo.get_pit(pit_id)
     if pit is None:
         return []
+    collar = Point3D(easting=pit.easting, northing=pit.northing, rl=pit.rl)
     segments = []
     for iv in repo.get_intervals(pit_id):
         c = compute_interval(iv)
+        p_from = position_along_straight_hole(collar, pit.dip_deg, pit.azimuth_deg, iv.from_m)
+        p_to = position_along_straight_hole(collar, pit.dip_deg, pit.azimuth_deg, iv.to_m)
         segments.append(
             DrillholeSegment(
-                pit_id=pit_id, easting=pit.easting, northing=pit.northing,
-                z_from=pit.rl - iv.from_m, z_to=pit.rl - iv.to_m,
+                pit_id=pit_id,
+                x_from=p_from.easting, y_from=p_from.northing, z_from=p_from.rl,
+                x_to=p_to.easting, y_to=p_to.northing, z_to=p_to.rl,
                 lithology=iv.lithology, description=iv.description,
                 grade_g_m3=c.section_grade_adj_g_m3, recovery_remarks=iv.recovery_remarks,
             )
@@ -102,8 +116,8 @@ def build_drillhole_3d(repo: Repository, pit_ids: list[str]):
     shown_in_legend: set[str] = set()
     xs, ys, zs = [], [], []
     for s in all_segments:
-        xs += [s.easting]
-        ys += [s.northing]
+        xs += [s.x_from, s.x_to]
+        ys += [s.y_from, s.y_to]
         zs += [s.z_from, s.z_to]
         color = colors.get(s.lithology, CATEGORICAL[-1])
         grade_text = f"{s.grade_g_m3:.3f} g/m³" if s.grade_g_m3 is not None else "not yet assayed"
@@ -114,7 +128,7 @@ def build_drillhole_3d(repo: Repository, pit_ids: list[str]):
         )
         fig.add_trace(
             go.Scatter3d(
-                x=[s.easting, s.easting], y=[s.northing, s.northing], z=[s.z_from, s.z_to],
+                x=[s.x_from, s.x_to], y=[s.y_from, s.y_to], z=[s.z_from, s.z_to],
                 mode="lines+markers", line=dict(color=color, width=14), marker=dict(size=3, color=color),
                 name=s.lithology, legendgroup=s.lithology, showlegend=s.lithology not in shown_in_legend,
                 hovertemplate=hover + "<extra></extra>",

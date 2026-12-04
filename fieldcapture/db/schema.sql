@@ -71,6 +71,8 @@ CREATE TABLE IF NOT EXISTS pits (
     pit_condition     TEXT,
     pit_type          TEXT,
     status            TEXT NOT NULL DEFAULT 'open',  -- open / complete / locked
+    dip_deg           REAL NOT NULL DEFAULT -90.0,  -- from horizontal, -90 = straight down (every real pit on file)
+    azimuth_deg       REAL NOT NULL DEFAULT 0.0,    -- compass bearing from north, clockwise; see core/drillhole_desurvey.py
     pit_washed_grade_g_m3 REAL,   -- cached Module-1 aggregate, rewritten by the recompute cascade
     pit_block_grade_g_m3  REAL,
     bulk_block_grade_g_t  REAL

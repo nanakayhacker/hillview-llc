@@ -142,6 +142,15 @@ class Repository:
         for column, sql_type in mre_additions.items():
             if column not in existing_mre:
                 self.conn.execute(f"ALTER TABLE mre_targets ADD COLUMN {column} {sql_type}")
+
+        existing_pit_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(pits)").fetchall()}
+        pit_additions = {
+            "dip_deg": "REAL NOT NULL DEFAULT -90.0",
+            "azimuth_deg": "REAL NOT NULL DEFAULT 0.0",
+        }
+        for column, sql_type in pit_additions.items():
+            if column not in existing_pit_columns:
+                self.conn.execute(f"ALTER TABLE pits ADD COLUMN {column} {sql_type}")
         self.conn.commit()
 
     def _repair_projects_with_no_prospect(self) -> None:
@@ -173,12 +182,14 @@ class Repository:
             raise RepositoryError([duplicate_pit_id_error(pit.pit_id)])
         self.conn.execute(
             """INSERT INTO pits (pit_id, project, prospect, max_depth_m, planned_intervals,
-                   easting, northing, rl, logger, date, landform, comments, pit_condition, pit_type, status)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   easting, northing, rl, logger, date, landform, comments, pit_condition, pit_type, status,
+                   dip_deg, azimuth_deg)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 pit.pit_id, pit.project, pit.prospect, pit.max_depth_m, pit.planned_intervals,
                 pit.easting, pit.northing, pit.rl, pit.logger, pit.date.isoformat(),
                 pit.landform, pit.comments, pit.pit_condition, pit.pit_type, pit.status,
+                pit.dip_deg, pit.azimuth_deg,
             ),
         )
         self.conn.commit()
@@ -194,6 +205,7 @@ class Repository:
             easting=row["easting"], northing=row["northing"], rl=row["rl"], logger=row["logger"],
             date=dt.date.fromisoformat(row["date"]), landform=row["landform"], comments=row["comments"],
             pit_condition=row["pit_condition"], pit_type=row["pit_type"], status=row["status"],
+            dip_deg=row["dip_deg"], azimuth_deg=row["azimuth_deg"],
         )
 
     @_locked
@@ -219,7 +231,7 @@ class Repository:
 
         editable = {
             "easting", "northing", "rl", "logger", "date", "landform", "comments",
-            "pit_condition", "pit_type", "max_depth_m",
+            "pit_condition", "pit_type", "max_depth_m", "dip_deg", "azimuth_deg",
         }
         unknown = set(updates) - editable
         if unknown:
