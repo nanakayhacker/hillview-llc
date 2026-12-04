@@ -303,6 +303,94 @@ architecture on both platforms). Plotly was chosen specifically because
 it delivers that same chart variety while staying cross-platform and
 network-free.
 
+## Attribute-based symbology and basemap outline contrast
+
+Per the user's own explicit request: "all GIS layers or shapefiles or
+vector or raster files must be visualized based on their attribute, as
+aided by symbology and characterizations," and "their outline must
+stand out when draped over the Google basemaps."
+
+Two real, concrete gaps existed before this, found by reading the
+actual route/template code rather than assumed:
+
+1. The Live Map page's `.geojson` endpoint only ever included
+   `purpose='boundary'` layers -- a geology/contour/block/other-purpose
+   layer a geologist uploaded was completely invisible on that page,
+   with no error anywhere (it simply never reached the response).
+2. Every vector layer, wherever it DID render (the static maps AND, now,
+   the live map), used one fixed colour per upload `purpose`
+   (`core.mapping._PURPOSE_STYLE`) -- never by the layer's own real
+   attribute data, and a single thin outline with no particular
+   contrast guarantee against a visually busy satellite basemap.
+
+### `core.mapping.pick_layer_symbology`
+
+Picks ONE attribute column to symbolise a layer by -- the same idea
+`classify_grades` already applies to pit grade, generalised to an
+arbitrary uploaded shapefile/MapInfo file whose own attribute schema is
+not known in advance. The heuristic (verified against real
+geopandas-built fixtures in `tests/test_mapping.py`, not assumed):
+
+- skips a bare feature-ID column (`fid`/`id`/`objectid`/`gid`/
+  `shape_id`/`index`, case-insensitive) -- unique per feature,
+  categorises nothing;
+- a numeric column with at least two distinct real values ->
+  **graduated**, 4 equal-interval classes over its own real min/max
+  (equal-interval, not `classify_grades`'s own fixed domain-meaningful
+  breaks, since an arbitrary uploaded attribute's own meaningful
+  breakpoints cannot be known in advance the way 0.09 g/m³ is for
+  grade);
+- a text column with 2-12 distinct non-null values -> **categorical**,
+  one colour per distinct value. More than 12 reads as closer to a
+  free-text/ID field than a real category (an unreadable legend) and is
+  skipped in favour of the next candidate column.
+- nothing qualifies -> **fallback** to the existing purpose-based
+  colour, never silently nothing.
+
+Symbology is computed server-side in Python for BOTH the static maps
+(`core.mapping.plot_layer_with_symbology`, used by
+`generate_pit_grade_map`) and the live map (`live_map_data` embeds each
+layer's own computed `SymbologyPlan` -- field, legend entries, and a
+`class_index` per feature -- into the GeoJSON response's own top-level
+`layers` list), so the two stay visually consistent rather than two
+independently-maintained colour schemes.
+
+### Outline "halo" contrast
+
+Every vector layer's own outline is now drawn with a wide, light
+stroke UNDERNEATH a narrower, saturated stroke on top (`core.mapping.
+_plot_outline_with_halo` for the static maps; the same two-pass
+casing-then-real-colour technique in `live_map.html`'s own Leaflet JS)
+-- the standard cartographic technique for keeping an outline legible
+against a visually busy or similarly-coloured basemap, instead of a
+single thin line that can disappear into it. Verified by actually
+rendering real fixtures for all three geometry families (Polygon,
+LineString, Point) and checking the output, not assumed from the
+library's own reputation -- a real bug was caught this way
+(`LineCollection.set() got an unexpected keyword argument
+'solid_capstyle'`, matplotlib's actual line-outline keyword is
+`capstyle`, not `solid_capstyle`). Point layers are deliberately
+skipped for the halo treatment -- a point marker's own dark edgecolor
+already gives it enough contrast, and a halo around a 10px marker read
+as visual noise, not help, when actually looked at.
+
+### Raster layers
+
+Leaflet cannot render an arbitrary GeoTIFF's own pixels without a tile
+server -- NOT attempted here, a real scope limit, not a half-measure
+dressed up as complete. What IS now shown: a raster layer's own extent,
+reprojected to WGS84 (`rasterio.warp.transform_bounds`) and rendered as
+a halo-outlined rectangle footprint, with a popup pointing the
+geologist at the GIS Maps page's own static PNG export (which DOES
+render the raster's real pixels, via `rasterio.plot.show`) for the full
+image. Confirmed this is a real improvement over the prior state, which
+had literally nothing for an uploaded raster on this page at all.
+
+A new point/MultiPoint UPLOADED LAYER (as opposed to a pit) renders as
+a small diamond marker -- deliberately a different shape from a pit's
+own square marker, so the two are never confused on a map that shows
+both.
+
 ## `requirements.txt` vs. `requirements-android.txt`
 
 | Package | Desktop | Android | Why |

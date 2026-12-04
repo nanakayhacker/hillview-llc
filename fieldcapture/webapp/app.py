@@ -44,6 +44,8 @@ from core.mapping import (
     generate_pit_grade_map,
     generate_resource_map,
     generate_target_resource_map,
+    pick_layer_symbology,
+    PURPOSE_OUTLINE_COLORS,
 )
 from core.models import Block, CountryGeologyLayer, GisLayer, IntervalInput, MreTarget, PitHeader
 from core.mre_geospatial import (
@@ -1467,20 +1469,53 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             selected_projects=selected,
             grade_breaks=DEFAULT_GRADE_BREAKS_G_M3,
             grade_colors=GRADE_CLASS_COLORS,
+            purpose_colors=PURPOSE_OUTLINE_COLORS,
         )
+
+    def _raster_footprint_wgs84(layer):
+        """The raster's own extent, reprojected to WGS84, as a plain
+        rectangle GeoJSON geometry -- Leaflet cannot render an arbitrary
+        GeoTIFF's own pixels without a tile server (not attempted here;
+        see docs/GIS_MAPPING.md), but at minimum a geologist should see
+        WHERE on the map an uploaded raster covers, with a visible,
+        halo-contrasted outline like every other layer, rather than the
+        raster being completely invisible on this page. Returns None on
+        any read failure, same degrade-gracefully convention as
+        `_read_layer_as_wgs84`."""
+        try:
+            import rasterio
+            from rasterio.warp import transform_bounds
+
+            with rasterio.open(app.layers_dir / layer.file_path) as src:
+                if src.crs is None:
+                    return None
+                west, south, east, north = transform_bounds(src.crs, "EPSG:4326", *src.bounds)
+            return {
+                "type": "Polygon",
+                "coordinates": [[[west, south], [east, south], [east, north], [west, north], [west, south]]],
+            }
+        except Exception:
+            return None
 
     @app.route("/map/<project>.geojson")
     def live_map_data(project: str):
-        """One project's pits + (if uploaded) boundary, as WGS84 GeoJSON
-        -- plain point geometries (never circles; styling by grade is the
-        front-end's job, see live_map.html) with the pit's own ID and
-        grade as properties, so the map can label and color each point.
-        The project's CRS is used if explicitly set, else the same
+        """One project's pits plus every one of its own uploaded GIS
+        layers (not just the boundary -- a real gap this used to have:
+        geology/contour/block/other-purpose layers were never shown on
+        this page at all), as WGS84 GeoJSON. Each vector layer's own
+        features carry a `class_index` property into a matching entry
+        in the response's own top-level `layers` list -- the live-map
+        equivalent of `core.mapping.pick_layer_symbology`'s graduated/
+        categorical styling plan for the static maps, computed the
+        exact same way, so the two stay visually consistent. Pit points
+        keep their own existing grade-based colouring untouched. The
+        project's CRS is used if explicitly set, else the same
         auto-detection agent `_suggested_epsg` uses -- transiently, for
         this view only; never silently persisted to projects.epsg_code
         without the geologist confirming it on the GIS Maps page."""
         epsg_code = repo.get_project_epsg_code(project) or _suggested_epsg(project)
         features = []
+        layers_meta = []
         if epsg_code is not None:
             try:
                 zone, northern = epsg_to_utm_zone(epsg_code)
@@ -1499,24 +1534,56 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                             },
                         }
                     )
-                # The property boundary, if the geologist uploaded one --
-                # this part DOES need geopandas (vector reprojection of an
-                # arbitrary polygon isn't reducible to the pure-point
-                # formula above), so it's wrapped to degrade gracefully
-                # rather than crash where geopandas isn't importable, or
-                # the file can't be read for any other reason.
-                for layer in repo.list_gis_layers(project, purpose="boundary"):
+                # Every uploaded layer, any purpose -- vector layers get
+                # real attribute-based symbology (or the layer's own
+                # purpose colour if nothing looks stylable); raster
+                # layers get a footprint outline only (see
+                # _raster_footprint_wgs84's own docstring). This DOES
+                # need geopandas/rasterio for the vector/raster reads
+                # respectively, so each is wrapped to degrade gracefully
+                # (skip just that one layer) rather than crash where
+                # geopandas isn't importable, or a file can't be read.
+                for layer in repo.list_gis_layers(project):
+                    if layer.kind == "raster":
+                        footprint = _raster_footprint_wgs84(layer)
+                        if footprint is None:
+                            continue
+                        layers_meta.append({
+                            "layer_id": layer.id, "display_name": layer.display_name, "purpose": layer.purpose,
+                            "geometry_type": "Polygon", "is_raster_footprint": True,
+                            "symbology": {"kind": "fallback", "field": None, "entries": []},
+                        })
+                        features.append({
+                            "type": "Feature", "geometry": footprint,
+                            "properties": {"layer_id": layer.id, "layer": layer.display_name, "project": project, "class_index": -1},
+                        })
+                        continue
+
                     gdf = _read_layer_as_wgs84(layer)
                     if gdf is None:
                         continue
-                    for geom in gdf.geometry:
+                    plan = pick_layer_symbology(gdf)
+                    layers_meta.append({
+                        "layer_id": layer.id, "display_name": layer.display_name, "purpose": layer.purpose,
+                        "geometry_type": layer.geometry_type,
+                        "symbology": {
+                            "kind": plan.kind, "field": plan.field,
+                            "entries": [{"label": e.label, "color": e.color} for e in plan.entries],
+                        },
+                    })
+                    for i, geom in enumerate(gdf.geometry):
                         features.append(
-                            {"type": "Feature", "geometry": geom.__geo_interface__,
-                             "properties": {"layer": layer.display_name, "project": project}}
+                            {
+                                "type": "Feature", "geometry": geom.__geo_interface__,
+                                "properties": {
+                                    "layer_id": layer.id, "layer": layer.display_name, "project": project,
+                                    "class_index": plan.class_index[i] if i < len(plan.class_index) else -1,
+                                },
+                            }
                         )
             except GisError:
                 pass
-        return {"type": "FeatureCollection", "features": features}
+        return {"type": "FeatureCollection", "features": features, "layers": layers_meta}
 
     # ------------------------------------------------------------------
     # Module 7 -- BI dashboard (donut/trend/spider/KPI/3D). Plotly is

@@ -8,6 +8,7 @@ import datetime as dt
 import io
 import json
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -135,6 +136,103 @@ def test_live_map_page_and_geojson_with_real_data(app_and_client):
     lon, lat = feature["geometry"]["coordinates"]
     assert -60 < lon < -59 and 6 < lat < 7  # the real pit's own real location, Guyana
     assert feature["properties"]["pit_id"] == "PRN001"
+
+
+def test_live_map_geojson_includes_every_layer_purpose_with_attribute_symbology(app_and_client, tmp_path):
+    """Real bug, reported directly: only `purpose='boundary'` layers
+    ever reached the live map -- a geology/contour/block/other layer a
+    geologist uploaded was completely invisible on this page, with no
+    error anywhere (it just never got into the response at all). Also
+    confirms the new per-feature `class_index` lines up with the
+    layer's own real categorical attribute column, the live-map
+    equivalent of `core.mapping.pick_layer_symbology`."""
+    app, client = app_and_client
+    _seed_real_pit(app)
+    app.repo.set_project_epsg_code("Puruni 3 Blocks", 32621)
+
+    build_dir = tmp_path / "geology_build"
+    build_dir.mkdir()
+    gdf = gpd.GeoDataFrame(
+        {"LITHOLOGY": ["GRAVEL", "CLAY", "GRAVEL"]},
+        geometry=[
+            Polygon([(229200, 699500), (229400, 699500), (229400, 699700), (229200, 699700)]),
+            Polygon([(229500, 699500), (229700, 699500), (229700, 699700), (229500, 699700)]),
+            Polygon([(229800, 699500), (230000, 699500), (230000, 699700), (229800, 699700)]),
+        ],
+        crs="EPSG:32621",
+    )
+    gdf.to_file(build_dir / "geology.shp")
+    layers_dir = Path(app.layers_dir)
+    dest_dir = layers_dir / "Puruni 3 Blocks" / "geology_layer"
+    dest_dir.mkdir(parents=True)
+    for f in build_dir.iterdir():
+        f.rename(dest_dir / f.name)
+    layer_id = app.repo.add_gis_layer(GisLayer(
+        id=None, project="Puruni 3 Blocks", purpose="geology", kind="vector",
+        file_path=str((dest_dir / "geology.shp").relative_to(layers_dir)),
+        display_name="Regional geology", epsg_code=32621, geometry_type="Polygon",
+        uploaded_at=dt.datetime.now(),
+    ))
+
+    resp = client.get("/map/Puruni 3 Blocks.geojson")
+    assert resp.status_code == 200
+    geojson = json.loads(resp.data)
+
+    layer_meta = next(m for m in geojson["layers"] if m["layer_id"] == layer_id)
+    assert layer_meta["symbology"]["kind"] == "categorical"
+    assert layer_meta["symbology"]["field"] == "LITHOLOGY"
+    assert len(layer_meta["symbology"]["entries"]) == 2  # GRAVEL, CLAY
+
+    layer_features = [f for f in geojson["features"] if f["properties"].get("layer_id") == layer_id]
+    assert len(layer_features) == 3
+    # The two GRAVEL polygons got the SAME class index (the same colour); CLAY got a different one.
+    class_indices = [f["properties"]["class_index"] for f in layer_features]
+    assert len(set(class_indices)) == 2
+    assert class_indices[0] == class_indices[2]  # both GRAVEL rows (index 0 and 2 in the fixture)
+    assert class_indices[1] != class_indices[0]  # the CLAY row
+
+
+def test_live_map_geojson_shows_a_raster_layers_footprint(app_and_client, tmp_path):
+    """Leaflet cannot render an arbitrary GeoTIFF's own pixels without a
+    tile server (not attempted here, see docs/GIS_MAPPING.md) -- but a
+    raster layer's own extent should still appear as a visible
+    footprint outline, rather than being completely absent from this
+    page the way every uploaded raster used to be."""
+    rasterio = pytest.importorskip("rasterio")
+    from rasterio.transform import from_origin
+    import numpy as np
+
+    app, client = app_and_client
+    _seed_real_pit(app)
+    app.repo.set_project_epsg_code("Puruni 3 Blocks", 32621)
+
+    layers_dir = Path(app.layers_dir)
+    project_dir = layers_dir / "Puruni 3 Blocks"
+    project_dir.mkdir(parents=True, exist_ok=True)
+    raster_path = project_dir / "imagery.tif"
+    transform = from_origin(229000, 697600, 10, 10)
+    with rasterio.open(
+        raster_path, "w", driver="GTiff", height=10, width=10, count=1, dtype="uint8",
+        crs="EPSG:32621", transform=transform,
+    ) as dst:
+        dst.write(np.zeros((1, 10, 10), dtype="uint8"))
+
+    layer_id = app.repo.add_gis_layer(GisLayer(
+        id=None, project="Puruni 3 Blocks", purpose="other", kind="raster",
+        file_path=str(raster_path.relative_to(layers_dir)), display_name="Site imagery",
+        epsg_code=32621, geometry_type=None, uploaded_at=dt.datetime.now(),
+    ))
+
+    resp = client.get("/map/Puruni 3 Blocks.geojson")
+    assert resp.status_code == 200
+    geojson = json.loads(resp.data)
+
+    layer_meta = next(m for m in geojson["layers"] if m["layer_id"] == layer_id)
+    assert layer_meta["is_raster_footprint"] is True
+
+    footprint_features = [f for f in geojson["features"] if f["properties"].get("layer_id") == layer_id]
+    assert len(footprint_features) == 1
+    assert footprint_features[0]["geometry"]["type"] == "Polygon"
 
 
 def test_live_map_geojson_auto_detects_the_crs_when_not_explicitly_set(app_and_client):
