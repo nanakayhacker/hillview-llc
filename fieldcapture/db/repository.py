@@ -151,6 +151,10 @@ class Repository:
         for column, sql_type in pit_additions.items():
             if column not in existing_pit_columns:
                 self.conn.execute(f"ALTER TABLE pits ADD COLUMN {column} {sql_type}")
+
+        existing_block_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(mre_target_blocks)").fetchall()}
+        if "block_size_m" not in existing_block_columns:
+            self.conn.execute("ALTER TABLE mre_target_blocks ADD COLUMN block_size_m REAL NOT NULL DEFAULT 20.0")
         self.conn.commit()
 
     def _repair_projects_with_no_prospect(self) -> None:
@@ -937,12 +941,13 @@ class Repository:
         for b in blocks:
             self.conn.execute(
                 """INSERT INTO mre_target_blocks
-                       (target_id, block_x, block_y, grade_g_m3, diluted_grade_g_m3, kriging_variance,
+                       (target_id, block_x, block_y, block_size_m, grade_g_m3, diluted_grade_g_m3, kriging_variance,
                         n_samples_used, thickness_m, volume_m3, tonnage_t, resource_oz, classification)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
-                    b.target_id, b.block_x, b.block_y, b.grade_g_m3, b.diluted_grade_g_m3, b.kriging_variance,
-                    b.n_samples_used, b.thickness_m, b.volume_m3, b.tonnage_t, b.resource_oz, b.classification,
+                    b.target_id, b.block_x, b.block_y, b.block_size_m, b.grade_g_m3, b.diluted_grade_g_m3,
+                    b.kriging_variance, b.n_samples_used, b.thickness_m, b.volume_m3, b.tonnage_t, b.resource_oz,
+                    b.classification,
                 ),
             )
         self.conn.execute(
@@ -1002,4 +1007,5 @@ def _row_to_mre_target_block(row: sqlite3.Row) -> MreTargetBlock:
         kriging_variance=row["kriging_variance"], n_samples_used=row["n_samples_used"],
         thickness_m=row["thickness_m"], volume_m3=row["volume_m3"], tonnage_t=row["tonnage_t"],
         resource_oz=row["resource_oz"], classification=row["classification"],
+        block_size_m=row["block_size_m"],
     )

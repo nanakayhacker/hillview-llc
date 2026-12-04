@@ -225,6 +225,7 @@ CREATE TABLE IF NOT EXISTS mre_target_blocks (
     target_id        TEXT NOT NULL REFERENCES mre_targets(target_id),
     block_x          REAL NOT NULL,  -- block centre easting
     block_y          REAL NOT NULL,  -- block centre northing
+    block_size_m     REAL NOT NULL DEFAULT 20.0,  -- usually BLOCK_SIZE_M; finer where sub-blocked, see core/mre_geospatial.py
     grade_g_m3       REAL NOT NULL,  -- kriged, un-diluted
     diluted_grade_g_m3 REAL NOT NULL,
     kriging_variance REAL NOT NULL,

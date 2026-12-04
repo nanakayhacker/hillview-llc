@@ -458,10 +458,17 @@ def generate_target_resource_map(
     boundary_gdf.plot(ax=ax, facecolor="none", edgecolor="magenta", linewidth=1.8, zorder=5, label="Target boundary")
     _plot_outline_with_halo(boundary_gdf, ax, boundary_layer.geometry_type, "magenta", linewidth=1.8, zorder=5.5)
 
-    half = target.block_size_m / 2  # block size is now an editable per-target setting, not a fixed constant
+    # Each block's own `block_size_m` (usually 20m, finer where
+    # core/mre_geospatial.py sub-blocked near a gempy wireframe's own
+    # high-relief unconformity) -- never a single fixed half-size, now
+    # that not every block on a target is necessarily the same size.
     grades = [b.diluted_grade_g_m3 for b in blocks]
     class_idx, classes = classify_grades(grades, DEFAULT_GRADE_BREAKS_G_M3)
-    squares = [box(b.block_x - half, b.block_y - half, b.block_x + half, b.block_y + half) for b in blocks]
+    squares = [
+        box(b.block_x - b.block_size_m / 2, b.block_y - b.block_size_m / 2,
+            b.block_x + b.block_size_m / 2, b.block_y + b.block_size_m / 2)
+        for b in blocks
+    ]
     gdf_blocks = gpd.GeoDataFrame(
         {"classification": [b.classification for b in blocks], "class": class_idx},
         geometry=squares, crs=f"EPSG:{target_epsg}",

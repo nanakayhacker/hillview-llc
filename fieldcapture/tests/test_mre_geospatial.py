@@ -12,9 +12,14 @@ gpd = pytest.importorskip("geopandas")
 from shapely.geometry import MultiPolygon, Point, Polygon  # noqa: E402
 
 from core.gis import GisError
+from core.geomodel_3d import OreZoneWireframe
 from core.models import GisLayer, IntervalInput, MreTarget, PitHeader
 from core.mre_geospatial import (
     BLOCK_SIZE_M,
+    SUB_BLOCK_RELIEF_THRESHOLD_M,
+    SUB_BLOCK_SIZE_M,
+    _expand_block_centers_with_subblocking,
+    _top_ore_relief_m,
     estimate_target,
     export_target_blocks_shapefile,
     generate_block_grid,
@@ -444,3 +449,113 @@ def test_export_target_blocks_shapefile_raises_when_the_target_has_not_been_esti
     ))
     with pytest.raises(GisError, match="not been estimated yet"):
         export_target_blocks_shapefile(repo, target, tmp_path, tmp_path / "out")
+
+
+def test_estimate_target_falls_back_to_plain_block_size_without_a_wireframe(tmp_path):
+    """Every pit in `_repo_with_pits` logs ORE but never any bedrock
+    zone below it (no SAPROLITE/SAPROCK interval) -- so
+    `core.geomodel_3d.build_ore_zone_wireframe` can never fit a
+    base-of-ore surface here, and `estimate_target` must fall back to
+    today's plain, uniform BLOCK_SIZE_M for every block -- the real,
+    by-construction no-op the directive asked for when gempy/the
+    wireframe is unavailable, not a separate, possibly-divergent code
+    path."""
+    coords = [(f"PRN{i:03d}", 500010 + (i % 5) * 20, 6000010 + (i // 5) * 20) for i in range(1, 16)]
+    repo = _repo_with_pits(tmp_path, coords)
+    layer = _boundary_layer(tmp_path)
+    layer_id = repo.add_gis_layer(layer)
+    repo.create_mre_target(target := MreTarget(
+        target_id="TGT2", project="Puruni 3 Blocks", boundary_layer_id=layer_id,
+        dilution_pct=10.0, specific_gravity=1.35, created_at=dt.datetime.now(),
+    ))
+
+    result = estimate_target(repo, target, layer, tmp_path)
+    assert len(result.blocks) > 0
+    assert all(b.block_size_m == pytest.approx(BLOCK_SIZE_M) for b in result.blocks)
+
+
+# --- Item 6 (sub-blocking) -- pure, deterministic unit tests of the real
+# sub-blocking math itself, independent of gempy/geopandas, against a
+# hand-built OreZoneWireframe (never requiring a real gempy fit just to
+# verify the geometry/thresholding logic is correct). ---
+
+
+def _fake_wireframe(high_relief_block_center: tuple[float, float], low_relief_block_center: tuple[float, float]) -> OreZoneWireframe:
+    hx, hy = high_relief_block_center
+    lx, ly = low_relief_block_center
+    top_vertices = [
+        # High-relief block: top-of-ore z spans 90.0 -> 92.6 (2.6m, over threshold).
+        (hx - 5, hy - 5, 90.0), (hx + 5, hy - 5, 91.3), (hx - 5, hy + 5, 91.9), (hx + 5, hy + 5, 92.6),
+        # Low-relief block: top-of-ore z spans 88.0 -> 88.2 (0.2m, under threshold).
+        (lx - 5, ly - 5, 88.0), (lx + 5, ly - 5, 88.1), (lx - 5, ly + 5, 88.15), (lx + 5, ly + 5, 88.2),
+    ]
+    return OreZoneWireframe(
+        top_ore_vertices=top_vertices, top_ore_faces=[(0, 1, 2), (4, 5, 6)],
+        base_ore_vertices=[(hx, hy, 80.0), (lx, ly, 80.0)], base_ore_faces=[(0, 1, 0)],
+        n_pits_used=4,
+    )
+
+
+def test_top_ore_relief_m_measures_the_real_z_range_under_one_blocks_footprint():
+    wireframe = _fake_wireframe(high_relief_block_center=(500010, 6000010), low_relief_block_center=(500050, 6000010))
+    assert _top_ore_relief_m(wireframe, 500010, 6000010, half=10.0) == pytest.approx(2.6)
+    assert _top_ore_relief_m(wireframe, 500050, 6000010, half=10.0) == pytest.approx(0.2)
+    # Nothing nearby at all -- too few real vertices to judge relief from.
+    assert _top_ore_relief_m(wireframe, 600000, 6100000, half=10.0) is None
+
+
+def test_expand_block_centers_with_subblocking_splits_only_the_high_relief_block():
+    high = (500010.0, 6000010.0)
+    low = (500050.0, 6000010.0)
+    wireframe = _fake_wireframe(high_relief_block_center=high, low_relief_block_center=low)
+
+    out = _expand_block_centers_with_subblocking([high, low], wireframe)
+    high_entries = [(x, y, s) for x, y, s in out if abs(x - high[0]) < BLOCK_SIZE_M and abs(y - high[1]) < BLOCK_SIZE_M]
+    low_entries = [(x, y, s) for x, y, s in out if abs(x - low[0]) < BLOCK_SIZE_M and abs(y - low[1]) < BLOCK_SIZE_M]
+
+    n_per_axis = int(BLOCK_SIZE_M / SUB_BLOCK_SIZE_M)
+    assert len(high_entries) == n_per_axis * n_per_axis  # split into sub-blocks
+    assert all(s == pytest.approx(SUB_BLOCK_SIZE_M) for _, _, s in high_entries)
+    assert len(low_entries) == 1  # stayed one plain block
+    assert low_entries[0][2] == pytest.approx(BLOCK_SIZE_M)
+
+    # Real area conservation: the sub-blocked footprint covers EXACTLY
+    # the same real ground area as the one parent block it replaced --
+    # sub-blocking refines resolution, it never changes what ground the
+    # estimate covers.
+    total_sub_area = len(high_entries) * SUB_BLOCK_SIZE_M * SUB_BLOCK_SIZE_M
+    assert total_sub_area == pytest.approx(BLOCK_SIZE_M * BLOCK_SIZE_M)
+
+    # And the sub-block centres really do tile the parent block's own
+    # footprint edge-to-edge, hand-verified against its own corner.
+    xs = sorted({round(x, 6) for x, _, _ in high_entries})
+    assert xs[0] == pytest.approx(high[0] - BLOCK_SIZE_M / 2 + SUB_BLOCK_SIZE_M / 2)
+    assert xs[-1] == pytest.approx(high[0] + BLOCK_SIZE_M / 2 - SUB_BLOCK_SIZE_M / 2)
+
+
+def test_expand_block_centers_with_subblocking_is_a_pure_no_op_without_a_wireframe():
+    """The directive's own explicit fallback requirement: with no real
+    wireframe (gempy unavailable, or too little real data to fit one),
+    every block stays exactly its plain BLOCK_SIZE_M -- today's
+    existing behaviour, unchanged."""
+    centers = [(500010.0, 6000010.0), (500030.0, 6000010.0)]
+    out = _expand_block_centers_with_subblocking(centers, wireframe=None)
+    assert out == [(x, y, BLOCK_SIZE_M) for x, y in centers]
+
+
+def test_expand_block_centers_with_subblocking_ignores_relief_at_or_below_threshold():
+    """Relief exactly at `SUB_BLOCK_RELIEF_THRESHOLD_M` must NOT
+    trigger sub-blocking (the real threshold is a strict `>`, a
+    boundary a geologist reviewing this module's own real behaviour
+    would want stated and tested, not left ambiguous)."""
+    center = (500010.0, 6000010.0)
+    wireframe = OreZoneWireframe(
+        top_ore_vertices=[
+            (center[0] - 5, center[1] - 5, 90.0), (center[0] + 5, center[1] + 5, 90.0 + SUB_BLOCK_RELIEF_THRESHOLD_M),
+            (center[0] - 5, center[1] + 5, 90.5),
+        ],
+        top_ore_faces=[(0, 1, 2)], base_ore_vertices=[(center[0], center[1], 80.0)], base_ore_faces=[(0, 0, 0)],
+        n_pits_used=2,
+    )
+    out = _expand_block_centers_with_subblocking([center], wireframe)
+    assert out == [(center[0], center[1], BLOCK_SIZE_M)]

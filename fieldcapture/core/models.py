@@ -247,3 +247,4 @@ class MreTargetBlock:
     tonnage_t: float
     resource_oz: float
     classification: MreClassification
+    block_size_m: float = 20.0  # usually BLOCK_SIZE_M; finer where sub-blocked, see core/mre_geospatial.py
