@@ -134,6 +134,84 @@ def test_samples_from_pits_excludes_overburden_and_keeps_only_significant_interv
     assert s.grade_g_m3 == pytest.approx(0.5)  # au_weight(0.5) / box_volume(80*0.1/8 = 1.0)
 
 
+def test_samples_from_pits_composites_sub_length_intervals_within_one_intercept(tmp_path):
+    """Hand-verified compositing: three 0.5m intervals of grade 0.10,
+    0.20, 0.30 g/m3 (all well above the 0.09 cutoff, so they form a
+    single 1.5m significant intercept) composited at the default 1.0m
+    length -- the first two (0.5+0.5=1.0m, hitting the target length
+    exactly) combine to (0.10*0.5 + 0.20*0.5) / 1.0 = 0.15 g/m3; the
+    third (0.5m, the run's own leftover) stands alone at 0.30 g/m3.
+    Au Weight is reverse-engineered from the desired grade via
+    `grade = au_weight / box_volume`, box_volume = headpans*0.1/8 =
+    80*0.1/8 = 1.0 m3, so au_weight_g == grade_g_m3 directly here."""
+    repo = Repository(":memory:")
+    repo.add_project("Puruni 3 Blocks", "PRN")
+    repo.set_project_epsg_code("Puruni 3 Blocks", EPSG)
+    repo.add_prospect("J87-1", "Puruni 3 Blocks")
+    repo.create_pit(PitHeader(
+        pit_id="PRN900", project="Puruni 3 Blocks", prospect="J87-1", max_depth_m=1.5, planned_intervals=3,
+        easting=500050, northing=6000050, rl=100.0, logger="Test", date=dt.date(2026, 1, 1),
+        landform="alluvial", comments="washing completed",
+    ))
+    for seq, (from_m, to_m, grade) in enumerate([(0.0, 0.5, 0.10), (0.5, 1.0, 0.20), (1.0, 1.5, 0.30)], start=1):
+        repo.save_interval(IntervalInput(
+            pit_id="PRN900", seq=seq, from_m=from_m, to_m=to_m, lithology="GRAVEL", color="YE", zone="ORE",
+            headpan_count=80, au_weight_g=grade,
+        ))
+
+    pit = repo.get_pit("PRN900")
+    samples = samples_from_pits(repo, [pit])
+    assert len(samples) == 2
+    grades = sorted(s.grade_g_m3 for s in samples)
+    assert grades[0] == pytest.approx(0.15)
+    assert grades[1] == pytest.approx(0.30)
+    thicknesses = sorted(s.thickness_m for s in samples)
+    assert thicknesses == pytest.approx([0.5, 1.0])
+
+
+def test_samples_from_pits_never_composites_across_two_disjoint_intercepts(tmp_path):
+    """Two separate significant intercepts in the same pit (a barren
+    gap in between, below cutoff) must never have their own intervals
+    combined into one composite that bridges the gap -- compositing
+    only ever runs within one intercept's own contiguous run."""
+    repo = Repository(":memory:")
+    repo.add_project("Puruni 3 Blocks", "PRN")
+    repo.set_project_epsg_code("Puruni 3 Blocks", EPSG)
+    repo.add_prospect("J87-1", "Puruni 3 Blocks")
+    repo.create_pit(PitHeader(
+        pit_id="PRN901", project="Puruni 3 Blocks", prospect="J87-1", max_depth_m=4.0, planned_intervals=3,
+        easting=500050, northing=6000050, rl=100.0, logger="Test", date=dt.date(2026, 1, 1),
+        landform="alluvial", comments="washing completed",
+    ))
+    # First intercept: one 0.5m ore interval, grade 0.5 (above cutoff).
+    repo.save_interval(IntervalInput(
+        pit_id="PRN901", seq=1, from_m=0.0, to_m=0.5, lithology="GRAVEL", color="YE", zone="ORE",
+        headpan_count=80, au_weight_g=0.5,
+    ))
+    # A barren saprock interval (its own zone, well below cutoff) separates the two intercepts.
+    repo.save_interval(IntervalInput(
+        pit_id="PRN901", seq=2, from_m=0.5, to_m=3.0, lithology="SAPROCK", color="GY", zone="SAPROCK",
+        headpan_count=80, au_weight_g=0.0,
+    ))
+    # Second intercept: one 0.5m ore interval, grade 0.6 (above cutoff).
+    repo.save_interval(IntervalInput(
+        pit_id="PRN901", seq=3, from_m=3.0, to_m=3.5, lithology="GRAVEL", color="YE", zone="ORE",
+        headpan_count=80, au_weight_g=0.6,
+    ))
+
+    pit = repo.get_pit("PRN901")
+    intercepts = repo.get_intercepts("PRN901")
+    assert len(intercepts) == 2  # confirms the fixture itself produced two disjoint intercepts, not one
+
+    samples = samples_from_pits(repo, [pit])
+    # Each 0.5m interval stays its own composite (below the 1.0m default length,
+    # but with nothing else in its own intercept to combine with) -- never merged
+    # with the other intercept's own interval despite both being 0.5m.
+    assert len(samples) == 2
+    grades = sorted(s.grade_g_m3 for s in samples)
+    assert grades == pytest.approx([0.5, 0.6])
+
+
 def test_generate_block_grid_stays_inside_the_boundary_and_is_20m_spaced(tmp_path):
     layer = _boundary_layer(tmp_path)
     centers = generate_block_grid(layer, tmp_path, target_epsg=EPSG, block_size_m=BLOCK_SIZE_M)

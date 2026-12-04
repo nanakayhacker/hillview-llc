@@ -167,14 +167,78 @@ def pits_in_boundary(repo, project: str, boundary_layer: GisLayer, layers_dir) -
     return [p for p in pits if boundary.contains(Point(p.easting, p.northing))]
 
 
-def samples_from_pits(repo, pits: list[PitHeader]) -> list[Sample3D]:
+# The industry-standard down-hole compositing length applied within
+# each pit's own significant intercept ("the mineralised halo") before
+# intervals become kriging samples -- a named, documented, overridable
+# default (matching this codebase's own convention, e.g.
+# `AU_WEIGHT_PLACEHOLDER_G` in core/bulk_import.py), not a buried
+# literal. Compositing happens ONLY here, at the point raw logged
+# intervals become 3D grade samples -- Module 3's own significant-
+# intercept computation (core/intercepts.py) is upstream of this and is
+# never touched by it.
+COMPOSITE_LENGTH_M = 1.0
+
+
+@dataclass(frozen=True)
+class _RawGradeInterval:
+    from_m: float
+    to_m: float
+    grade_g_m3: float
+
+
+def _composite_run(run: list[_RawGradeInterval], composite_length_m: float) -> list[_RawGradeInterval]:
+    """Length-weighted compositing of one CONTIGUOUS run of raw,
+    already depth-qualified intervals (one pit's own single
+    significant intercept -- never merged across a gap into a
+    different intercept) into fixed-length composites, the standard
+    formula `sum(grade_i * length_i) / sum(length_i)` over the raw
+    intervals making up each composite.
+
+    Hand-verified example (see `tests/test_mre_geospatial.py`): three
+    0.5 m intervals of grade 0.10, 0.20, 0.30 g/m3 composited at a 1.0m
+    length -- the first two (0.5+0.5=1.0m, hitting the target length
+    exactly) combine to (0.10*0.5 + 0.20*0.5) / 1.0 = 0.15 g/m3; the
+    third (0.5m, the run's own leftover) stands alone at 0.30 g/m3."""
+    if not run:
+        return []
+    composites: list[_RawGradeInterval] = []
+    bucket: list[_RawGradeInterval] = []
+    bucket_start = run[0].from_m
+    for iv in run:
+        bucket.append(iv)
+        if (iv.to_m - bucket_start) >= composite_length_m - 1e-9:
+            composites.append(_combine_bucket(bucket, bucket_start, iv.to_m))
+            bucket = []
+            bucket_start = iv.to_m
+    if bucket:
+        composites.append(_combine_bucket(bucket, bucket_start, bucket[-1].to_m))
+    return composites
+
+
+def _combine_bucket(bucket: list[_RawGradeInterval], from_m: float, to_m: float) -> _RawGradeInterval:
+    total_length = sum(iv.to_m - iv.from_m for iv in bucket)
+    if total_length <= 0:
+        grade = bucket[-1].grade_g_m3
+    else:
+        grade = sum(iv.grade_g_m3 * (iv.to_m - iv.from_m) for iv in bucket) / total_length
+    return _RawGradeInterval(from_m=from_m, to_m=to_m, grade_g_m3=grade)
+
+
+def samples_from_pits(repo, pits: list[PitHeader], composite_length_m: float = COMPOSITE_LENGTH_M) -> list[Sample3D]:
     """Builds the 'enriched pit interval haloes'. For each qualifying
     pit: every logged interval whose own [from_m, to_m] falls entirely
-    within one of THAT PIT's OWN Module-3 significant intercepts
-    becomes its own 3D sample, draped at (easting, northing, RL - mid-
-    depth) with its own row-level grade (the same `washed_sect_grade_
-    g_m3` convention Module 3 itself uses for row grade, kept
-    consistent with it)."""
+    within one of THAT PIT's OWN Module-3 significant intercepts (the
+    "mineralised halo") is gathered, grouped by WHICH intercept it
+    belongs to (an intercept's own run of qualifying intervals is
+    never merged with a different, disjoint intercept's own run), and
+    length-weighted COMPOSITED to `composite_length_m` -- the real,
+    industry-standard gold-assay compositing step (see
+    `_composite_run`) -- before becoming a 3D kriging sample. Each
+    composite is draped at its own real 3D position along the pit's
+    own desurveyed trace (`core/drillhole_desurvey.py` -- an exact
+    no-op for the vertical case every real pit on file today actually
+    is), not assumed vertical."""
+    from core.drillhole_desurvey import Point3D, position_along_straight_hole
     from core.geostatistics import Sample3D
 
     samples: list[Sample3D] = []
@@ -182,20 +246,28 @@ def samples_from_pits(repo, pits: list[PitHeader]) -> list[Sample3D]:
         intercepts = repo.get_intercepts(pit.pit_id)
         if not intercepts:
             continue
-        for iv in repo.get_intervals(pit.pit_id):
-            computed = compute_interval(iv)
-            if computed.washed_sect_grade_g_m3 is None:
-                continue
-            in_any_intercept = any(ic.from_m <= iv.from_m and iv.to_m <= ic.to_m for ic in intercepts)
-            if not in_any_intercept:
-                continue
-            mid_depth = (iv.from_m + iv.to_m) / 2.0
-            samples.append(
-                Sample3D(
-                    pit_id=pit.pit_id, x=pit.easting, y=pit.northing, z=pit.rl - mid_depth,
-                    grade_g_m3=computed.washed_sect_grade_g_m3, thickness_m=computed.thickness_m,
+        collar = Point3D(easting=pit.easting, northing=pit.northing, rl=pit.rl)
+
+        for ic in intercepts:
+            run: list[_RawGradeInterval] = []
+            for iv in repo.get_intervals(pit.pit_id):
+                if not (ic.from_m <= iv.from_m and iv.to_m <= ic.to_m):
+                    continue
+                computed = compute_interval(iv)
+                if computed.washed_sect_grade_g_m3 is None:
+                    continue
+                run.append(_RawGradeInterval(from_m=iv.from_m, to_m=iv.to_m, grade_g_m3=computed.washed_sect_grade_g_m3))
+            run.sort(key=lambda r: r.from_m)
+
+            for composite in _composite_run(run, composite_length_m):
+                mid_depth = (composite.from_m + composite.to_m) / 2.0
+                pos = position_along_straight_hole(collar, pit.dip_deg, pit.azimuth_deg, mid_depth)
+                samples.append(
+                    Sample3D(
+                        pit_id=pit.pit_id, x=pos.easting, y=pos.northing, z=pos.rl,
+                        grade_g_m3=composite.grade_g_m3, thickness_m=composite.to_m - composite.from_m,
+                    )
                 )
-            )
     return samples
 
 
