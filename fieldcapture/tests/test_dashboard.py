@@ -17,6 +17,7 @@ from core.dashboard import (
     build_lithology_donut,
     build_pit_status_bar,
     build_recovery_significance_donut,
+    build_secondary_analyte_correlation,
     build_significant_intercepts_3d,
     build_team_spider,
     build_washing_kpi_bar,
@@ -216,3 +217,28 @@ def test_pit_ids_narrows_every_chart_to_just_that_subset(repo):
 
     fragments = render_dashboard_fragments(repo, "Puruni 3 Blocks", pit_ids=["PRN001"])
     assert len(fragments) == 10
+
+
+def test_secondary_analyte_correlation_pairs_au_with_the_chosen_analyte_per_intercept(repo):
+    _seed(repo, "PRN001", "A", 0, "GRAVEL", 0.1)
+    repo.save_interval_secondary_grades("PRN001", 1, {"Ag": 2.0})
+    fig = build_secondary_analyte_correlation(repo, "Puruni 3 Blocks", "Ag")
+    assert len(fig.data) == 1
+    trace = fig.data[0]
+    assert len(trace.x) == 1  # one significant intercept, one paired point
+    assert trace.x[0] > 0  # the real Au grade from that intercept
+    assert trace.y[0] > 0  # the real Ag grade from that intercept
+
+
+def test_secondary_analyte_correlation_with_no_data_is_an_honest_empty_chart(repo):
+    _seed(repo, "PRN001", "A", 0, "GRAVEL", 0.1)  # no secondary grade logged for Ag anywhere
+    fig = build_secondary_analyte_correlation(repo, "Puruni 3 Blocks", "Ag")
+    assert len(fig.data) == 0
+    assert "no intercept has both grades" in fig.layout.title.text
+
+
+def test_render_dashboard_fragments_adds_one_chart_per_logged_secondary_analyte(repo):
+    _seed(repo, "PRN001", "A", 0, "GRAVEL", 0.1)
+    assert len(render_dashboard_fragments(repo, "Puruni 3 Blocks")) == 10
+    repo.save_interval_secondary_grades("PRN001", 1, {"Ag": 2.0})
+    assert len(render_dashboard_fragments(repo, "Puruni 3 Blocks")) == 11
