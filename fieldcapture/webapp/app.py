@@ -606,6 +606,45 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         flash(f"Project {project_name!r} and all of its data have been deleted.", "success")
         return redirect(url_for("projects_page"))
 
+    @app.route("/projects/<project_name>/metal-equivalents", methods=["GET", "POST"])
+    def project_metal_equivalents(project_name: str):
+        """Feature 1 settings page: a project's own price/recovery ratios
+        for converting each logged secondary analyte onto Au's scale.
+        No row for an analyte = not configured -- AuEq is never computed
+        for it, exactly as `core.metal_equivalent.compute_au_eq_grade`
+        itself refuses to guess."""
+        if project_name not in [r["name"] for r in repo.list_projects()]:
+            flash(f"No such project {project_name!r}.", "error")
+            return redirect(url_for("projects_page"))
+
+        if request.method == "POST":
+            action = request.form.get("action", "set")
+            analyte = request.form.get("analyte", "").strip()
+            if action == "delete":
+                if analyte:
+                    repo.delete_metal_equivalent_config(project_name, analyte)
+                    flash(f"Removed metal-equivalent factors for {analyte}.", "success")
+            else:
+                try:
+                    price_ratio = float(request.form.get("price_ratio_to_au", ""))
+                    recovery_ratio = float(request.form.get("recovery_ratio_to_au", ""))
+                except ValueError:
+                    flash("Price ratio and recovery ratio must both be numbers.", "error")
+                    return redirect(url_for("project_metal_equivalents", project_name=project_name))
+                if not analyte:
+                    flash("An analyte name is required.", "error")
+                    return redirect(url_for("project_metal_equivalents", project_name=project_name))
+                repo.set_metal_equivalent_config(project_name, analyte, price_ratio, recovery_ratio)
+                flash(f"{analyte} metal-equivalent factors saved -- AuEq recomputed across the project.", "success")
+            return redirect(url_for("project_metal_equivalents", project_name=project_name))
+
+        known_analytes = repo.list_project_analytes(project_name)
+        configured = {f.analyte: f for f in repo.get_metal_equivalent_config(project_name)}
+        return render_template(
+            "project_metal_equivalents.html", project_name=project_name,
+            known_analytes=known_analytes, configured=configured,
+        )
+
     @app.route("/projects")
     def projects_page():
         projects = repo.list_projects()
@@ -1072,7 +1111,12 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             flash(f"No such pit {pit_id!r}.", "error")
             return redirect(url_for("dashboard"))
         intervals = repo.get_intervals(pit_id)
-        return render_template("assay_entry.html", pit=pit, intervals=intervals)
+        analytes = repo.list_project_analytes(pit.project)
+        secondary_by_seq = repo.get_interval_secondary_grades(pit_id)
+        return render_template(
+            "assay_entry.html", pit=pit, intervals=intervals, analytes=analytes,
+            secondary_by_seq=secondary_by_seq,
+        )
 
     @app.route("/pits/<pit_id>/intervals/<int:seq>/assay", methods=["POST"])
     def assay_save(pit_id: str, seq: int):
@@ -1087,8 +1131,43 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         if errors:
             for e in errors:
                 flash(e.message, "error")
-        else:
-            flash(f"Interval {seq} Au Weight saved.", "success")
+            return redirect(url_for("assay_entry", pit_id=pit_id))
+
+        # Feature 1 -- secondary analytes (Ag, a base metal, ...), one
+        # optional field per analyte already known to this project plus
+        # an optional "new analyte" pair to introduce one for the first
+        # time. A field left blank clears that one analyte's own weight
+        # for this interval (same convention as Au Weight itself) --
+        # never a fabricated number standing in for "not logged".
+        pit = repo.get_pit(pit_id)
+        known_analytes = repo.list_project_analytes(pit.project) if pit else []
+
+        grades: dict[str, float] = {}
+        bad_values: list[str] = []
+        for analyte in known_analytes:
+            raw_secondary = request.form.get(f"secondary__{analyte}", "").strip()
+            if raw_secondary == "":
+                continue
+            try:
+                grades[analyte] = float(raw_secondary)
+            except ValueError:
+                bad_values.append(analyte)
+        new_name = request.form.get("new_analyte_name", "").strip()
+        new_weight = request.form.get("new_analyte_weight_g", "").strip()
+        if new_name and new_weight:
+            try:
+                grades[new_name] = float(new_weight)
+            except ValueError:
+                bad_values.append(new_name)
+        for analyte in bad_values:
+            flash(f"{analyte} weight is not a number -- not saved.", "error")
+
+        if grades or known_analytes:
+            secondary_errors = repo.save_interval_secondary_grades(pit_id, seq, grades)
+            for e in secondary_errors:
+                flash(e.message, "error")
+
+        flash(f"Interval {seq} assay saved.", "success")
         return redirect(url_for("assay_entry", pit_id=pit_id))
 
     # ------------------------------------------------------------------
@@ -1285,8 +1364,18 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                     for cls in ("Measured", "Indicated", "Inferred")
                 },
             }
+        # Feature 1: which secondary-analyte columns to show, if any --
+        # a block's own dict may be empty even when the project has
+        # analytes configured (e.g. this particular run predates them).
+        secondary_analytes: list[str] = []
+        for b in blocks:
+            for analyte in b.secondary_grades_g_m3:
+                if analyte not in secondary_analytes:
+                    secondary_analytes.append(analyte)
+        secondary_analytes.sort()
         return render_template(
             "mre_target_detail.html", target=target, boundary_layer=boundary_layer, blocks=blocks, totals=totals,
+            secondary_analytes=secondary_analytes,
         )
 
     @app.route("/mre-targets/<target_id>/estimate", methods=["POST"])
@@ -1297,7 +1386,12 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             return redirect(url_for("mre_targets_list"))
         boundary_layer = repo.get_gis_layer(target.boundary_layer_id)
         try:
-            result = estimate_target(repo, target, boundary_layer, app.layers_dir)
+            secondary_analytes = repo.list_project_analytes(target.project)
+            factors = repo.get_metal_equivalent_config(target.project)
+            result = estimate_target(
+                repo, target, boundary_layer, app.layers_dir,
+                secondary_analytes=secondary_analytes, factors=factors,
+            )
             repo.save_target_estimation(target_id, result.variogram, result.blocks)
             flash(
                 f"Estimated {len(result.blocks)} blocks from {result.n_samples} samples across "

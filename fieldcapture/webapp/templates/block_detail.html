@@ -25,6 +25,12 @@
       <tr><td>Tonnage (t)</td><td>{{ "%.2f"|format(estimate.tonnage_t) }}</td></tr>
       <tr><td>Resource (Oz)</td><td>{{ "%.2f"|format(estimate.resource_oz) }}</td></tr>
       <tr><td>90% Recoverable (Oz)</td><td>{{ "%.2f"|format(estimate.recoverable_90pct_oz) }}</td></tr>
+      {% for analyte, grade in estimate.secondary_grades_g_m3.items() %}
+      <tr><td>{{ analyte }} Grade (g/m³)</td><td>{{ "%.4f"|format(grade) }}</td></tr>
+      {% endfor %}
+      {% if estimate.au_eq_grade_g_m3 is not none %}
+      <tr><td><strong>AuEq Grade (g/m³)</strong></td><td><strong>{{ "%.4f"|format(estimate.au_eq_grade_g_m3) }}</strong></td></tr>
+      {% endif %}
     </table>
     {% else %}
     <p class="muted">No qualifying significant intercepts yet from this block's assigned pits.</p>

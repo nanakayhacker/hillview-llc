@@ -5,21 +5,44 @@
 <p class="muted">Enter the gold assay value for each interval once lab results exist. Leave blank if not yet analysed;
   enter 0.0000 to explicitly record "analysed, none/below detection" -- the two are kept distinct.</p>
 
+<p class="muted">
+  {% if analytes %}Secondary analytes ({{ analytes|join(', ') }}) ride this pit's own Au-qualified significant
+  intercept windows -- see the project's own <a href="{{ url_for('project_metal_equivalents', project_name=pit.project) }}">metal-equivalent settings</a>
+  to convert them onto a combined AuEq grade.{% else %}No secondary analytes logged for this project yet -- use
+  "New analyte" below on any row to start one.{% endif %}
+</p>
+
 <div class="card">
   <div class="table-wrap">
   <table>
-    <tr><th>#</th><th>From</th><th>To</th><th>Lithology</th><th>Zone</th><th>Au WEIGHT (g)</th><th></th></tr>
+    <tr>
+      <th>#</th><th>From</th><th>To</th><th>Lithology</th><th>Zone</th><th>Au WEIGHT (g)</th>
+      {% for analyte in analytes %}<th>{{ analyte }} (g)</th>{% endfor %}
+      <th>New analyte</th><th>Weight (g)</th><th></th>
+    </tr>
     {% for iv in intervals %}
+    {% set fid = "assay-row-" ~ iv.seq %}
     <tr>
       <td>{{ iv.seq }}</td><td>{{ "%.2f"|format(iv.from_m) }}</td><td>{{ "%.2f"|format(iv.to_m) }}</td>
       <td>{{ iv.lithology }}</td><td>{{ iv.zone }}</td>
       <td>
-        <form method="post" action="{{ url_for('assay_save', pit_id=pit.pit_id, seq=iv.seq) }}" class="inline-form">
-          <input type="number" step="0.0001" min="0" name="au_weight_g"
-                 value="{{ '%.4f'|format(iv.au_weight_g) if iv.au_weight_g is not none else '' }}"
-                 placeholder="not yet assayed">
-          <button type="submit" class="btn-small">Save</button>
-        </form>
+        <input form="{{ fid }}" type="number" step="0.0001" min="0" name="au_weight_g"
+               value="{{ '%.4f'|format(iv.au_weight_g) if iv.au_weight_g is not none else '' }}"
+               placeholder="not yet assayed">
+      </td>
+      {% for analyte in analytes %}
+      {% set existing = secondary_by_seq.get(iv.seq, {}).get(analyte) %}
+      <td>
+        <input form="{{ fid }}" type="number" step="0.0001" min="0" name="secondary__{{ analyte }}"
+               value="{{ '%.4f'|format(existing) if existing is not none else '' }}"
+               placeholder="not logged">
+      </td>
+      {% endfor %}
+      <td><input form="{{ fid }}" type="text" name="new_analyte_name" placeholder="e.g. Ag" size="6"></td>
+      <td><input form="{{ fid }}" type="number" step="0.0001" min="0" name="new_analyte_weight_g" size="6"></td>
+      <td>
+        <form id="{{ fid }}" method="post" action="{{ url_for('assay_save', pit_id=pit.pit_id, seq=iv.seq) }}"></form>
+        <button form="{{ fid }}" type="submit" class="btn-small">Save</button>
       </td>
     </tr>
     {% endfor %}

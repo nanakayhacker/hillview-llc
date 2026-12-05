@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}{{ project_name }} -- Metal Equivalents{% endblock %}
+{% block content %}
+<h1>{{ icon('flask', size=28) }} {{ project_name }} -- Metal-equivalent factors</h1>
+<p class="muted">Converts a secondary analyte's own logged grade (Ag, a base metal, ...) onto Au's scale:
+  <code>AuEq = Au grade + secondary grade &times; price ratio &times; recovery ratio</code>, summed over every
+  analyte that has both a configured factor here AND a logged grade on that block/intercept. An analyte with no
+  row below is simply not converted -- its own grade still shows separately, never guessed into an AuEq number.</p>
+
+<div class="card">
+  <h3>Configured factors</h3>
+  {% if configured %}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Analyte</th><th>Price ratio to Au</th><th>Recovery ratio to Au</th><th></th></tr>
+    {% for analyte, factor in configured.items() %}
+    <tr>
+      <td>{{ analyte }}</td>
+      <td>{{ factor.price_ratio_to_au }}</td>
+      <td>{{ factor.recovery_ratio_to_au }}</td>
+      <td>
+        <form method="post" action="{{ url_for('project_metal_equivalents', project_name=project_name) }}" class="inline-form">
+          <input type="hidden" name="action" value="delete">
+          <input type="hidden" name="analyte" value="{{ analyte }}">
+          <button type="submit" class="btn-small btn-secondary">Remove</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">No metal-equivalent factors configured yet -- every secondary grade shows on its own, with no AuEq.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h3>Set a factor</h3>
+  <form method="post" action="{{ url_for('project_metal_equivalents', project_name=project_name) }}">
+    <input type="hidden" name="action" value="set">
+    <div class="field"><label for="analyte">Analyte</label>
+      {% if known_analytes %}
+      <select name="analyte" id="analyte">
+        {% for a in known_analytes %}<option value="{{ a }}" {% if a in configured %}selected{% endif %}>{{ a }}</option>{% endfor %}
+      </select>
+      {% else %}
+      <input type="text" name="analyte" id="analyte" placeholder="e.g. Ag" required>
+      <p class="muted">No analytes logged for this project yet -- log one on a pit's Assay page first, or type its
+        name here now.</p>
+      {% endif %}
+    </div>
+    <div class="grid-2">
+      <div class="field"><label for="price_ratio_to_au">Price ratio to Au</label>
+        <input type="number" step="any" min="0" name="price_ratio_to_au" id="price_ratio_to_au" required
+               placeholder="e.g. 0.02 for Ag at roughly 1/50th Au's price"></div>
+      <div class="field"><label for="recovery_ratio_to_au">Recovery ratio to Au</label>
+        <input type="number" step="any" min="0" name="recovery_ratio_to_au" id="recovery_ratio_to_au" required
+               placeholder="e.g. 0.9 for 90% of Au's own wash recovery"></div>
+    </div>
+    <button type="submit">Save factor</button>
+  </form>
+</div>
+
+<a href="{{ url_for('projects_page') }}">&larr; back to Projects</a>
+{% endblock %}

@@ -400,8 +400,11 @@ class Repository:
         if is_fully_assayed(intervals):
             self._recompute_intercepts(pit_id, intervals)
         else:
-            self.conn.execute("DELETE FROM significant_intercepts WHERE pit_id = ?", (pit_id,))
+            # Child before parent: significant_intercepts_secondary's own
+            # FK references significant_intercepts(pit_id, idx), and
+            # sqlite3 checks that constraint immediately, not deferred.
             self.conn.execute("DELETE FROM significant_intercepts_secondary WHERE pit_id = ?", (pit_id,))
+            self.conn.execute("DELETE FROM significant_intercepts WHERE pit_id = ?", (pit_id,))
             self.conn.commit()
 
         for block_id in self._blocks_containing(pit_id):
@@ -409,8 +412,9 @@ class Repository:
 
     def _recompute_intercepts(self, pit_id: str, intervals: list[IntervalInput]) -> None:
         intercepts = compute_pit_intercepts(pit_id, intervals)
-        self.conn.execute("DELETE FROM significant_intercepts WHERE pit_id = ?", (pit_id,))
+        # Child before parent -- see the same ordering note in _recompute_pit.
         self.conn.execute("DELETE FROM significant_intercepts_secondary WHERE pit_id = ?", (pit_id,))
+        self.conn.execute("DELETE FROM significant_intercepts WHERE pit_id = ?", (pit_id,))
         for i, ic in enumerate(intercepts):
             self.conn.execute(
                 """INSERT INTO significant_intercepts
