@@ -1215,6 +1215,47 @@ class Repository:
         self.conn.execute("DELETE FROM mre_target_shells WHERE id = ?", (shell_id,))
         self.conn.commit()
 
+    # ------------------------------------------------------------------
+    # Feature 4a: AI assistant settings -- a project's own opt-in. No
+    # row at all (the default for every project) is equivalent to a
+    # disabled one; see core/ai_assistant.py's own `ai_assistant_enabled`.
+    # ------------------------------------------------------------------
+
+    @_locked
+    def get_ai_settings(self, project: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT anthropic_api_key, model, enabled_at FROM project_ai_settings WHERE project = ?", (project,)
+        ).fetchone()
+        if row is None:
+            return None
+        return {"anthropic_api_key": row["anthropic_api_key"], "model": row["model"], "enabled_at": row["enabled_at"]}
+
+    @_locked
+    def save_ai_settings(self, project: str, api_key: str, model: str) -> None:
+        """Pastes/replaces `project`'s own Anthropic API key and sets
+        `enabled_at` to now -- saving a key IS the opt-in, there is no
+        separate toggle to also flip. Never echoes the key back out;
+        callers read it back only through `get_ai_settings` for the
+        settings page's own masked display."""
+        self.conn.execute(
+            """INSERT INTO project_ai_settings (project, anthropic_api_key, model, enabled_at)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(project) DO UPDATE SET
+                   anthropic_api_key = excluded.anthropic_api_key,
+                   model = excluded.model,
+                   enabled_at = excluded.enabled_at""",
+            (project, api_key, model, dt.datetime.now().isoformat()),
+        )
+        self.conn.commit()
+
+    @_locked
+    def clear_ai_settings(self, project: str) -> None:
+        """Removes `project`'s own row entirely -- back to the same
+        disabled-by-default state a project that never opened its AI
+        settings page is already in."""
+        self.conn.execute("DELETE FROM project_ai_settings WHERE project = ?", (project,))
+        self.conn.commit()
+
 
 def _row_to_gis_layer(row: sqlite3.Row) -> GisLayer:
     return GisLayer(

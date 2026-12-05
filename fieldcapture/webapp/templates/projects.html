@@ -92,7 +92,8 @@
         <td>{{ p.company or '-' }}</td>
         <td>{{ tenement_stage_labels.get(p.tenement_stage, '-- not set --') }}</td>
         <td>{{ ('EPSG:' + p.epsg_code|string) if p.epsg_code else '-' }}</td>
-        <td><a class="btn-small" href="{{ url_for('project_metal_equivalents', project_name=p.name) }}">Metal equivalents</a></td>
+        <td><a class="btn-small" href="{{ url_for('project_metal_equivalents', project_name=p.name) }}">Metal equivalents</a>
+          <a class="btn-small" href="{{ url_for('project_ai_settings', project_name=p.name) }}">AI assistant</a></td>
         <td>
           <form method="post" action="{{ url_for('project_set_stage', project_name=p.name) }}" class="inline-form">
             <select name="tenement_stage">

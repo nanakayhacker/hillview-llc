@@ -24,6 +24,7 @@ from pathlib import Path
 
 from flask import Flask, Response, flash, redirect, render_template, request, send_from_directory, url_for
 
+from core.ai_assistant import AI_MODEL_CHOICES, ai_assistant_enabled
 from core.bulk_import import parse_and_import_workbook
 from core.dashboard import render_dashboard_fragments
 from core.drillhole_3d import COLOR_BY_CHOICES as DRILLHOLE_3D_COLOR_BY_CHOICES
@@ -645,6 +646,46 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         return render_template(
             "project_metal_equivalents.html", project_name=project_name,
             known_analytes=known_analytes, configured=configured,
+        )
+
+    @app.route("/projects/<project_name>/ai-settings", methods=["GET", "POST"])
+    def project_ai_settings(project_name: str):
+        """Feature 4a settings page: a project's own opt-in to the AI
+        assistant. Pasting a key here is the only way
+        `ai_assistant_enabled` ever becomes True for this project --
+        with no key saved (every project's real default), no route in
+        this app can reach `core.ai_assistant.call_messages_api`. The
+        key itself is write-only from this page's own point of view:
+        it is never read back into a rendered template, only whether
+        one is configured."""
+        if project_name not in [r["name"] for r in repo.list_projects()]:
+            flash(f"No such project {project_name!r}.", "error")
+            return redirect(url_for("projects_page"))
+
+        if request.method == "POST":
+            action = request.form.get("action", "save")
+            if action == "clear":
+                repo.clear_ai_settings(project_name)
+                flash("AI assistant disabled -- API key removed.", "success")
+            else:
+                api_key = request.form.get("anthropic_api_key", "").strip()
+                model = request.form.get("model", "")
+                if not api_key:
+                    flash("An API key is required to enable the AI assistant.", "error")
+                    return redirect(url_for("project_ai_settings", project_name=project_name))
+                if model not in AI_MODEL_CHOICES:
+                    flash("Choose a model from the list.", "error")
+                    return redirect(url_for("project_ai_settings", project_name=project_name))
+                repo.save_ai_settings(project_name, api_key, model)
+                flash("AI assistant enabled for this project.", "success")
+            return redirect(url_for("project_ai_settings", project_name=project_name))
+
+        settings = repo.get_ai_settings(project_name)
+        return render_template(
+            "project_ai_settings.html", project_name=project_name,
+            enabled=ai_assistant_enabled(repo, project_name),
+            configured_model=settings["model"] if settings else None,
+            model_choices=AI_MODEL_CHOICES,
         )
 
     @app.route("/projects")

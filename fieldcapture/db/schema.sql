@@ -304,6 +304,56 @@ CREATE TABLE IF NOT EXISTS mre_target_shells (
     UNIQUE(target_id, cutoff_g_m3)
 );
 
+-- Feature 4: AI assistant, inert by default (see core/ai_assistant.py).
+-- One row per project; NULL anthropic_api_key/enabled_at (the default --
+-- no row at all also counts as disabled) means the assistant makes zero
+-- outbound calls for that project. Kept in its own table, never a column
+-- on `projects`, so a secret-shaped value never appears in a table every
+-- other feature already reads/dumps.
+CREATE TABLE IF NOT EXISTS project_ai_settings (
+    project            TEXT PRIMARY KEY REFERENCES projects(name),
+    anthropic_api_key  TEXT,
+    model              TEXT NOT NULL,
+    enabled_at         TEXT
+);
+
+-- One chat thread per row; `ai_messages` below holds its turns.
+CREATE TABLE IF NOT EXISTS ai_conversations (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    project     TEXT NOT NULL REFERENCES projects(name),
+    title       TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_messages (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id  INTEGER NOT NULL REFERENCES ai_conversations(id),
+    role             TEXT NOT NULL,
+    content          TEXT NOT NULL,
+    created_at       TEXT NOT NULL
+);
+
+-- A note the assistant proposed and the user explicitly approved --
+-- never written on the assistant's own say-so.
+CREATE TABLE IF NOT EXISTS ai_project_notes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    project     TEXT NOT NULL REFERENCES projects(name),
+    note        TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+
+-- A mutating tool call the assistant has proposed but not yet run --
+-- queued here until the user clicks "Run" (status: pending/approved/
+-- changed/cancelled/executed); never executed against the real
+-- Repository on the assistant's own say-so.
+CREATE TABLE IF NOT EXISTS ai_pending_plans (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id  INTEGER NOT NULL REFERENCES ai_conversations(id),
+    plan_json        TEXT NOT NULL,
+    status           TEXT NOT NULL DEFAULT 'pending',
+    created_at       TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     pit_id     TEXT NOT NULL,

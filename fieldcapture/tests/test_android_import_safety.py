@@ -82,3 +82,37 @@ def test_webapp_app_imports_and_serves_requests_with_numpy_unavailable():
     )
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     assert "OK" in result.stdout
+
+
+_AI_ASSISTANT_SCRIPT = textwrap.dedent(
+    """
+    import sys
+
+    for name in ("numpy", "geopandas", "shapely", "gempy"):
+        sys.modules[name] = None
+
+    import core.ai_assistant
+
+    assert core.ai_assistant.DEFAULT_AI_MODEL
+    assert "list_pits" in core.ai_assistant.TOOL_REGISTRY
+    print("OK")
+    """
+)
+
+
+def test_core_ai_assistant_imports_cleanly_with_every_geospatial_dependency_blocked():
+    """Feature 4a's `core/ai_assistant.py` is pure stdlib (`urllib.request`
+    only) by design -- unlike the rest of `core/`, it needs no lazy-import
+    discipline because it has no numpy/geopandas/shapely/gempy dependency
+    at all. Blocks all four the same way the test above blocks numpy
+    alone, and confirms the module still imports and its registry is
+    still usable."""
+    result = subprocess.run(
+        [sys.executable, "-c", _AI_ASSISTANT_SCRIPT],
+        cwd=str(FIELDCAPTURE_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert "OK" in result.stdout
