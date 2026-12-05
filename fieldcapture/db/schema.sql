@@ -354,6 +354,28 @@ CREATE TABLE IF NOT EXISTS ai_pending_plans (
     created_at       TEXT NOT NULL
 );
 
+-- Feature 8: a named, reusable Analytics shape/grade/date filter
+-- (core.filtering.AnalyticsFilter) -- saved once, reapplied on the
+-- Analytics page (and its CSV export, which already takes the same
+-- query-string shape) instead of rebuilding a one-off filter every
+-- visit. GeoChem Explorer calls the same idea "Saved Filters"/"Subset
+-- Data"; this stores the filter itself, not a frozen list of pit IDs,
+-- so a saved subset still reflects newly-logged pits that now match
+-- its own conditions.
+CREATE TABLE IF NOT EXISTS analytics_saved_filters (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    project     TEXT NOT NULL REFERENCES projects(name),
+    name        TEXT NOT NULL,
+    date_from   TEXT,
+    date_to     TEXT,
+    shape_kind  TEXT NOT NULL DEFAULT 'none',
+    shape_id    TEXT,
+    grade_min   REAL,
+    grade_max   REAL,
+    created_at  TEXT NOT NULL,
+    UNIQUE(project, name)
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     pit_id     TEXT NOT NULL,

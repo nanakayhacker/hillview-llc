@@ -68,6 +68,38 @@
          onchange="this.form.submit()" style="width:110px;display:inline-block;">
   <button type="submit" class="btn-small">Apply filter</button>
 </form>
+
+<form method="get" class="inline-form" style="margin-bottom:4px;">
+  <input type="hidden" name="project" value="{{ project }}">
+  <input type="hidden" name="granularity" value="{{ granularity }}">
+  <label for="saved_filter">Saved filters</label>
+  <select name="saved_filter" id="saved_filter" onchange="this.form.submit()">
+    <option value="">(none loaded)</option>
+    {% for sf in saved_filters %}
+      <option value="{{ sf.id }}" {% if saved_filter_id == sf.id %}selected{% endif %}>{{ sf.name }}</option>
+    {% endfor %}
+  </select>
+</form>
+{% if saved_filters %}
+<p class="muted" style="margin-top:0;">
+  {% for sf in saved_filters %}
+  <form method="post" action="{{ url_for('analytics_delete_filter', project_name=project, filter_id=sf.id) }}" class="inline-form">
+    <span>{{ sf.name }}</span> <button type="submit" class="btn-small btn-secondary">Remove</button>
+  </form>
+  {% endfor %}
+</p>
+{% endif %}
+
+<form method="post" action="{{ url_for('analytics_save_filter', project_name=project) }}" class="inline-form" style="margin-bottom:12px;">
+  <input type="hidden" name="shape" value="{{ shape_value }}">
+  <input type="hidden" name="grade_min" value="{{ grade_min if grade_min is not none else '' }}">
+  <input type="hidden" name="grade_max" value="{{ grade_max if grade_max is not none else '' }}">
+  <input type="hidden" name="from" value="{{ filter_from }}">
+  <input type="hidden" name="to" value="{{ filter_to }}">
+  <label for="subset_name">Save current filter as</label>
+  <input type="text" name="name" id="subset_name" placeholder="e.g. Q1 high-grade pits" required>
+  <button type="submit" class="btn-small">Save subset</button>
+</form>
 <p><a href="{{ url_for('analytics_export_csv', project=project, granularity=granularity, pivot_value=pivot_value, **csv_link_args) }}" class="btn-small">Export period + pivot tables as CSV</a></p>
 
 {% if drill_label %}
