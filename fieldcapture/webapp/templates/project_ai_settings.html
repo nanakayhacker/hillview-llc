@@ -10,6 +10,7 @@
   {% if enabled %}
   <p>AI assistant is <strong>enabled</strong> for this project, using <code>{{ configured_model }}</code>.
     The key itself is never shown again once saved.</p>
+  <p><a class="btn-small" href="{{ url_for('project_assistant', project_name=project_name) }}">Open assistant</a></p>
   <form method="post" action="{{ url_for('project_ai_settings', project_name=project_name) }}">
     <input type="hidden" name="action" value="clear">
     <button type="submit" class="btn-small btn-secondary">Disable &amp; remove key</button>

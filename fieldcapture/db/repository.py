@@ -1256,6 +1256,117 @@ class Repository:
         self.conn.execute("DELETE FROM project_ai_settings WHERE project = ?", (project,))
         self.conn.commit()
 
+    # ------------------------------------------------------------------
+    # Feature 4b: AI assistant chat -- conversations/messages, the
+    # plan-review queue a mutating tool call is held in until the user
+    # explicitly runs or cancels it, and the memory notes it may save.
+    # See core/ai_assistant.py's own `run_conversation_turn`.
+    # ------------------------------------------------------------------
+
+    @_locked
+    def create_ai_conversation(self, project: str, title: str) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO ai_conversations (project, title, created_at) VALUES (?, ?, ?)",
+            (project, title, dt.datetime.now().isoformat()),
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    @_locked
+    def get_ai_conversation(self, conversation_id: int) -> dict | None:
+        row = self.conn.execute("SELECT * FROM ai_conversations WHERE id = ?", (conversation_id,)).fetchone()
+        return None if row is None else dict(row)
+
+    @_locked
+    def list_ai_conversations(self, project: str) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM ai_conversations WHERE project = ? ORDER BY created_at DESC", (project,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    @_locked
+    def add_ai_message(self, conversation_id: int, role: str, content: str) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO ai_messages (conversation_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+            (conversation_id, role, content, dt.datetime.now().isoformat()),
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    @_locked
+    def list_ai_messages(self, conversation_id: int) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM ai_messages WHERE conversation_id = ? ORDER BY id", (conversation_id,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    @_locked
+    def create_ai_pending_plan(self, conversation_id: int, plan_json: str) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO ai_pending_plans (conversation_id, plan_json, status, created_at) VALUES (?, ?, 'pending', ?)",
+            (conversation_id, plan_json, dt.datetime.now().isoformat()),
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    @_locked
+    def get_ai_pending_plan(self, plan_id: int) -> dict | None:
+        row = self.conn.execute("SELECT * FROM ai_pending_plans WHERE id = ?", (plan_id,)).fetchone()
+        return None if row is None else dict(row)
+
+    @_locked
+    def list_ai_pending_plans(self, conversation_id: int, status: str | None = None) -> list[dict]:
+        if status is None:
+            rows = self.conn.execute(
+                "SELECT * FROM ai_pending_plans WHERE conversation_id = ? ORDER BY created_at", (conversation_id,)
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM ai_pending_plans WHERE conversation_id = ? AND status = ? ORDER BY created_at",
+                (conversation_id, status),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    @_locked
+    def set_ai_pending_plan_status(self, plan_id: int, status: str) -> None:
+        self.conn.execute("UPDATE ai_pending_plans SET status = ? WHERE id = ?", (status, plan_id))
+        self.conn.commit()
+
+    @_locked
+    def create_ai_note(self, project: str, note: str) -> int:
+        """Only ever called from a mutating tool's own handler, which
+        itself is only ever run after the user has explicitly approved
+        the queued plan that proposed it -- never on the assistant's
+        own say-so (see `core.ai_assistant._tool_save_note`)."""
+        cur = self.conn.execute(
+            "INSERT INTO ai_project_notes (project, note, created_at) VALUES (?, ?, ?)",
+            (project, note, dt.datetime.now().isoformat()),
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    @_locked
+    def list_ai_notes(self, project: str) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM ai_project_notes WHERE project = ? ORDER BY created_at DESC", (project,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    @_locked
+    def search_ai_messages(self, project: str, query: str) -> list[dict]:
+        """Plain `LIKE` search over every message in every one of
+        `project`'s own conversations -- no FTS5 dependency, consistent
+        with this app's own "no extra moving parts for a feature this
+        small" convention elsewhere."""
+        rows = self.conn.execute(
+            """SELECT m.* FROM ai_messages m
+               JOIN ai_conversations c ON c.id = m.conversation_id
+               WHERE c.project = ? AND m.content LIKE ?
+               ORDER BY m.created_at DESC""",
+            (project, f"%{query}%"),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
 
 def _row_to_gis_layer(row: sqlite3.Row) -> GisLayer:
     return GisLayer(

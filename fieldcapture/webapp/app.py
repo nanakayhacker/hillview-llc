@@ -16,6 +16,7 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import io
+import json
 import os
 import sys
 import uuid
@@ -24,7 +25,14 @@ from pathlib import Path
 
 from flask import Flask, Response, flash, redirect, render_template, request, send_from_directory, url_for
 
-from core.ai_assistant import AI_MODEL_CHOICES, ai_assistant_enabled
+from core.ai_assistant import (
+    AI_MODEL_CHOICES,
+    TOOL_REGISTRY,
+    AnthropicApiError,
+    ai_assistant_enabled,
+    extract_text,
+    run_conversation_turn,
+)
 from core.bulk_import import parse_and_import_workbook
 from core.dashboard import render_dashboard_fragments
 from core.drillhole_3d import COLOR_BY_CHOICES as DRILLHOLE_3D_COLOR_BY_CHOICES
@@ -687,6 +695,130 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             configured_model=settings["model"] if settings else None,
             model_choices=AI_MODEL_CHOICES,
         )
+
+    @app.route("/projects/<project_name>/assistant")
+    def project_assistant(project_name: str):
+        """Feature 4b: the chat UI itself. When the project has not
+        opted in (no key saved on its own AI settings page), this
+        renders a plain explanation and nothing else -- there is no
+        code path from here into `run_conversation_turn`/
+        `call_messages_api` unless `ai_assistant_enabled` is True, the
+        same gate `/projects/<name>/ai-settings` is built around."""
+        if project_name not in [r["name"] for r in repo.list_projects()]:
+            flash(f"No such project {project_name!r}.", "error")
+            return redirect(url_for("projects_page"))
+
+        enabled = ai_assistant_enabled(repo, project_name)
+        if not enabled:
+            return render_template("ai_assistant.html", project_name=project_name, enabled=False)
+
+        conversations = repo.list_ai_conversations(project_name)
+        conversation_id = request.args.get("conversation", type=int)
+        if conversation_id not in {c["id"] for c in conversations}:
+            conversation_id = conversations[0]["id"] if conversations else None
+
+        messages = []
+        pending_plan = None
+        if conversation_id is not None:
+            for m in repo.list_ai_messages(conversation_id):
+                text = extract_text(json.loads(m["content"]))
+                if text:  # tool_use/tool_result-only turns have nothing to show as chat text
+                    messages.append({"role": m["role"], "text": text})
+            pending = repo.list_ai_pending_plans(conversation_id, status="pending")
+            if pending:
+                plan_block = json.loads(pending[0]["plan_json"])
+                pending_plan = {"id": pending[0]["id"], "tool": plan_block["name"], "input": plan_block.get("input", {})}
+
+        search_query = request.args.get("q", "").strip()
+        search_results = (
+            [{"id": r["id"], "role": r["role"], "text": extract_text(json.loads(r["content"]))} for r in repo.search_ai_messages(project_name, search_query)]
+            if search_query else []
+        )
+
+        return render_template(
+            "ai_assistant.html", project_name=project_name, enabled=True,
+            conversations=conversations, conversation_id=conversation_id,
+            messages=messages, pending_plan=pending_plan,
+            notes=repo.list_ai_notes(project_name),
+            search_query=search_query, search_results=search_results,
+        )
+
+    @app.route("/projects/<project_name>/assistant/conversations", methods=["POST"])
+    def project_assistant_new_conversation(project_name: str):
+        title = request.form.get("title", "").strip() or "Conversation"
+        conversation_id = repo.create_ai_conversation(project_name, title)
+        return redirect(url_for("project_assistant", project_name=project_name, conversation=conversation_id))
+
+    @app.route("/projects/<project_name>/assistant/conversations/<int:conversation_id>/messages", methods=["POST"])
+    def project_assistant_send_message(project_name: str, conversation_id: int):
+        if not ai_assistant_enabled(repo, project_name):
+            flash("AI assistant is not enabled for this project.", "error")
+            return redirect(url_for("project_assistant", project_name=project_name))
+
+        user_text = request.form.get("message", "").strip()
+        if not user_text:
+            flash("Type a message first.", "error")
+            return redirect(url_for("project_assistant", project_name=project_name, conversation=conversation_id))
+
+        settings = repo.get_ai_settings(project_name)
+        try:
+            result = run_conversation_turn(
+                repo, project_name, conversation_id, user_text,
+                settings["anthropic_api_key"], settings["model"],
+            )
+        except AnthropicApiError as exc:
+            flash(f"The AI assistant could not be reached: {exc}", "error")
+        else:
+            if result.pending_plan_id is not None:
+                flash("The assistant proposed an action -- review it below before it runs.", "success")
+        return redirect(url_for("project_assistant", project_name=project_name, conversation=conversation_id))
+
+    def _resolve_pending_plan(plan_id: int):
+        plan = repo.get_ai_pending_plan(plan_id)
+        if plan is None or plan["status"] != "pending":
+            return None, None, None
+        conversation = repo.get_ai_conversation(plan["conversation_id"])
+        return plan, conversation, json.loads(plan["plan_json"])
+
+    @app.route("/ai/plans/<int:plan_id>/run", methods=["POST"])
+    def ai_plan_run(plan_id: int):
+        """Runs a queued mutating tool call for real -- the ONLY place
+        in this app any of `create_pit`/`save_note`/`regenerate_exports`
+        is ever actually invoked, and only once the user has clicked
+        this button. `regenerate_exports`'s own `output_dir` is filled
+        in here from `app.exports_dir`, never supplied by the model."""
+        plan, conversation, block = _resolve_pending_plan(plan_id)
+        if plan is None:
+            flash("That action is no longer pending.", "error")
+            return redirect(url_for("projects_page"))
+
+        spec = TOOL_REGISTRY.get(block["name"])
+        args = dict(block.get("input", {}))
+        if block["name"] == "regenerate_exports":
+            args["output_dir"] = str(app.exports_dir)
+        try:
+            result = spec.handler(repo, args)
+        except (RepositoryError, ValueError, KeyError) as exc:
+            flash(f"Could not run the proposed action: {exc}", "error")
+        else:
+            tool_result = [{"type": "tool_result", "tool_use_id": block["id"], "content": json.dumps(result, default=str)}]
+            repo.add_ai_message(plan["conversation_id"], "user", json.dumps(tool_result))
+            repo.set_ai_pending_plan_status(plan_id, "executed")
+            flash("Action run.", "success")
+        return redirect(url_for("project_assistant", project_name=conversation["project"], conversation=plan["conversation_id"]))
+
+    @app.route("/ai/plans/<int:plan_id>/cancel", methods=["POST"])
+    def ai_plan_cancel(plan_id: int):
+        plan, conversation, block = _resolve_pending_plan(plan_id)
+        if plan is None:
+            flash("That action is no longer pending.", "error")
+            return redirect(url_for("projects_page"))
+
+        tool_result = [{"type": "tool_result", "tool_use_id": block["id"], "content": json.dumps({"cancelled_by_user": True})}]
+        repo.add_ai_message(plan["conversation_id"], "user", json.dumps(tool_result))
+        repo.set_ai_pending_plan_status(plan_id, "cancelled")
+        flash("Action cancelled.", "success")
+        return redirect(url_for("project_assistant", project_name=conversation["project"], conversation=plan["conversation_id"]))
 
     @app.route("/projects")
     def projects_page():
