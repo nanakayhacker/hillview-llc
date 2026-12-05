@@ -2,7 +2,7 @@
 {% block title %}Geological Repository{% endblock %}
 {% block content %}
 <link rel="stylesheet" href="{{ url_for('static', filename='vendor/leaflet/leaflet.css') }}">
-<h1>Geological Repository</h1>
+<h1>{{ icon('strata', size=28) }} Geological Repository</h1>
 <p class="muted">A country-level base geology layer, so a company can overlay its own tenement boundaries on the
   wider geological setting. This app has no verified, live connection to any country's real geological survey
   archive -- a company supplies its own country's base shapefile here, the same as any other Module 6 layer.

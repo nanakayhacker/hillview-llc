@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}3D Block Model -- {{ target.target_id }}{% endblock %}
 {% block content %}
-<h1>3D Block Model -- {{ target.target_id }} <span class="muted">({{ target.project }})</span></h1>
+<h1>{{ icon('cube', size=28) }} 3D Block Model -- {{ target.target_id }} <span class="muted">({{ target.project }})</span></h1>
 <p class="muted">Every kriged block drawn as a real 3D cuboid at its own real (Easting, Northing, RL) --
   {% if has_wireframe %}with the target's own real gempy ore-zone wireframe overlaid for context.
   {% else %}no gempy ore-zone wireframe is available for this target's own pits (too little real contact data to

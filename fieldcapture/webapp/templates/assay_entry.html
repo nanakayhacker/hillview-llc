@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ pit.pit_id }} -- Assay Entry{% endblock %}
 {% block content %}
-<h1>{{ pit.pit_id }} -- Assay entry</h1>
+<h1>{{ icon('flask', size=28) }} {{ pit.pit_id }} -- Assay entry</h1>
 <p class="muted">Enter the gold assay value for each interval once lab results exist. Leave blank if not yet analysed;
   enter 0.0000 to explicitly record "analysed, none/below detection" -- the two are kept distinct.</p>
 

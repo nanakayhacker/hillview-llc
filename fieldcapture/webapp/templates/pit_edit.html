@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Edit {{ pit.pit_id }}{% endblock %}
 {% block content %}
-<h1>Edit {{ pit.pit_id }} -- Collar</h1>
+<h1>{{ icon('edit', size=28) }} Edit {{ pit.pit_id }} -- Collar</h1>
 <p class="muted">Project / Prospect / Planned intervals are not editable here -- they are fixed at pit
   initialisation. Max Depth can be edited, but never below this pit's own already-logged max(TO).</p>
 

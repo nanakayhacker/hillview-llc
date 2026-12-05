@@ -5,15 +5,29 @@
   --border: #d8dde4;
   --accent: #2a6f4f;
   --accent-dark: #1d4e37;
+  --gold: #d4af37;
   --error: #a4302a;
   --muted: #5c6773;
+  /* One system font stack everywhere -- deliberate for an offline app:
+     every platform (Windows via pywebview/WebView2, Android via
+     WebView) already has its own native font installed, so there's
+     nothing to bundle, nothing that can fail to load, and every page
+     renders in the font its own OS already uses elsewhere. */
+  --font-sans: -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, Menlo, Consolas, monospace;
+  --radius: 8px;
+  --radius-sm: 6px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 16px;
+  --space-4: 24px;
 }
 
 * { box-sizing: border-box; }
 
 body {
   margin: 0;
-  font-family: -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+  font-family: var(--font-sans);
   background: var(--bg);
   color: var(--fg);
   font-size: 16px;
@@ -23,19 +37,47 @@ body {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
   background: var(--accent-dark);
   color: white;
 }
-.topbar .brand { color: white; font-weight: 700; text-decoration: none; font-size: 1.1rem; }
-.topbar nav { display: flex; gap: 14px; flex-wrap: wrap; }
-.topbar nav a { color: #e4efe9; text-decoration: none; }
+.topbar .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: white;
+  font-weight: 700;
+  text-decoration: none;
+  font-size: 1.1rem;
+}
+.topbar nav { display: flex; gap: var(--space-3); flex-wrap: wrap; }
+.topbar nav a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: #e4efe9;
+  text-decoration: none;
+}
 .topbar nav a:hover { text-decoration: underline; }
+.topbar nav a .icon,
+.topbar .brand .icon { opacity: 0.9; }
 
-main { padding: 16px; max-width: 980px; margin: 0 auto; }
+main { padding: var(--space-3); max-width: 980px; margin: 0 auto; }
 
 h1, h2, h3 { color: var(--accent-dark); }
+
+h1 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+h1 .icon { color: var(--accent); flex-shrink: 0; }
+
+/* Every `{{ icon(...) }}` call renders this -- see webapp/icons.py and
+   webapp/templates/_icon_sprite.html. Sized by its own width/height
+   attributes; this just keeps it from drifting off the text baseline. */
+.icon { vertical-align: middle; flex-shrink: 0; }
 
 .card {
   background: var(--card);
@@ -103,4 +145,4 @@ button:hover, .btn:hover { background: var(--accent-dark); }
 .inline-form { display: flex; gap: 6px; align-items: center; }
 .inline-form input { width: 120px; }
 
-pre.doc { white-space: pre-wrap; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.9rem; }
+pre.doc { white-space: pre-wrap; font-family: var(--font-mono); font-size: 0.9rem; }

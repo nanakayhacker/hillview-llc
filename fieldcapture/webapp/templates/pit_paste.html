@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Paste Pit Log{% endblock %}
 {% block content %}
-<h1>Paste a raw field log</h1>
+<h1>{{ icon('clipboard', size=28) }} Paste a raw field log</h1>
 <p class="muted">Paste the geologist's own raw field notes exactly as written -- Pit ID, then Easting/Northing
   (and RL if written down), then each interval's FROM-TO, material description, box volume (m³) and recovery
   remarks, one group per interval. The lithology/color/zone for each interval, and the recovery remarks, are
@@ -41,7 +41,7 @@
   </div>
   <div class="field">
     <label for="raw_text">Raw field log</label>
-    <textarea name="raw_text" id="raw_text" rows="16" style="width:100%;font-family:monospace;" required>{{ form.get('raw_text','') }}</textarea>
+    <textarea name="raw_text" id="raw_text" rows="16" style="width:100%;font-family:var(--font-mono);" required>{{ form.get('raw_text','') }}</textarea>
   </div>
   <button type="submit">Parse and save</button>
 </form>

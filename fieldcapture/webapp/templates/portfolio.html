@@ -2,7 +2,7 @@
 {% block title %}Portfolio{% endblock %}
 {% block content %}
 <link rel="stylesheet" href="{{ url_for('static', filename='vendor/leaflet/leaflet.css') }}">
-<h1>Tenement Portfolio</h1>
+<h1>{{ icon('layers', size=28) }} Tenement Portfolio</h1>
 <p class="muted">Every project (tenement) a company has initialised, across every country, colored by its own
   lifecycle stage. A project's own boundary shapefile (uploaded on the <a href="{{ url_for('gis_page') }}">GIS
   Maps</a> page, purpose "Property boundary") is what plots here -- Desktop-only, same as every other Module 6

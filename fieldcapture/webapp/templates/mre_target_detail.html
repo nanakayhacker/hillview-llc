@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Target {{ target.target_id }}{% endblock %}
 {% block content %}
-<h1>Target {{ target.target_id }} <span class="muted">({{ target.project }})</span></h1>
+<h1>{{ icon('target', size=28) }} Target {{ target.target_id }} <span class="muted">({{ target.project }})</span></h1>
 <p class="muted">Boundary: {{ boundary_layer.display_name if boundary_layer else "layer removed" }}.
   Dilution {{ target.dilution_pct }}%, specific gravity {{ target.specific_gravity }} t/m³.</p>
 

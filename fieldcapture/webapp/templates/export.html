@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Export{% endblock %}
 {% block content %}
-<h1>Export</h1>
+<h1>{{ icon('download', size=28) }} Export</h1>
 <p class="muted">Regenerates all five workbook shapes from the data currently in this device's database -- the
   PITS DATA / QUALITATIVE PANNING LOG / SELECTORS shape, the SURVEY / COLLAR / ASSAY / LITHOLOGY (3D) shape, the
   Pit Summary, the Significant Intercepts, and the MRE/resource-estimate shape. Every cell is a freshly computed

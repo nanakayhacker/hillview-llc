@@ -103,6 +103,7 @@ from core.validation import (
 )
 from db.repository import Repository, RepositoryError
 from db.seed import seed_defaults
+from webapp.icons import icon
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "fieldcapture.db"
 DEFAULT_EXPORTS_DIR = Path(__file__).resolve().parent.parent / "data" / "exports"
@@ -201,6 +202,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
     # Local, single-user, offline app with no login and no third-party
     # cookies -- the session key only needs to exist for flash messages.
     app.secret_key = "fieldcapture-local-only"
+    app.jinja_env.globals["icon"] = icon
 
     path = db_path if db_path is not None else str(DEFAULT_DB_PATH)
     is_new_db = path == ":memory:" or not Path(path).exists()

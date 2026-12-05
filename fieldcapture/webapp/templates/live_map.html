@@ -2,7 +2,7 @@
 {% block title %}Live Map{% endblock %}
 {% block content %}
 <link rel="stylesheet" href="{{ url_for('static', filename='vendor/leaflet/leaflet.css') }}">
-<h1>Live Map</h1>
+<h1>{{ icon('compass', size=28) }} Live Map</h1>
 <p class="muted">Every pit point here is read straight from the database, reprojected on the fly -- there is no
   "regenerate" step, the same reactive rule as the rest of this app. Each project's coordinate reference system is
   used if set, or auto-detected from the project's own country and coordinates otherwise (confirm it on the

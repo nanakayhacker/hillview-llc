@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Data Issues{% endblock %}
 {% block content %}
-<h1>Known defects found in the source workbooks</h1>
+<h1>{{ icon('alert', size=28) }} Known defects found in the source workbooks</h1>
 <p class="muted">Surfaced here, fixed in the engine, never silently reproduced -- the same rule this whole system follows for its own output.</p>
 <div class="card"><pre class="doc">{{ text }}</pre></div>
 {% endblock %}
