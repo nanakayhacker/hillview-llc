@@ -35,6 +35,7 @@ from core.geomodel_3d import (
     build_ore_zone_wireframe,
 )
 from core.export_excel import export_all
+from core.filtering import SHAPE_KINDS, AnalyticsFilter, filter_pits
 from core.gis import (
     GisError,
     KNOWN_PROJECT_EPSG,
@@ -146,6 +147,51 @@ def _import_error_message(feature: str, exc: Exception) -> str:
         f"({exc.__class__.__name__}: {exc}) -- this is a packaging bug, not an expected "
         "limitation. Please report this error, including the exact text above."
     )
+
+
+def _parse_analytics_filter(date_from: dt.date | None, date_to: dt.date | None) -> tuple[AnalyticsFilter, str | None]:
+    """Shared by analytics_page/analytics_export_csv -- the same
+    whitelist-and-silently-fall-back style this app's other query-
+    string-driven toggles already use, except for grade_min/grade_max,
+    where a malformed value is reported back as a flash message rather
+    than silently ignored (a geologist who mistypes a grade bound
+    should see that it didn't apply, not quietly get the unfiltered
+    chart set with no explanation).
+
+    The query string carries shape_kind and shape_id combined into one
+    `shape=<kind>:<id>` value (e.g. `block:B1`, `gis_layer:3`, `none:`)
+    rather than two separate params -- `core.filtering.AnalyticsFilter`
+    itself still keeps them as two clean fields; this is purely the web
+    layer's own encoding, letting the template offer ONE auto-submitting
+    select for "which shape to scope to", the same one-control-one-concept
+    pattern every other filter on this page already follows."""
+    raw_shape = request.args.get("shape", "none:")
+    shape_kind, _, shape_id = raw_shape.partition(":")
+    if shape_kind not in SHAPE_KINDS:
+        shape_kind = "none"
+    shape_id = shape_id or None
+    if shape_kind == "none":
+        shape_id = None
+
+    error = None
+    grade_min = grade_max = None
+    raw_min, raw_max = request.args.get("grade_min"), request.args.get("grade_max")
+    try:
+        if raw_min:
+            grade_min = float(raw_min)
+    except ValueError:
+        error = f"Ignored an invalid minimum grade {raw_min!r}."
+    try:
+        if raw_max:
+            grade_max = float(raw_max)
+    except ValueError:
+        error = f"Ignored an invalid maximum grade {raw_max!r}."
+
+    f = AnalyticsFilter(
+        date_from=date_from, date_to=date_to, shape_kind=shape_kind, shape_id=shape_id,
+        grade_min=grade_min, grade_max=grade_max,
+    )
+    return f, error
 
 
 _VECTOR_GLOB_PRIORITY: tuple[str, ...] = ("*.shp", "*.tab", "*.mif")
@@ -1430,6 +1476,25 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             return name
         return projects[0] if projects else None
 
+    def _project_blocks(project: str) -> list[Block]:
+        """Blocks offered in the Analytics shape filter's own dropdown --
+        `Block` has no project field of its own (Module 4's own design,
+        see core/models.py), so "belongs to this project" is read off
+        whether any of its member pits do."""
+        project_pit_ids = {p.pit_id for p in repo.list_pits() if p.project == project}
+        return [b for b in repo.list_blocks() if project_pit_ids & set(b.pit_ids)]
+
+    def _project_polygon_layers(project: str) -> list[GisLayer]:
+        """The uploaded vector layers that could plausibly serve as a
+        shape to filter pits by -- point-in-polygon only makes sense
+        against a Polygon/MultiPolygon layer, so a line/point layer is
+        never offered here even though it's still listed on the GIS
+        Maps page for other purposes."""
+        return [
+            layer for layer in repo.list_gis_layers(project)
+            if layer.geometry_type in ("Polygon", "MultiPolygon")
+        ]
+
     def _suggested_epsg(project: str) -> int | None:
         """Module 6's CRS-detection agent: KNOWN_PROJECT_EPSG by name
         first (the two real, hand-confirmed projects), else
@@ -1785,7 +1850,6 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         "never trap the user" care `drillhole_3d_page`'s own pit-count
         cap already applies for a different real freeze risk."""
         project = _current_project()
-        fragments = render_dashboard_fragments(repo, project) if project else []
 
         granularity = request.args.get("granularity", "month")
         if granularity not in GRANULARITIES:
@@ -1806,13 +1870,45 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         if date_from and date_to:
             drill_label = f"{date_from.isoformat()} to {date_to.isoformat()}"
 
-        period_rows = aggregate_by_period(repo, project, granularity, date_from, date_to) if project else []
+        analytics_filter, shape_filter_error = _parse_analytics_filter(date_from, date_to)
+        pit_ids = None
+        if project:
+            try:
+                pit_ids = [p.pit_id for p in filter_pits(repo, project, analytics_filter, layers_dir=app.layers_dir)]
+            except ImportError as exc:
+                flash(_import_error_message("The shape-scoped Analytics filter", exc), "error")
+                pit_ids = None  # fall back to the unfiltered view rather than 500ing
+        if shape_filter_error:
+            flash(shape_filter_error, "error")
+
+        fragments = render_dashboard_fragments(repo, project, pit_ids) if project else []
+        period_rows = aggregate_by_period(repo, project, granularity, date_from, date_to, pit_ids) if project else []
         comparisons = compare_consecutive_periods(period_rows)
         current_comparisons = current_period_comparison(period_rows)
         pivot_periods, pivot_loggers, pivot_table = (
-            build_pivot_table(repo, project, granularity, value=pivot_value, date_from=date_from, date_to=date_to)
+            build_pivot_table(
+                repo, project, granularity, value=pivot_value, date_from=date_from, date_to=date_to, pit_ids=pit_ids
+            )
             if project else ([], [], {})
         )
+
+        # The shape/grade filter's own query-string encoding, reused on
+        # every link this page builds (drill-down, "view full history",
+        # CSV export) so following one of them never silently drops the
+        # filter a geologist had applied.
+        filter_query_args: dict[str, str | float] = {}
+        if analytics_filter.shape_kind != "none":
+            filter_query_args["shape"] = f"{analytics_filter.shape_kind}:{analytics_filter.shape_id or ''}"
+        if analytics_filter.grade_min is not None:
+            filter_query_args["grade_min"] = analytics_filter.grade_min
+        if analytics_filter.grade_max is not None:
+            filter_query_args["grade_max"] = analytics_filter.grade_max
+
+        csv_link_args = dict(filter_query_args)
+        if request.args.get("from"):
+            csv_link_args["from"] = request.args["from"]
+        if request.args.get("to"):
+            csv_link_args["to"] = request.args["to"]
 
         next_finer = NEXT_FINER[granularity]
         drill_urls: dict[str, str] = {}
@@ -1821,7 +1917,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                 start, end = period_bounds(row.period, granularity)
                 drill_urls[row.period] = url_for(
                     "analytics_page", project=project, granularity=next_finer,
-                    **{"from": start.isoformat(), "to": end.isoformat()},
+                    **{"from": start.isoformat(), "to": end.isoformat()}, **filter_query_args,
                 )
 
         return render_template(
@@ -1832,6 +1928,11 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             metric_labels=METRIC_LABELS,
             pivot_periods=pivot_periods, pivot_loggers=pivot_loggers, pivot_table=pivot_table,
             pivot_value=pivot_value, drill_urls=drill_urls, drill_label=drill_label,
+            shape_value=f"{analytics_filter.shape_kind}:{analytics_filter.shape_id or ''}",
+            grade_min=analytics_filter.grade_min, grade_max=analytics_filter.grade_max,
+            project_blocks=_project_blocks(project) if project else [],
+            project_polygon_layers=_project_polygon_layers(project) if project else [],
+            filter_query_args=filter_query_args, csv_link_args=csv_link_args,
         )
 
     @app.route("/analytics/export.csv")
@@ -1860,9 +1961,15 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         except ValueError:
             date_from = date_to = None
 
-        period_rows = aggregate_by_period(repo, project, granularity, date_from, date_to)
+        analytics_filter, _ = _parse_analytics_filter(date_from, date_to)
+        try:
+            pit_ids = [p.pit_id for p in filter_pits(repo, project, analytics_filter, layers_dir=app.layers_dir)]
+        except ImportError:
+            pit_ids = None  # same graceful fallback as the page itself -- the export still downloads
+
+        period_rows = aggregate_by_period(repo, project, granularity, date_from, date_to, pit_ids)
         pivot_periods, pivot_loggers, pivot_table = build_pivot_table(
-            repo, project, granularity, value=pivot_value, date_from=date_from, date_to=date_to
+            repo, project, granularity, value=pivot_value, date_from=date_from, date_to=date_to, pit_ids=pit_ids
         )
 
         buf = io.StringIO()
