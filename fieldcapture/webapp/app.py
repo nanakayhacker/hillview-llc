@@ -27,6 +27,7 @@ from flask import Flask, Response, flash, redirect, render_template, request, se
 from core.bulk_import import parse_and_import_workbook
 from core.dashboard import render_dashboard_fragments
 from core.drillhole_3d import build_drillhole_3d
+from core.geomodel_3d import add_wireframe_to_figure, build_ore_zone_wireframe
 from core.export_excel import export_all
 from core.gis import (
     GisError,
@@ -665,6 +666,17 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             import plotly.io as pio
 
             fig = build_drillhole_3d(repo, selected_pits)
+            try:
+                wireframe = build_ore_zone_wireframe(repo, selected_pits)
+                if wireframe is not None:
+                    add_wireframe_to_figure(fig, wireframe)
+            except ImportError as exc:
+                # gempy unavailable (Android) or a real Desktop packaging
+                # bug -- either way, the drillhole log itself (built
+                # above with no gempy dependency) still renders; only the
+                # wireframe overlay is skipped. _import_error_message
+                # tells the two cases apart (see its own docstring).
+                flash(_import_error_message("The gempy 3D ore-zone wireframe", exc), "error")
             fragment = pio.to_html(fig, include_plotlyjs=False, full_html=False, div_id="drillhole-3d-chart")
 
         return render_template(

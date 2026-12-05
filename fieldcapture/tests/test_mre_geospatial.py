@@ -12,9 +12,14 @@ gpd = pytest.importorskip("geopandas")
 from shapely.geometry import MultiPolygon, Point, Polygon  # noqa: E402
 
 from core.gis import GisError
+from core.geomodel_3d import OreZoneWireframe
 from core.models import GisLayer, IntervalInput, MreTarget, PitHeader
 from core.mre_geospatial import (
     BLOCK_SIZE_M,
+    SUB_BLOCK_RELIEF_THRESHOLD_M,
+    SUB_BLOCK_SIZE_M,
+    _expand_block_centers_with_subblocking,
+    _top_ore_relief_m,
     estimate_target,
     export_target_blocks_shapefile,
     generate_block_grid,
@@ -132,6 +137,84 @@ def test_samples_from_pits_excludes_overburden_and_keeps_only_significant_interv
     s = samples[0]
     assert s.pit_id == "PRN001"
     assert s.grade_g_m3 == pytest.approx(0.5)  # au_weight(0.5) / box_volume(80*0.1/8 = 1.0)
+
+
+def test_samples_from_pits_composites_sub_length_intervals_within_one_intercept(tmp_path):
+    """Hand-verified compositing: three 0.5m intervals of grade 0.10,
+    0.20, 0.30 g/m3 (all well above the 0.09 cutoff, so they form a
+    single 1.5m significant intercept) composited at the default 1.0m
+    length -- the first two (0.5+0.5=1.0m, hitting the target length
+    exactly) combine to (0.10*0.5 + 0.20*0.5) / 1.0 = 0.15 g/m3; the
+    third (0.5m, the run's own leftover) stands alone at 0.30 g/m3.
+    Au Weight is reverse-engineered from the desired grade via
+    `grade = au_weight / box_volume`, box_volume = headpans*0.1/8 =
+    80*0.1/8 = 1.0 m3, so au_weight_g == grade_g_m3 directly here."""
+    repo = Repository(":memory:")
+    repo.add_project("Puruni 3 Blocks", "PRN")
+    repo.set_project_epsg_code("Puruni 3 Blocks", EPSG)
+    repo.add_prospect("J87-1", "Puruni 3 Blocks")
+    repo.create_pit(PitHeader(
+        pit_id="PRN900", project="Puruni 3 Blocks", prospect="J87-1", max_depth_m=1.5, planned_intervals=3,
+        easting=500050, northing=6000050, rl=100.0, logger="Test", date=dt.date(2026, 1, 1),
+        landform="alluvial", comments="washing completed",
+    ))
+    for seq, (from_m, to_m, grade) in enumerate([(0.0, 0.5, 0.10), (0.5, 1.0, 0.20), (1.0, 1.5, 0.30)], start=1):
+        repo.save_interval(IntervalInput(
+            pit_id="PRN900", seq=seq, from_m=from_m, to_m=to_m, lithology="GRAVEL", color="YE", zone="ORE",
+            headpan_count=80, au_weight_g=grade,
+        ))
+
+    pit = repo.get_pit("PRN900")
+    samples = samples_from_pits(repo, [pit])
+    assert len(samples) == 2
+    grades = sorted(s.grade_g_m3 for s in samples)
+    assert grades[0] == pytest.approx(0.15)
+    assert grades[1] == pytest.approx(0.30)
+    thicknesses = sorted(s.thickness_m for s in samples)
+    assert thicknesses == pytest.approx([0.5, 1.0])
+
+
+def test_samples_from_pits_never_composites_across_two_disjoint_intercepts(tmp_path):
+    """Two separate significant intercepts in the same pit (a barren
+    gap in between, below cutoff) must never have their own intervals
+    combined into one composite that bridges the gap -- compositing
+    only ever runs within one intercept's own contiguous run."""
+    repo = Repository(":memory:")
+    repo.add_project("Puruni 3 Blocks", "PRN")
+    repo.set_project_epsg_code("Puruni 3 Blocks", EPSG)
+    repo.add_prospect("J87-1", "Puruni 3 Blocks")
+    repo.create_pit(PitHeader(
+        pit_id="PRN901", project="Puruni 3 Blocks", prospect="J87-1", max_depth_m=4.0, planned_intervals=3,
+        easting=500050, northing=6000050, rl=100.0, logger="Test", date=dt.date(2026, 1, 1),
+        landform="alluvial", comments="washing completed",
+    ))
+    # First intercept: one 0.5m ore interval, grade 0.5 (above cutoff).
+    repo.save_interval(IntervalInput(
+        pit_id="PRN901", seq=1, from_m=0.0, to_m=0.5, lithology="GRAVEL", color="YE", zone="ORE",
+        headpan_count=80, au_weight_g=0.5,
+    ))
+    # A barren saprock interval (its own zone, well below cutoff) separates the two intercepts.
+    repo.save_interval(IntervalInput(
+        pit_id="PRN901", seq=2, from_m=0.5, to_m=3.0, lithology="SAPROCK", color="GY", zone="SAPROCK",
+        headpan_count=80, au_weight_g=0.0,
+    ))
+    # Second intercept: one 0.5m ore interval, grade 0.6 (above cutoff).
+    repo.save_interval(IntervalInput(
+        pit_id="PRN901", seq=3, from_m=3.0, to_m=3.5, lithology="GRAVEL", color="YE", zone="ORE",
+        headpan_count=80, au_weight_g=0.6,
+    ))
+
+    pit = repo.get_pit("PRN901")
+    intercepts = repo.get_intercepts("PRN901")
+    assert len(intercepts) == 2  # confirms the fixture itself produced two disjoint intercepts, not one
+
+    samples = samples_from_pits(repo, [pit])
+    # Each 0.5m interval stays its own composite (below the 1.0m default length,
+    # but with nothing else in its own intercept to combine with) -- never merged
+    # with the other intercept's own interval despite both being 0.5m.
+    assert len(samples) == 2
+    grades = sorted(s.grade_g_m3 for s in samples)
+    assert grades == pytest.approx([0.5, 0.6])
 
 
 def test_generate_block_grid_stays_inside_the_boundary_and_is_20m_spaced(tmp_path):
@@ -366,3 +449,113 @@ def test_export_target_blocks_shapefile_raises_when_the_target_has_not_been_esti
     ))
     with pytest.raises(GisError, match="not been estimated yet"):
         export_target_blocks_shapefile(repo, target, tmp_path, tmp_path / "out")
+
+
+def test_estimate_target_falls_back_to_plain_block_size_without_a_wireframe(tmp_path):
+    """Every pit in `_repo_with_pits` logs ORE but never any bedrock
+    zone below it (no SAPROLITE/SAPROCK interval) -- so
+    `core.geomodel_3d.build_ore_zone_wireframe` can never fit a
+    base-of-ore surface here, and `estimate_target` must fall back to
+    today's plain, uniform BLOCK_SIZE_M for every block -- the real,
+    by-construction no-op the directive asked for when gempy/the
+    wireframe is unavailable, not a separate, possibly-divergent code
+    path."""
+    coords = [(f"PRN{i:03d}", 500010 + (i % 5) * 20, 6000010 + (i // 5) * 20) for i in range(1, 16)]
+    repo = _repo_with_pits(tmp_path, coords)
+    layer = _boundary_layer(tmp_path)
+    layer_id = repo.add_gis_layer(layer)
+    repo.create_mre_target(target := MreTarget(
+        target_id="TGT2", project="Puruni 3 Blocks", boundary_layer_id=layer_id,
+        dilution_pct=10.0, specific_gravity=1.35, created_at=dt.datetime.now(),
+    ))
+
+    result = estimate_target(repo, target, layer, tmp_path)
+    assert len(result.blocks) > 0
+    assert all(b.block_size_m == pytest.approx(BLOCK_SIZE_M) for b in result.blocks)
+
+
+# --- Item 6 (sub-blocking) -- pure, deterministic unit tests of the real
+# sub-blocking math itself, independent of gempy/geopandas, against a
+# hand-built OreZoneWireframe (never requiring a real gempy fit just to
+# verify the geometry/thresholding logic is correct). ---
+
+
+def _fake_wireframe(high_relief_block_center: tuple[float, float], low_relief_block_center: tuple[float, float]) -> OreZoneWireframe:
+    hx, hy = high_relief_block_center
+    lx, ly = low_relief_block_center
+    top_vertices = [
+        # High-relief block: top-of-ore z spans 90.0 -> 92.6 (2.6m, over threshold).
+        (hx - 5, hy - 5, 90.0), (hx + 5, hy - 5, 91.3), (hx - 5, hy + 5, 91.9), (hx + 5, hy + 5, 92.6),
+        # Low-relief block: top-of-ore z spans 88.0 -> 88.2 (0.2m, under threshold).
+        (lx - 5, ly - 5, 88.0), (lx + 5, ly - 5, 88.1), (lx - 5, ly + 5, 88.15), (lx + 5, ly + 5, 88.2),
+    ]
+    return OreZoneWireframe(
+        top_ore_vertices=top_vertices, top_ore_faces=[(0, 1, 2), (4, 5, 6)],
+        base_ore_vertices=[(hx, hy, 80.0), (lx, ly, 80.0)], base_ore_faces=[(0, 1, 0)],
+        n_pits_used=4,
+    )
+
+
+def test_top_ore_relief_m_measures_the_real_z_range_under_one_blocks_footprint():
+    wireframe = _fake_wireframe(high_relief_block_center=(500010, 6000010), low_relief_block_center=(500050, 6000010))
+    assert _top_ore_relief_m(wireframe, 500010, 6000010, half=10.0) == pytest.approx(2.6)
+    assert _top_ore_relief_m(wireframe, 500050, 6000010, half=10.0) == pytest.approx(0.2)
+    # Nothing nearby at all -- too few real vertices to judge relief from.
+    assert _top_ore_relief_m(wireframe, 600000, 6100000, half=10.0) is None
+
+
+def test_expand_block_centers_with_subblocking_splits_only_the_high_relief_block():
+    high = (500010.0, 6000010.0)
+    low = (500050.0, 6000010.0)
+    wireframe = _fake_wireframe(high_relief_block_center=high, low_relief_block_center=low)
+
+    out = _expand_block_centers_with_subblocking([high, low], wireframe)
+    high_entries = [(x, y, s) for x, y, s in out if abs(x - high[0]) < BLOCK_SIZE_M and abs(y - high[1]) < BLOCK_SIZE_M]
+    low_entries = [(x, y, s) for x, y, s in out if abs(x - low[0]) < BLOCK_SIZE_M and abs(y - low[1]) < BLOCK_SIZE_M]
+
+    n_per_axis = int(BLOCK_SIZE_M / SUB_BLOCK_SIZE_M)
+    assert len(high_entries) == n_per_axis * n_per_axis  # split into sub-blocks
+    assert all(s == pytest.approx(SUB_BLOCK_SIZE_M) for _, _, s in high_entries)
+    assert len(low_entries) == 1  # stayed one plain block
+    assert low_entries[0][2] == pytest.approx(BLOCK_SIZE_M)
+
+    # Real area conservation: the sub-blocked footprint covers EXACTLY
+    # the same real ground area as the one parent block it replaced --
+    # sub-blocking refines resolution, it never changes what ground the
+    # estimate covers.
+    total_sub_area = len(high_entries) * SUB_BLOCK_SIZE_M * SUB_BLOCK_SIZE_M
+    assert total_sub_area == pytest.approx(BLOCK_SIZE_M * BLOCK_SIZE_M)
+
+    # And the sub-block centres really do tile the parent block's own
+    # footprint edge-to-edge, hand-verified against its own corner.
+    xs = sorted({round(x, 6) for x, _, _ in high_entries})
+    assert xs[0] == pytest.approx(high[0] - BLOCK_SIZE_M / 2 + SUB_BLOCK_SIZE_M / 2)
+    assert xs[-1] == pytest.approx(high[0] + BLOCK_SIZE_M / 2 - SUB_BLOCK_SIZE_M / 2)
+
+
+def test_expand_block_centers_with_subblocking_is_a_pure_no_op_without_a_wireframe():
+    """The directive's own explicit fallback requirement: with no real
+    wireframe (gempy unavailable, or too little real data to fit one),
+    every block stays exactly its plain BLOCK_SIZE_M -- today's
+    existing behaviour, unchanged."""
+    centers = [(500010.0, 6000010.0), (500030.0, 6000010.0)]
+    out = _expand_block_centers_with_subblocking(centers, wireframe=None)
+    assert out == [(x, y, BLOCK_SIZE_M) for x, y in centers]
+
+
+def test_expand_block_centers_with_subblocking_ignores_relief_at_or_below_threshold():
+    """Relief exactly at `SUB_BLOCK_RELIEF_THRESHOLD_M` must NOT
+    trigger sub-blocking (the real threshold is a strict `>`, a
+    boundary a geologist reviewing this module's own real behaviour
+    would want stated and tested, not left ambiguous)."""
+    center = (500010.0, 6000010.0)
+    wireframe = OreZoneWireframe(
+        top_ore_vertices=[
+            (center[0] - 5, center[1] - 5, 90.0), (center[0] + 5, center[1] + 5, 90.0 + SUB_BLOCK_RELIEF_THRESHOLD_M),
+            (center[0] - 5, center[1] + 5, 90.5),
+        ],
+        top_ore_faces=[(0, 1, 2)], base_ore_vertices=[(center[0], center[1], 80.0)], base_ore_faces=[(0, 0, 0)],
+        n_pits_used=2,
+    )
+    out = _expand_block_centers_with_subblocking([center], wireframe)
+    assert out == [(center[0], center[1], BLOCK_SIZE_M)]

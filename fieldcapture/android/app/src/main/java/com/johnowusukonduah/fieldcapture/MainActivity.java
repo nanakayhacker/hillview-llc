@@ -39,14 +39,17 @@ import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.URL;
 import java.net.URLDecoder;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The entire native side of this app: start the Python backend (the SAME Flask app webapp/app.py
@@ -66,17 +69,19 @@ import java.net.URLDecoder;
  *    pit list);
  *  - the backend reports why it could not start (server_boot.last_error()) and that reason is shown;
  *  - the WebView never uses its cache for this local app, and links and redirects stay inside the app;
- *  - the Export page's download links (a Content-Disposition: attachment response from
- *    webapp/app.py's /export/download/<filename>) are handled by ExportDownloadListener below,
- *    copying the already-generated file straight out of this app's own private storage into the
- *    device's public Downloads folder -- not re-fetched over HTTP a second time, since the file
- *    already sits on disk at exactly the path server_boot.start() told the Flask app to write it
- *    to (getFilesDir()/exports/<filename>).
+ *  - EVERY download link in this app (a Content-Disposition: attachment response from any
+ *    webapp/app.py route -- the Export page's own files, and every Geospatial MRE report/
+ *    shapefile download) is handled by ExportDownloadListener below, which re-fetches the exact
+ *    URL the WebView resolved (our own loopback server) and streams the response into the
+ *    device's public Downloads folder. This never assumes WHERE webapp/app.py chose to write
+ *    the file on disk -- different routes use different directories -- so it works uniformly
+ *    for every current and future download route, not just /export/download/<filename>.
  *
  * Not yet verified on a real device (see docs/ANDROID_APP.md): no Android SDK, emulator or device
  * is available in the sandbox this was written in, so everything above is written to the documented,
- * standard Android APIs for each case (WebView/DownloadListener, MediaStore.Downloads on API 29+,
- * legacy external storage + a runtime permission request below that), not run and watched work.
+ * standard Android APIs for each case (WebView/DownloadListener, a plain HttpURLConnection GET
+ * against our own loopback server, MediaStore.Downloads on API 29+, legacy external storage + a
+ * runtime permission request below that), not run and watched work.
  */
 public class MainActivity extends AppCompatActivity {
     private static final int MAX_WAIT_MS = 90_000;   // first launch on a slow phone loads Python and the whole engine
@@ -108,14 +113,15 @@ public class MainActivity extends AppCompatActivity {
     // WRITE_EXTERNAL_STORAGE permission request below -- retried once the user answers it,
     // then cleared either way. Never set on Android 10+, which never requests this permission.
     private PendingDownload pendingDownload = null;
+    private static final Pattern CONTENT_DISPOSITION_FILENAME = Pattern.compile("filename=\"?([^\";]+)\"?");
 
     private static final class PendingDownload {
-        final File source;
+        final String url;
         final String filename;
         final String mimeType;
 
-        PendingDownload(File source, String filename, String mimeType) {
-            this.source = source;
+        PendingDownload(String url, String filename, String mimeType) {
+            this.url = url;
             this.filename = filename;
             this.mimeType = mimeType;
         }
@@ -270,13 +276,19 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /**
-     * Handles the Export page's download links. A plain WebView does nothing on its own with a
-     * Content-Disposition: attachment response -- without this, tapping "Regenerate all exports
-     * now" or a file link under it would silently do nothing visible. The file this fires for
-     * always already exists in this app's own private storage (webapp/app.py writes it to
-     * getFilesDir()/exports/<filename> -- the exact path server_boot.start() configured it with),
-     * so this never re-fetches it over HTTP; it just copies that file into the device's public
-     * Downloads folder.
+     * Handles every download link in this app -- not just the Export page's. A plain WebView
+     * does nothing on its own with a Content-Disposition: attachment response -- without this,
+     * tapping "Regenerate all exports now", any of the Geospatial MRE report/shapefile download
+     * buttons, or any future download route added to webapp/app.py would silently do nothing
+     * visible. Real bug report: the original version of this listener only recognised the
+     * `/export/download/` prefix and assumed the file already sat in this app's own private
+     * storage at a guessed path -- true for Module 9's exports, but not for Geospatial MRE's
+     * reports/shapefiles (webapp/app.py writes those under a different, per-project directory),
+     * so every other download silently did nothing. This version makes no assumption about
+     * where webapp/app.py chose to write the file: it re-fetches the exact URL the WebView
+     * already resolved (still 127.0.0.1 -- the loopback Flask server this whole app is built
+     * around) and streams the response straight into the device's public Downloads folder,
+     * which works uniformly for every current and future download route.
      */
     private final class ExportDownloadListener implements DownloadListener {
         @Override
@@ -286,46 +298,81 @@ public class MainActivity extends AppCompatActivity {
             // confines every navigation in this WebView to 127.0.0.1, so this listener is never
             // actually invoked for anything else -- but it still never acts on a URL it did not
             // itself expect the shape of.
-            if (!"127.0.0.1".equals(uri.getHost()) || uri.getPath() == null || !uri.getPath().startsWith("/export/download/")) {
+            if (!"127.0.0.1".equals(uri.getHost())) {
                 return;
             }
-            String filename;
-            try {
-                filename = URLDecoder.decode(uri.getLastPathSegment(), "UTF-8");
-            } catch (Exception e) {
-                Toast.makeText(MainActivity.this, "Could not work out which file to save.", Toast.LENGTH_LONG).show();
-                return;
+            String filename = filenameFromContentDisposition(contentDisposition);
+            if (filename == null) {
+                try {
+                    filename = URLDecoder.decode(uri.getLastPathSegment(), "UTF-8");
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "Could not work out which file to save.", Toast.LENGTH_LONG).show();
+                    return;
+                }
             }
             if (TextUtils.isEmpty(filename) || filename.contains("/") || filename.contains("..")) {
                 Toast.makeText(MainActivity.this, "Refused to save an unexpected file name.", Toast.LENGTH_LONG).show();
                 return;
             }
-            File source = new File(new File(getFilesDir(), "exports"), filename);
-            if (!source.isFile()) {
-                Toast.makeText(MainActivity.this, "Export file not found: " + filename, Toast.LENGTH_LONG).show();
-                return;
-            }
-            saveExportToDownloads(source, filename, mimetype);
+            saveUrlToDownloads(url, filename, mimetype);
         }
     }
 
-    /** Copies `source` into the device's public Downloads folder as `filename`, requesting the
-     * legacy WRITE_EXTERNAL_STORAGE permission first if this is Android 9 (API 28) or below and
-     * it has not already been granted. Safe to call again for the same file. */
-    private void saveExportToDownloads(File source, String filename, String mimetype) {
+    /** Pulls the real filename out of a Content-Disposition header (e.g.
+     * `attachment; filename="TGT1.xlsx"`) when the server sent one -- every download route in
+     * webapp/app.py does, via Flask's own `send_from_directory(..., as_attachment=True)` -- which
+     * is the actual intended filename, unlike the last URL path segment (right for
+     * `/export/download/<filename>`, but wrong for a route like `/mre-targets/<id>/report.xlsx`,
+     * whose own path segment is `report.xlsx` for every target). */
+    private static String filenameFromContentDisposition(String contentDisposition) {
+        if (TextUtils.isEmpty(contentDisposition)) {
+            return null;
+        }
+        Matcher matcher = CONTENT_DISPOSITION_FILENAME.matcher(contentDisposition);
+        return matcher.find() ? matcher.group(1) : null;
+    }
+
+    /** Fetches `url` (always our own 127.0.0.1 server) and saves the response body into the
+     * device's public Downloads folder as `filename`, requesting the legacy
+     * WRITE_EXTERNAL_STORAGE permission first if this is Android 9 (API 28) or below and it has
+     * not already been granted. The network fetch never runs on the UI thread. Safe to call
+     * again for the same file. */
+    private void saveUrlToDownloads(String url, String filename, String mimetype) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
                 && ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
                         != PackageManager.PERMISSION_GRANTED) {
-            pendingDownload = new PendingDownload(source, filename, mimetype);
+            pendingDownload = new PendingDownload(url, filename, mimetype);
             ActivityCompat.requestPermissions(
                     this, new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, WRITE_STORAGE_PERMISSION_REQUEST);
             return;
         }
+        new Thread(() -> {
+            try {
+                fetchAndWriteToDownloads(url, filename, mimetype);
+                main.post(() -> Toast.makeText(this, "Saved to Downloads: " + filename, Toast.LENGTH_LONG).show());
+            } catch (IOException e) {
+                main.post(() -> Toast.makeText(this, "Could not save " + filename + " to Downloads.", Toast.LENGTH_LONG).show());
+            }
+        }, "download-fetch").start();
+    }
+
+    /** The actual GET against our own loopback server, streamed straight into
+     * `writeToDownloads` -- never buffered whole into memory first, since a Windows installer
+     * bundle or an .apk-sized export could otherwise exhaust a phone's own heap. */
+    private void fetchAndWriteToDownloads(String url, String filename, String mimetype) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
         try {
-            writeToDownloads(source, filename, mimetype);
-            Toast.makeText(this, "Saved to Downloads: " + filename, Toast.LENGTH_LONG).show();
-        } catch (IOException e) {
-            Toast.makeText(this, "Could not save " + filename + " to Downloads.", Toast.LENGTH_LONG).show();
+            connection.setRequestMethod("GET");
+            connection.connect();
+            int status = connection.getResponseCode();
+            if (status != HttpURLConnection.HTTP_OK) {
+                throw new IOException("server returned HTTP " + status + " for " + url);
+            }
+            try (InputStream in = connection.getInputStream()) {
+                writeToDownloads(in, filename, mimetype);
+            }
+        } finally {
+            connection.disconnect();
         }
     }
 
@@ -365,20 +412,22 @@ public class MainActivity extends AppCompatActivity {
             Toast.makeText(this, "Cannot save " + download.filename + " to Downloads without that permission.", Toast.LENGTH_LONG).show();
             return;
         }
-        try {
-            writeToDownloads(download.source, download.filename, download.mimeType);
-            Toast.makeText(this, "Saved to Downloads: " + download.filename, Toast.LENGTH_LONG).show();
-        } catch (IOException e) {
-            Toast.makeText(this, "Could not save " + download.filename + " to Downloads.", Toast.LENGTH_LONG).show();
-        }
+        new Thread(() -> {
+            try {
+                fetchAndWriteToDownloads(download.url, download.filename, download.mimeType);
+                main.post(() -> Toast.makeText(this, "Saved to Downloads: " + download.filename, Toast.LENGTH_LONG).show());
+            } catch (IOException e) {
+                main.post(() -> Toast.makeText(this, "Could not save " + download.filename + " to Downloads.", Toast.LENGTH_LONG).show());
+            }
+        }, "download-fetch").start();
     }
 
-    /** The actual copy, once permission (if this OS version needs it) is confirmed granted.
+    /** The actual write, once permission (if this OS version needs it) is confirmed granted.
      * Android 10+ (API 29, Q) uses MediaStore.Downloads, which needs no permission at all --
      * scoped storage handles visibility to other apps automatically. Below that, it writes
      * directly into the legacy public Downloads directory and tells the media scanner about it,
      * since there is no MediaStore "pending" mechanism there to do that step automatically. */
-    private void writeToDownloads(File source, String filename, String mimetype) throws IOException {
+    private void writeToDownloads(InputStream in, String filename, String mimetype) throws IOException {
         String resolvedMimeType = resolveMimeType(filename, mimetype);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContentResolver resolver = getContentResolver();
@@ -390,8 +439,7 @@ public class MainActivity extends AppCompatActivity {
             if (destination == null) {
                 throw new IOException("MediaStore refused to create the download entry for " + filename);
             }
-            try (InputStream in = new FileInputStream(source);
-                 OutputStream out = resolver.openOutputStream(destination)) {
+            try (OutputStream out = resolver.openOutputStream(destination)) {
                 if (out == null) {
                     throw new IOException("MediaStore gave no writable stream for " + filename);
                 }
@@ -406,7 +454,7 @@ public class MainActivity extends AppCompatActivity {
                 throw new IOException("Could not create the public Downloads folder");
             }
             File destination = new File(downloadsDir, filename);
-            try (InputStream in = new FileInputStream(source); OutputStream out = new FileOutputStream(destination)) {
+            try (OutputStream out = new FileOutputStream(destination)) {
                 copyStream(in, out);
             }
             // No MediaStore "pending" step exists pre-Q to make a freshly written file visible to

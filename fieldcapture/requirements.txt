@@ -21,3 +21,11 @@ matplotlib>=3.11
 # desktop workstation, not a field-capture action needed on the APK.
 python-docx>=1.2
 reportlab>=5.0
+# core/geomodel_3d.py's gempy-based implicit wireframe (Module 3D
+# Drillhole overhaul) -- Desktop-only, same reasoning as the GIS block
+# above: no confirmed Chaquopy build path. Deliberately a light pair
+# (numpy + pydantic + python-dotenv only, no PyTorch/pyvista -- see
+# docs/MODULE_3D_GEOMODEL.md for the full dependency-weight writeup),
+# lazy-imported throughout per that same reasoning.
+gempy>=2026.0.3
+gempy_engine>=2026.0.3

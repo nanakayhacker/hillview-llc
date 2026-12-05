@@ -124,14 +124,14 @@ plain CPython import-order problem, reproducible on any platform).
   loopback socket on a real device; the network security config actually
   permitting the WebView's `http://127.0.0.1` request; Chaquopy actually
   finding and running the copied Python source at all.
-- **Device-verified: pending.** The Export page's `WebView.
-  DownloadListener` (see "Export downloads" below) -- CI has confirmed it
-  compiles and the APK builds (`android-build.yml`, run on the PR that
-  added it), but nobody has yet tapped a download link on an actual
-  phone/emulator and confirmed a file lands in the system Downloads app.
-  Needs checking on both a modern (API 29+, `MediaStore` path) and an
-  older (API 24-28, `WRITE_EXTERNAL_STORAGE` permission-prompt path)
-  device, if both are available.
+- **Device-verified: pending.** The app-wide `WebView.DownloadListener`
+  (see "Downloads" below -- covers the Export page's files and every
+  Geospatial MRE report/shapefile) -- CI has confirmed it compiles and
+  the APK builds (`android-build.yml`), but nobody has yet tapped a
+  download link on an actual phone/emulator and confirmed a file lands
+  in the system Downloads app. Needs checking on both a modern (API 29+,
+  `MediaStore` path) and an older (API 24-28, `WRITE_EXTERNAL_STORAGE`
+  permission-prompt path) device, if both are available.
 - **Device-verified: pending.** `MainActivity`'s
   `WebChromeClient.onShowFileChooser` override (the GIS Maps and
   Geological Repository upload forms' "Choose File" buttons) -- a real,
@@ -176,21 +176,37 @@ into `server_boot.start()`. That storage is cleared if the app is
 uninstalled (normal Android behaviour for any app's private data), but
 survives a plain app update/reinstall-over-itself.
 
-**Export downloads**: the Export page's "Regenerate all exports now"
-button and its download links (`webapp/app.py`'s
-`/export/download/<filename>`, serving a `Content-Disposition: attachment`
-response) work as-is inside the desktop pywebview window. A plain Android
-`WebView` does NOT automatically save such a response anywhere on its own,
-so `MainActivity` now registers a `WebView.setDownloadListener` that:
-recognises a download URL pointing at the app's own loopback
-`/export/download/<filename>` route, locates the already-generated file
-in `getFilesDir()/exports`, and copies it into the public Downloads
-folder -- via `MediaStore.Downloads` on Android 10+ (API 29, no
-permission needed, scoped storage handles it), or via the legacy
-`Environment.DIRECTORY_DOWNLOADS` path plus a runtime-requested
+**Downloads (Export page, and every Geospatial MRE report/shapefile)**:
+every download link in this app (`webapp/app.py`'s
+`/export/download/<filename>`, and the Geospatial MRE module's
+`/mre-targets/<id>/report.<fmt>` and `/mre-targets/<id>/blocks.zip`, each
+serving a `Content-Disposition: attachment` response) works as-is inside
+the desktop pywebview window. A plain Android `WebView` does NOT
+automatically save such a response anywhere on its own, so `MainActivity`
+registers a `WebView.setDownloadListener`.
+
+Real bug, found and fixed in this same pass: the first version of that
+listener only recognised URLs starting with `/export/download/`, and
+assumed the file it should save already sat on disk at
+`getFilesDir()/exports/<filename>` -- true for Module 9's exports, but
+not for the Geospatial MRE module's reports/shapefiles (`webapp/app.py`
+writes those under a different, per-project directory), so tapping any
+of THOSE download links silently did nothing. The listener now makes no
+assumption about where a route chose to write its file: it re-fetches
+the exact URL the WebView resolved (still our own loopback server) with
+a plain `HttpURLConnection` GET, reading the real filename off the
+response's own `Content-Disposition` header when the server sent one
+(every route here does), and streams the response body straight into the
+public Downloads folder -- via `MediaStore.Downloads` on Android 10+
+(API 29, no permission needed, scoped storage handles it), or via the
+legacy `Environment.DIRECTORY_DOWNLOADS` path plus a runtime-requested
 `WRITE_EXTERNAL_STORAGE` permission on Android 9 and below (API 24-28).
+This works uniformly for every current download route and any future one
+added to `webapp/app.py`, without MainActivity needing to know anything
+about that route's own on-disk layout.
 
 **Device-verified: pending** -- see "What's actually verified" above.
 CI (`android-build.yml`) confirmed this listener's Java compiles and the
 APK builds; what's still missing is an actual phone/emulator tap-through
-confirming a file lands in the system Downloads app.
+confirming a file lands in the system Downloads app, for both an
+Export-page file and a Geospatial MRE report.

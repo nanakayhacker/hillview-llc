@@ -55,7 +55,7 @@
 <div class="card">
   <h3>Resource estimate <span class="muted">(indicative -- pending Competent Person review)</span></h3>
   <table>
-    <tr><td>Blocks (20m x 20m)</td><td>{{ totals.n_blocks }}</td></tr>
+    <tr><td>Blocks (20m x 20m, sub-blocked where applicable -- see each block's own Size column below)</td><td>{{ totals.n_blocks }}</td></tr>
     <tr><td>Tonnage (t)</td><td>{{ "%.1f"|format(totals.tonnage_t) }}</td></tr>
     <tr><td>Resource (Oz)</td><td>{{ "%.2f"|format(totals.resource_oz) }}</td></tr>
     <tr><td>Measured / Indicated / Inferred blocks</td>
@@ -73,10 +73,11 @@
 
   <div class="table-wrap">
   <table>
-    <tr><th>X</th><th>Y</th><th>Grade (g/m³)</th><th>Diluted</th><th>Samples</th><th>Tonnage (t)</th><th>Oz</th><th>Class</th></tr>
+    <tr><th>X</th><th>Y</th><th>Size (m)</th><th>Grade (g/m³)</th><th>Diluted</th><th>Samples</th><th>Tonnage (t)</th><th>Oz</th><th>Class</th></tr>
     {% for b in blocks %}
     <tr>
       <td>{{ "%.1f"|format(b.block_x) }}</td><td>{{ "%.1f"|format(b.block_y) }}</td>
+      <td>{{ "%.1f"|format(b.block_size_m) }}</td>
       <td>{{ "%.4f"|format(b.grade_g_m3) }}</td><td>{{ "%.4f"|format(b.diluted_grade_g_m3) }}</td>
       <td>{{ b.n_samples_used }}</td><td>{{ "%.1f"|format(b.tonnage_t) }}</td>
       <td>{{ "%.3f"|format(b.resource_oz) }}</td><td>{{ b.classification }}</td>

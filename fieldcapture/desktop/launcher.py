@@ -86,6 +86,18 @@ def _wait_for_server(port: int, timeout: float = 30.0) -> bool:
     return False
 
 
+def _enable_downloads(webview_module) -> None:
+    """pywebview defaults `settings["ALLOW_DOWNLOADS"]` to False, so every
+    report/export route in webapp/app.py (any Content-Disposition:
+    attachment response) is silently refused instead of triggering the
+    native window's own Save As dialog -- confirmed real bug report
+    ("reporting files cannot be downloaded into the computer's own
+    Downloads folder"), not a hypothetical. Factored out of `main` so it
+    can be verified against the real `webview` module without opening a
+    native window."""
+    webview_module.settings["ALLOW_DOWNLOADS"] = True
+
+
 def main() -> None:
     port = _find_free_port()
     server_thread = threading.Thread(target=_run_flask_server, args=(port,), daemon=True)
@@ -116,6 +128,7 @@ def main() -> None:
 
     import webview
 
+    _enable_downloads(webview)
     webview.create_window(
         "FieldCapture",
         f"http://127.0.0.1:{port}",

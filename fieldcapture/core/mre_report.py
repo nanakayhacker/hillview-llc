@@ -70,7 +70,12 @@ def generate_target_xlsx(target, blocks, out_path: str | Path) -> Path:
     summary_ws.append(["Nugget", target.nugget])
     summary_ws.append(["Sill", target.sill])
     summary_ws.append(["Range (m)", target.range_m])
-    summary_ws.append(["Block size (m)", target.block_size_m])
+    sub_block_sizes = sorted({b.block_size_m for b in blocks if b.block_size_m != target.block_size_m})
+    block_size_label = (
+        f"{target.block_size_m:g} (sub-blocked to {', '.join(f'{s:g}' for s in sub_block_sizes)} m near gempy wireframe relief)"
+        if sub_block_sizes else f"{target.block_size_m:g}"
+    )
+    summary_ws.append(["Block size (m)", block_size_label])
     summary_ws.append(["Max search radius (m)", target.max_search_radius_m])
     summary_ws.append(["Dilution (%)", target.dilution_pct])
     summary_ws.append(["Specific gravity (t/m³)", target.specific_gravity])
@@ -78,7 +83,7 @@ def generate_target_xlsx(target, blocks, out_path: str | Path) -> Path:
 
     blocks_ws = wb.create_sheet("Block Model")
     headers = [
-        "Block X", "Block Y", "Grade (g/m³)", "Diluted Grade (g/m³)", "Kriging Variance",
+        "Block X", "Block Y", "Block Size (m)", "Grade (g/m³)", "Diluted Grade (g/m³)", "Kriging Variance",
         "Samples Used", "Thickness (m)", "Volume (m³)", "Tonnage (t)", "Resource (oz)", "Classification",
     ]
     blocks_ws.append(headers)
@@ -86,9 +91,9 @@ def generate_target_xlsx(target, blocks, out_path: str | Path) -> Path:
         cell.font = Font(bold=True)
     for b in blocks:
         blocks_ws.append([
-            round(b.block_x, 2), round(b.block_y, 2), round(b.grade_g_m3, 4), round(b.diluted_grade_g_m3, 4),
-            round(b.kriging_variance, 5), b.n_samples_used, round(b.thickness_m, 2), round(b.volume_m3, 1),
-            round(b.tonnage_t, 1), round(b.resource_oz, 3), b.classification,
+            round(b.block_x, 2), round(b.block_y, 2), round(b.block_size_m, 2), round(b.grade_g_m3, 4),
+            round(b.diluted_grade_g_m3, 4), round(b.kriging_variance, 5), b.n_samples_used, round(b.thickness_m, 2),
+            round(b.volume_m3, 1), round(b.tonnage_t, 1), round(b.resource_oz, 3), b.classification,
         ])
 
     out_path = Path(out_path)
@@ -188,8 +193,13 @@ def generate_target_pdf(target, blocks, map_image_path: str | Path | None, out_p
         Paragraph("<b>Estimation Methodology</b>", styles["Heading2"]),
         Paragraph(
             f"Variogram model: {target.variogram_model or 'n/a'}, nugget={target.nugget}, sill={target.sill}, "
-            f"range={target.range_m} m. Block size {target.block_size_m:g} m, max search radius "
-            f"{target.max_search_radius_m:g} m. Dilution {target.dilution_pct:g}%, specific gravity "
+            f"range={target.range_m} m. Block size {target.block_size_m:g} m"
+            + (
+                f" (sub-blocked to {', '.join(f'{s:g}' for s in sorted({b.block_size_m for b in blocks if b.block_size_m != target.block_size_m}))} m "
+                "near the gempy implicit wireframe's own unconformity-relief blocks)"
+                if any(b.block_size_m != target.block_size_m for b in blocks) else ""
+            )
+            + f", max search radius {target.max_search_radius_m:g} m. Dilution {target.dilution_pct:g}%, specific gravity "
             f"{target.specific_gravity:g} t/m³.",
             styles["Normal"],
         ),

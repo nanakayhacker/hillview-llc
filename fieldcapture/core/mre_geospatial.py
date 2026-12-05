@@ -74,6 +74,7 @@ if TYPE_CHECKING:
     # executed (this module's own `from __future__ import annotations`
     # keeps every annotation a plain string at runtime regardless).
     from core.geostatistics import GAFitConfig, Sample3D, VariogramModel
+    from core.geomodel_3d import OreZoneWireframe
 
 # The user's own explicit ranges, both validated at target creation and
 # relied upon (never re-checked) here.
@@ -91,6 +92,27 @@ BLOCK_SIZE_M_RANGE: tuple[float, float] = (5.0, 100.0)
 MAX_SEARCH_RADIUS_M_RANGE: tuple[float, float] = (5.0, 200.0)
 GA_POPULATION_SIZE_RANGE: tuple[int, int] = (10, 500)
 GA_GENERATIONS_RANGE: tuple[int, int] = (10, 500)
+
+# Item 6 of the gempy-based 3D drillhole overhaul: sub-blocking. Real
+# implicit-modelling-driven sub-celling (Leapfrog/Datamine's own real
+# feature, under those names) refines a block model's own fixed grid
+# wherever the modelled geological surface has enough real LOCAL
+# RELIEF under one parent block that a single flat 20x20m block would
+# poorly represent the real 3D shape of the unconformity there -- e.g.
+# a channel margin or a locally incised bedrock low. `SUB_BLOCK_SIZE_M`
+# must evenly divide `BLOCK_SIZE_M` (checked at import time below) so
+# every parent block's own footprint is covered exactly by a whole
+# number of sub-blocks, with no gap and no overlap.
+SUB_BLOCK_SIZE_M = 5.0
+assert BLOCK_SIZE_M % SUB_BLOCK_SIZE_M == 0, "SUB_BLOCK_SIZE_M must evenly divide BLOCK_SIZE_M"
+# A real, named threshold: the gempy top-of-ore wireframe's own z-range
+# across one parent block's footprint must exceed this many metres
+# before that block is judged "straddled" by real relief worth sub-
+# blocking for -- a round number clearly smaller than this project's
+# own real ore-zone thicknesses (typically several metres, see
+# core/mre_geospatial.py's own compositing/intercept logic), so routine
+# kriging noise in a near-flat wireframe never triggers sub-blocking.
+SUB_BLOCK_RELIEF_THRESHOLD_M = 1.0
 
 # The correct gram-per-troy-ounce constant -- core/mre.py's own
 # corrected value (see docs/DATA_ISSUES.md), reused verbatim rather
@@ -167,14 +189,78 @@ def pits_in_boundary(repo, project: str, boundary_layer: GisLayer, layers_dir) -
     return [p for p in pits if boundary.contains(Point(p.easting, p.northing))]
 
 
-def samples_from_pits(repo, pits: list[PitHeader]) -> list[Sample3D]:
+# The industry-standard down-hole compositing length applied within
+# each pit's own significant intercept ("the mineralised halo") before
+# intervals become kriging samples -- a named, documented, overridable
+# default (matching this codebase's own convention, e.g.
+# `AU_WEIGHT_PLACEHOLDER_G` in core/bulk_import.py), not a buried
+# literal. Compositing happens ONLY here, at the point raw logged
+# intervals become 3D grade samples -- Module 3's own significant-
+# intercept computation (core/intercepts.py) is upstream of this and is
+# never touched by it.
+COMPOSITE_LENGTH_M = 1.0
+
+
+@dataclass(frozen=True)
+class _RawGradeInterval:
+    from_m: float
+    to_m: float
+    grade_g_m3: float
+
+
+def _composite_run(run: list[_RawGradeInterval], composite_length_m: float) -> list[_RawGradeInterval]:
+    """Length-weighted compositing of one CONTIGUOUS run of raw,
+    already depth-qualified intervals (one pit's own single
+    significant intercept -- never merged across a gap into a
+    different intercept) into fixed-length composites, the standard
+    formula `sum(grade_i * length_i) / sum(length_i)` over the raw
+    intervals making up each composite.
+
+    Hand-verified example (see `tests/test_mre_geospatial.py`): three
+    0.5 m intervals of grade 0.10, 0.20, 0.30 g/m3 composited at a 1.0m
+    length -- the first two (0.5+0.5=1.0m, hitting the target length
+    exactly) combine to (0.10*0.5 + 0.20*0.5) / 1.0 = 0.15 g/m3; the
+    third (0.5m, the run's own leftover) stands alone at 0.30 g/m3."""
+    if not run:
+        return []
+    composites: list[_RawGradeInterval] = []
+    bucket: list[_RawGradeInterval] = []
+    bucket_start = run[0].from_m
+    for iv in run:
+        bucket.append(iv)
+        if (iv.to_m - bucket_start) >= composite_length_m - 1e-9:
+            composites.append(_combine_bucket(bucket, bucket_start, iv.to_m))
+            bucket = []
+            bucket_start = iv.to_m
+    if bucket:
+        composites.append(_combine_bucket(bucket, bucket_start, bucket[-1].to_m))
+    return composites
+
+
+def _combine_bucket(bucket: list[_RawGradeInterval], from_m: float, to_m: float) -> _RawGradeInterval:
+    total_length = sum(iv.to_m - iv.from_m for iv in bucket)
+    if total_length <= 0:
+        grade = bucket[-1].grade_g_m3
+    else:
+        grade = sum(iv.grade_g_m3 * (iv.to_m - iv.from_m) for iv in bucket) / total_length
+    return _RawGradeInterval(from_m=from_m, to_m=to_m, grade_g_m3=grade)
+
+
+def samples_from_pits(repo, pits: list[PitHeader], composite_length_m: float = COMPOSITE_LENGTH_M) -> list[Sample3D]:
     """Builds the 'enriched pit interval haloes'. For each qualifying
     pit: every logged interval whose own [from_m, to_m] falls entirely
-    within one of THAT PIT's OWN Module-3 significant intercepts
-    becomes its own 3D sample, draped at (easting, northing, RL - mid-
-    depth) with its own row-level grade (the same `washed_sect_grade_
-    g_m3` convention Module 3 itself uses for row grade, kept
-    consistent with it)."""
+    within one of THAT PIT's OWN Module-3 significant intercepts (the
+    "mineralised halo") is gathered, grouped by WHICH intercept it
+    belongs to (an intercept's own run of qualifying intervals is
+    never merged with a different, disjoint intercept's own run), and
+    length-weighted COMPOSITED to `composite_length_m` -- the real,
+    industry-standard gold-assay compositing step (see
+    `_composite_run`) -- before becoming a 3D kriging sample. Each
+    composite is draped at its own real 3D position along the pit's
+    own desurveyed trace (`core/drillhole_desurvey.py` -- an exact
+    no-op for the vertical case every real pit on file today actually
+    is), not assumed vertical."""
+    from core.drillhole_desurvey import Point3D, position_along_straight_hole
     from core.geostatistics import Sample3D
 
     samples: list[Sample3D] = []
@@ -182,20 +268,28 @@ def samples_from_pits(repo, pits: list[PitHeader]) -> list[Sample3D]:
         intercepts = repo.get_intercepts(pit.pit_id)
         if not intercepts:
             continue
-        for iv in repo.get_intervals(pit.pit_id):
-            computed = compute_interval(iv)
-            if computed.washed_sect_grade_g_m3 is None:
-                continue
-            in_any_intercept = any(ic.from_m <= iv.from_m and iv.to_m <= ic.to_m for ic in intercepts)
-            if not in_any_intercept:
-                continue
-            mid_depth = (iv.from_m + iv.to_m) / 2.0
-            samples.append(
-                Sample3D(
-                    pit_id=pit.pit_id, x=pit.easting, y=pit.northing, z=pit.rl - mid_depth,
-                    grade_g_m3=computed.washed_sect_grade_g_m3, thickness_m=computed.thickness_m,
+        collar = Point3D(easting=pit.easting, northing=pit.northing, rl=pit.rl)
+
+        for ic in intercepts:
+            run: list[_RawGradeInterval] = []
+            for iv in repo.get_intervals(pit.pit_id):
+                if not (ic.from_m <= iv.from_m and iv.to_m <= ic.to_m):
+                    continue
+                computed = compute_interval(iv)
+                if computed.washed_sect_grade_g_m3 is None:
+                    continue
+                run.append(_RawGradeInterval(from_m=iv.from_m, to_m=iv.to_m, grade_g_m3=computed.washed_sect_grade_g_m3))
+            run.sort(key=lambda r: r.from_m)
+
+            for composite in _composite_run(run, composite_length_m):
+                mid_depth = (composite.from_m + composite.to_m) / 2.0
+                pos = position_along_straight_hole(collar, pit.dip_deg, pit.azimuth_deg, mid_depth)
+                samples.append(
+                    Sample3D(
+                        pit_id=pit.pit_id, x=pos.easting, y=pos.northing, z=pos.rl,
+                        grade_g_m3=composite.grade_g_m3, thickness_m=composite.to_m - composite.from_m,
+                    )
                 )
-            )
     return samples
 
 
@@ -276,6 +370,53 @@ def classify_block(n_samples_used: int, kriging_variance: float, sill: float, th
     return "Inferred"
 
 
+def _top_ore_relief_m(wireframe: OreZoneWireframe, bx: float, by: float, half: float) -> float | None:
+    """The gempy top-of-ore wireframe's own real z-range (max - min)
+    across one block's own footprint (`bx`/`by` +/- `half`), from
+    whichever of the wireframe's own real vertices fall inside it --
+    `None` if too few of the wireframe's own vertices land in this
+    footprint to judge real relief from (never guessed)."""
+    zs = [v[2] for v in wireframe.top_ore_vertices if (bx - half) <= v[0] <= (bx + half) and (by - half) <= v[1] <= (by + half)]
+    if len(zs) < 3:
+        return None
+    return max(zs) - min(zs)
+
+
+def _expand_block_centers_with_subblocking(
+    centers: list[tuple[float, float]],
+    wireframe: OreZoneWireframe | None,
+    block_size_m: float = BLOCK_SIZE_M,
+    sub_block_size_m: float = SUB_BLOCK_SIZE_M,
+    relief_threshold_m: float = SUB_BLOCK_RELIEF_THRESHOLD_M,
+) -> list[tuple[float, float, float]]:
+    """Each parent block centre becomes one `(x, y, block_size_m)`
+    triple -- UNLESS a real gempy wireframe is available and that
+    parent block's own footprint shows real top-of-ore relief past
+    `relief_threshold_m` (see `_top_ore_relief_m`), in which case it is
+    replaced by an `n x n` grid of `(x, y, sub_block_size_m)` triples
+    covering the exact same footprint, `n = block_size_m /
+    sub_block_size_m`. With `wireframe=None` (gempy unavailable, or not
+    enough real data to fit one -- see `core/geomodel_3d.py`), this is
+    a pure no-op: every block stays its plain `block_size_m`, exactly
+    today's existing behaviour, by construction rather than by a
+    separate code path that could silently drift from it."""
+    half = block_size_m / 2.0
+    n_per_axis = int(round(block_size_m / sub_block_size_m))
+    out: list[tuple[float, float, float]] = []
+    for bx, by in centers:
+        relief = _top_ore_relief_m(wireframe, bx, by, half) if wireframe is not None else None
+        if relief is None or relief <= relief_threshold_m:
+            out.append((bx, by, block_size_m))
+            continue
+        origin_x, origin_y = bx - half, by - half
+        for ix in range(n_per_axis):
+            for iy in range(n_per_axis):
+                sx = origin_x + sub_block_size_m * (ix + 0.5)
+                sy = origin_y + sub_block_size_m * (iy + 0.5)
+                out.append((sx, sy, sub_block_size_m))
+    return out
+
+
 @dataclass(frozen=True)
 class TargetEstimationResult:
     variogram: VariogramModel
@@ -335,9 +476,25 @@ def estimate_target(
     centers = generate_block_grid(boundary_layer, layers_dir, target_epsg, block_size_m=block_size_m)
     thickness_points = pit_intercept_thicknesses(repo, pits)
 
+    # Item 6 of the gempy-based 3D drillhole overhaul: sub-blocking.
+    # Gracefully falls back to today's plain uniform-block behaviour
+    # whenever gempy itself is unavailable (Android, or a Desktop
+    # packaging gap) or there is not yet enough real pit data to fit a
+    # wireframe from (see core/geomodel_3d.py's own `None`-returning
+    # contract) -- never an error, since the wireframe overlay is an
+    # enhancement to this estimate, not a precondition for it.
+    wireframe = None
+    try:
+        from core.geomodel_3d import build_ore_zone_wireframe
+
+        wireframe = build_ore_zone_wireframe(repo, [p.pit_id for p in pits])
+    except ImportError:
+        wireframe = None
+    block_centers = _expand_block_centers_with_subblocking(centers, wireframe)
+
     dilution_fraction = target.dilution_pct / 100.0
     blocks: list[MreTargetBlock] = []
-    for bx, by in centers:
+    for bx, by, block_size_m in block_centers:
         kriged = ordinary_krige_point(samples, bx, by, 0.0, variogram, max_radius_m=max_radius_m, min_samples=2)
         if kriged is None:
             continue
@@ -362,7 +519,7 @@ def estimate_target(
                 grade_g_m3=kriged.estimate_g_m3, diluted_grade_g_m3=diluted_grade_g_m3,
                 kriging_variance=kriged.variance, n_samples_used=kriged.n_samples_used,
                 thickness_m=thickness_m, volume_m3=diluted_volume_m3, tonnage_t=tonnage_t,
-                resource_oz=resource_oz, classification=classification,
+                resource_oz=resource_oz, classification=classification, block_size_m=block_size_m,
             )
         )
 

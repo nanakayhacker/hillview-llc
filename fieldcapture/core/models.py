@@ -70,6 +70,14 @@ class PitHeader:
     pit_condition: str | None = None  # flagged gap vs 3D_DATA_FORMAT!COLLAR
     pit_type: str | None = None  # flagged gap vs 3D_DATA_FORMAT!COLLAR
     status: Literal["open", "complete", "locked"] = "open"
+    # Survey reading at the collar -- defaults match the real, universal
+    # convention every pit on file today actually uses (100% vertical,
+    # confirmed directly against every real SURVEY row -- see
+    # core/export_excel.py's own docstring), so a pit created without
+    # ever setting these keeps today's exact straight-down behaviour.
+    # See core/drillhole_desurvey.py for the geometry this feeds.
+    dip_deg: float = -90.0
+    azimuth_deg: float = 0.0
 
     @property
     def week(self) -> int:
@@ -239,3 +247,4 @@ class MreTargetBlock:
     tonnage_t: float
     resource_oz: float
     classification: MreClassification
+    block_size_m: float = 20.0  # usually BLOCK_SIZE_M; finer where sub-blocked, see core/mre_geospatial.py
