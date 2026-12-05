@@ -474,6 +474,51 @@ def test_estimate_target_falls_back_to_plain_block_size_without_a_wireframe(tmp_
     assert all(b.block_size_m == pytest.approx(BLOCK_SIZE_M) for b in result.blocks)
 
 
+def test_mre_target_blocks_table_migrates_cleanly_with_block_top_rl_column(tmp_path):
+    """A real on-disk database created before `block_top_rl` existed --
+    even one already past the sub-blocking-era `block_size_m` column --
+    must gain `block_top_rl` (defaulted to 0.0, an explicit migration
+    placeholder, never a real elevation) without losing any existing
+    row, the same standard the pre-editable-params `mre_targets`
+    migration test above already holds this database to."""
+    import sqlite3
+
+    db_path = tmp_path / "pre_block_top_rl.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        CREATE TABLE mre_targets (
+            target_id TEXT PRIMARY KEY, project TEXT NOT NULL, boundary_layer_id INTEGER NOT NULL,
+            dilution_pct REAL NOT NULL, specific_gravity REAL NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TABLE mre_target_blocks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            target_id TEXT NOT NULL, block_x REAL NOT NULL, block_y REAL NOT NULL,
+            block_size_m REAL NOT NULL DEFAULT 20.0, grade_g_m3 REAL NOT NULL, diluted_grade_g_m3 REAL NOT NULL,
+            kriging_variance REAL NOT NULL, n_samples_used INTEGER NOT NULL, thickness_m REAL NOT NULL,
+            volume_m3 REAL NOT NULL, tonnage_t REAL NOT NULL, resource_oz REAL NOT NULL, classification TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO mre_targets (target_id, project, boundary_layer_id, dilution_pct, specific_gravity, created_at) "
+        "VALUES ('OLD1', 'Some Project', 1, 10.0, 1.35, '2026-01-01T00:00:00')"
+    )
+    conn.execute(
+        "INSERT INTO mre_target_blocks (target_id, block_x, block_y, block_size_m, grade_g_m3, diluted_grade_g_m3, "
+        "kriging_variance, n_samples_used, thickness_m, volume_m3, tonnage_t, resource_oz, classification) "
+        "VALUES ('OLD1', 500010.0, 6000010.0, 20.0, 0.4, 0.36, 0.01, 5, 3.0, 1200.0, 1600.0, 13.8, 'Inferred')"
+    )
+    conn.commit()
+    conn.close()
+
+    repo = Repository(str(db_path))
+    blocks = repo.get_mre_target_blocks("OLD1")
+    assert len(blocks) == 1
+    assert blocks[0].block_top_rl == 0.0  # the documented migration placeholder, not a fabricated elevation
+    assert blocks[0].block_x == pytest.approx(500010.0)  # the pre-existing row itself survived intact
+
+
 # --- Item 6 (sub-blocking) -- pure, deterministic unit tests of the real
 # sub-blocking math itself, independent of gempy/geopandas, against a
 # hand-built OreZoneWireframe (never requiring a real gempy fit just to
