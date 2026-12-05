@@ -1671,9 +1671,21 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             if fmt == "xlsx":
                 out_path = generate_target_xlsx(target, blocks, reports_dir / f"{target_id}.xlsx")
             else:
+                # Always regenerated fresh, never reused from a previous
+                # run -- this used to skip regeneration whenever a file
+                # already sat at this path, so a target re-estimated
+                # after its first report (different blocks, boundary or
+                # classification) kept embedding the FIRST run's own
+                # stale map image in every later PDF/DOCX report, out of
+                # step with that same report's own current block table.
+                # The standalone JPEG route (mre_target_map, above)
+                # never had this bug -- it always regenerates -- so this
+                # now matches it exactly, the same "live view, never a
+                # stale cache" rule every other Module 4B output holds
+                # itself to.
                 map_path = app.layers_dir / target.project / "mre_maps" / f"{target_id}.jpg"
-                if not map_path.exists():
-                    generate_target_resource_map(repo, target, boundary_layer, app.layers_dir, map_path)
+                map_path.parent.mkdir(parents=True, exist_ok=True)
+                generate_target_resource_map(repo, target, boundary_layer, app.layers_dir, map_path)
                 if fmt == "docx":
                     out_path = generate_target_docx(target, blocks, map_path, reports_dir / f"{target_id}.docx")
                 else:
