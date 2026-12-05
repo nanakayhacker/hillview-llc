@@ -519,6 +519,92 @@ def test_mre_target_blocks_table_migrates_cleanly_with_block_top_rl_column(tmp_p
     assert blocks[0].block_x == pytest.approx(500010.0)  # the pre-existing row itself survived intact
 
 
+def test_estimate_target_falls_back_to_pit_collar_rl_without_a_wireframe(tmp_path):
+    """The same no-bedrock-logged fixture as the sub-blocking fallback
+    test above, but checking the OTHER real fallback this gap-fix
+    added: with no gempy wireframe to sample, every block's own
+    `block_top_rl` must come from IDW-ing its own nearby pit collars'
+    real RL (every pit here is `rl=100.0`) -- never a fabricated
+    elevation, and never silently 0.0."""
+    coords = [(f"PRN{i:03d}", 500010 + (i % 5) * 20, 6000010 + (i // 5) * 20) for i in range(1, 16)]
+    repo = _repo_with_pits(tmp_path, coords)
+    layer = _boundary_layer(tmp_path)
+    layer_id = repo.add_gis_layer(layer)
+    repo.create_mre_target(target := MreTarget(
+        target_id="TGT5", project="Puruni 3 Blocks", boundary_layer_id=layer_id,
+        dilution_pct=10.0, specific_gravity=1.35, created_at=dt.datetime.now(),
+    ))
+
+    result = estimate_target(repo, target, layer, tmp_path)
+    assert len(result.blocks) > 0
+    assert all(b.block_top_rl == pytest.approx(100.0) for b in result.blocks)
+
+
+def _repo_with_pits_and_bedrock(tmp_path, pit_coords: list[tuple[str, float, float]]) -> Repository:
+    """Like `_repo_with_pits`, but every pit also logs a real SAPROCK
+    interval below its own ORE -- enough real top-of-ore/base-of-ore
+    contact data (see core/geomodel_3d.py) for a real gempy wireframe
+    to fit from, which `_repo_with_pits` on its own deliberately never
+    gives."""
+    repo = Repository(":memory:")
+    repo.add_project("Puruni 3 Blocks", "PRN")
+    repo.set_project_epsg_code("Puruni 3 Blocks", EPSG)
+    repo.add_prospect("J87-1", "Puruni 3 Blocks")
+    for pit_id, easting, northing in pit_coords:
+        repo.create_pit(PitHeader(
+            pit_id=pit_id, project="Puruni 3 Blocks", prospect="J87-1", max_depth_m=6.0, planned_intervals=3,
+            easting=easting, northing=northing, rl=100.0, logger="Test", date=dt.date(2026, 1, 1),
+            landform="alluvial", comments="washing completed",
+        ))
+        repo.save_interval(IntervalInput(
+            pit_id=pit_id, seq=1, from_m=0, to_m=2, lithology="TOPSOIL", color="BR", zone="OVERBURDEN",
+            headpan_count=80, au_weight_g=0.0,
+        ))
+        repo.save_interval(IntervalInput(
+            pit_id=pit_id, seq=2, from_m=2, to_m=5, lithology="GRAVEL", color="YE", zone="ORE",
+            headpan_count=80, au_weight_g=1.5,
+        ))
+        repo.save_interval(IntervalInput(
+            pit_id=pit_id, seq=3, from_m=5, to_m=6, lithology="SAPROCK", color="GR", zone="SAPROCK",
+            headpan_count=80, au_weight_g=0.0,
+        ))
+    return repo
+
+
+def test_estimate_target_samples_block_top_rl_from_a_real_gempy_wireframe_when_one_fits():
+    """With real top-of-ore (depth 2.0m, collar RL 100 -> RL 98) and
+    base-of-ore (depth 5.0m -> RL 95) contacts logged at every pit on a
+    3x4 grid (the same known-geology construction
+    `tests/test_geomodel_3d.py`'s own 3x3 grid test hand-verifies), a
+    real gempy wireframe fits, and every block's own `block_top_rl`
+    must come from SAMPLING that wireframe's own top-of-ore surface --
+    close to the known real RL 98, not the raw pit collar RL 100 the
+    no-wireframe fallback above would have used instead."""
+    pytest.importorskip("gempy")
+    import tempfile
+    from pathlib import Path
+
+    tmp_path = Path(tempfile.mkdtemp())
+    coords = [(f"PRN{i:03d}", 500010 + (i % 4) * 20, 6000010 + (i // 4) * 20) for i in range(1, 13)]
+    repo = _repo_with_pits_and_bedrock(tmp_path, coords)
+    layer = _boundary_layer(tmp_path)
+    layer_id = repo.add_gis_layer(layer)
+    repo.create_mre_target(target := MreTarget(
+        target_id="TGT6", project="Puruni 3 Blocks", boundary_layer_id=layer_id,
+        dilution_pct=10.0, specific_gravity=1.35, created_at=dt.datetime.now(),
+    ))
+
+    result = estimate_target(repo, target, layer, tmp_path)
+    assert len(result.blocks) > 0
+    mean_top_rl = sum(b.block_top_rl for b in result.blocks) / len(result.blocks)
+    # Within gempy's own real interpolation tolerance for this coarse a
+    # grid (see test_geomodel_3d.py's own identical tolerance) -- never
+    # asserted bit-exact, and clearly distinguishable from the raw
+    # collar RL (100.0) the no-wireframe fallback would give instead.
+    assert mean_top_rl == pytest.approx(98.0, abs=3.0)
+    assert mean_top_rl != pytest.approx(100.0, abs=0.5)
+
+
 # --- Item 6 (sub-blocking) -- pure, deterministic unit tests of the real
 # sub-blocking math itself, independent of gempy/geopandas, against a
 # hand-built OreZoneWireframe (never requiring a real gempy fit just to
