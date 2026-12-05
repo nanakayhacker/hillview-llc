@@ -68,7 +68,7 @@ if TYPE_CHECKING:
     # core/models.py never imports this module, so this never risks a
     # circular import either way, but there is no real runtime need to
     # import MreTargetBlock here at all.
-    from core.models import MreTargetBlock
+    from core.models import MreTargetBlock, MreTargetShell
 
 BEDROCK_ZONES = ("SAPROLITE", "SAPROCK")
 MIN_POINTS_PER_SURFACE = 2
@@ -385,10 +385,15 @@ BLOCK_MODEL_CLASSIFICATION_COLORS: dict[str, str] = {
     "Indicated": "#f9a825",
     "Inferred": "#c62828",
 }
-BLOCK_MODEL_COLOR_BY_CHOICES: tuple[str, ...] = ("grade", "classification")
+BLOCK_MODEL_COLOR_BY_CHOICES: tuple[str, ...] = ("grade", "classification", "shell")
 
 
-def build_block_model_figure(blocks: list["MreTargetBlock"], wireframe: OreZoneWireframe | None = None, color_by: str = "grade"):
+def build_block_model_figure(
+    blocks: list["MreTargetBlock"],
+    wireframe: OreZoneWireframe | None = None,
+    color_by: str = "grade",
+    shells: list["MreTargetShell"] | None = None,
+):
     """The real 3D "buildup" view of a Geospatial MRE target's own
     kriged block model -- every stored `MreTargetBlock` drawn as a real
     3D cuboid at its own real (`block_x`, `block_y`, `block_top_rl`)
@@ -408,11 +413,20 @@ def build_block_model_figure(blocks: list["MreTargetBlock"], wireframe: OreZoneW
     their own `classification` into (at most) three traces, each a
     fixed colour from `BLOCK_MODEL_CLASSIFICATION_COLORS`, so the
     legend reads the same way the detail page's own classification
-    tally already does.
+    tally already does. `color_by="shell"` instead colours each block
+    by the highest-cutoff `MreTargetShell` (passed in via `shells`) it
+    qualifies for -- i.e. the single most-valuable nested floor it's
+    inside -- so a block is never counted into more than one shell's
+    trace. A block whose `diluted_grade_g_m3` clears none of the
+    configured cutoffs is honestly left out of every shell trace
+    rather than fabricated a colour; no `shells` configured renders a
+    real, correctly-labelled empty scene instead of silently falling
+    back to another colour mode.
 
     All blocks of one colour mode are batched into as few `go.Mesh3d`
-    traces as possible (one for grade; up to three for classification)
-    rather than one trace per block -- there can be hundreds of real
+    traces as possible (one for grade; up to three for classification;
+    one per configured shell) rather than one trace per block -- there
+    can be hundreds of real
     blocks, and one WebGL draw call per block is the same kind of
     "freezes the whole tab" risk `drillhole_3d_page`'s own pit-count cap
     already guards against for pits (see `webapp/app.py`'s own
@@ -473,6 +487,51 @@ def build_block_model_figure(blocks: list["MreTargetBlock"], wireframe: OreZoneW
                 color=color, opacity=0.9, flatshading=True, name=f"{cls} ({len(cls_blocks)} blocks)",
                 showlegend=True, hoverinfo="name",
             ))
+    elif color_by == "shell":
+        if not shells:
+            fig.update_layout(title="No shells configured yet -- add one on this target's Pit shells page.")
+            return fig
+        # Highest cutoff first, so each block is coloured by the single
+        # highest-cutoff shell it qualifies for -- never double-counted
+        # into more than one trace when two cutoffs overlap.
+        ordered_shells = sorted(shells, key=lambda s: s.cutoff_g_m3, reverse=True)
+        assigned: set[int] = set()
+        any_shell_blocks = False
+        for shell in ordered_shells:
+            shell_indices = [
+                idx for idx, b in enumerate(blocks)
+                if idx not in assigned and b.diluted_grade_g_m3 >= shell.cutoff_g_m3
+            ]
+            if not shell_indices:
+                continue
+            assigned.update(shell_indices)
+            any_shell_blocks = True
+            xs = []
+            ys = []
+            zs = []
+            i_idx = []
+            j_idx = []
+            k_idx = []
+            for idx in shell_indices:
+                b = blocks[idx]
+                half = b.block_size_m / 2.0
+                vertices, faces = _cuboid_mesh(b.block_x, b.block_y, b.block_top_rl, b.block_top_rl - b.thickness_m, half, len(xs))
+                for vx, vy, vz in vertices:
+                    xs.append(vx)
+                    ys.append(vy)
+                    zs.append(vz)
+                for fi, fj, fk in faces:
+                    i_idx.append(fi)
+                    j_idx.append(fj)
+                    k_idx.append(fk)
+            fig.add_trace(go.Mesh3d(
+                x=xs, y=ys, z=zs, i=i_idx, j=j_idx, k=k_idx,
+                color=shell.colour_hex, opacity=0.9, flatshading=True,
+                name=f"{shell.label} ({len(shell_indices)} blocks)",
+                showlegend=True, hoverinfo="name",
+            ))
+        if not any_shell_blocks:
+            fig.update_layout(title="No blocks qualify for any configured shell cutoff.")
     else:
         xs = []
         ys = []

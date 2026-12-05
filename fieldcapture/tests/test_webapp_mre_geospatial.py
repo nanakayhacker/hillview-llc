@@ -282,6 +282,25 @@ def test_mre_target_block_model_3d_supports_the_classification_color_mode(app_an
     assert b"block-model-3d-chart" in resp.data
 
 
+def test_mre_target_block_model_3d_supports_the_shell_color_mode(app_and_client, tmp_path):
+    app, client = app_and_client
+    _create_target_and_boundary(app, client, tmp_path)
+    client.post("/mre-targets/TGT1/estimate")
+
+    # No shells configured yet -- an honest empty-by-design chart, not a 500.
+    resp = client.get("/mre-targets/TGT1/block-model-3d?color_by=shell")
+    assert resp.status_code == 200
+    assert b"block-model-3d-chart" in resp.data
+
+    blocks = app.repo.get_mre_target_blocks("TGT1")
+    cutoff = sorted(b.diluted_grade_g_m3 for b in blocks)[0]
+    app.repo.add_mre_target_shell("TGT1", cutoff_g_m3=cutoff, colour_hex="#ffcc00", label="Low grade")
+
+    resp = client.get("/mre-targets/TGT1/block-model-3d?color_by=shell")
+    assert resp.status_code == 200
+    assert b"block-model-3d-chart" in resp.data
+
+
 def test_mre_target_block_model_3d_caps_the_default_render_instead_of_plotting_every_block_at_once(app_and_client, tmp_path, monkeypatch):
     """Same real 'never trap the user' care as
     `drillhole_3d_page`'s own pit-count cap

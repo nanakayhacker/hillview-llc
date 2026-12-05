@@ -1590,9 +1590,11 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             # way an unavailable gempy does rather than a hard 500.
             wireframe = None
 
+        shells_config = repo.list_mre_target_shells(target_id) if color_by == "shell" else None
+
         import plotly.io as pio
 
-        fig = build_block_model_figure(rendered_blocks, wireframe=wireframe, color_by=color_by)
+        fig = build_block_model_figure(rendered_blocks, wireframe=wireframe, color_by=color_by, shells=shells_config)
         fragment = pio.to_html(fig, include_plotlyjs=False, full_html=False, div_id="block-model-3d-chart")
 
         return render_template(
