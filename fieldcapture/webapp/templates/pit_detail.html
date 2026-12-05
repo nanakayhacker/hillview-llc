@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ pit.pit_id }}{% endblock %}
 {% block content %}
-<h1>{{ pit.pit_id }} <span class="badge badge-{{ pit.status }}">{{ pit.status }}</span></h1>
+<h1>{{ icon('pit', size=28) }} {{ pit.pit_id }} <span class="badge badge-{{ pit.status }}">{{ pit.status }}</span></h1>
 <p class="muted">{{ pit.project }} / {{ pit.prospect }} -- Logger: {{ pit.logger }} -- Date: {{ pit.date }} (Week {{ pit.week }}, {{ pit.year }})</p>
 
 {% if depth_issues %}

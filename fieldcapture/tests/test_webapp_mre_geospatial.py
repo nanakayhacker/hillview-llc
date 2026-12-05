@@ -222,3 +222,84 @@ def test_mre_target_blocks_shapefile_download_before_estimation_flashes_an_error
     resp = client.get("/mre-targets/TGT1/blocks.zip", follow_redirects=True)
     assert resp.status_code == 200
     assert b"has not been estimated yet" in resp.data
+
+
+# ----------------------------------------------------------------------
+# The real 3D block-model "buildup" view -- the actual gap the user
+# reported: until now a geologist could only see a flat 2D block map or
+# a 3D wireframe with no blocks in it. These are an end-to-end real-HTTP
+# check of that new /mre-targets/<id>/block-model-3d route, the same
+# standard the rest of this file already holds Module 4B's webapp
+# wiring to.
+# ----------------------------------------------------------------------
+
+
+def test_mre_target_detail_page_links_to_the_3d_block_model_view(app_and_client, tmp_path):
+    """The link lives in the same already-estimated "Reports" section
+    as the map/report/shapefile links right next to it -- there is
+    nothing real to show in a 3D block-model view before a target has
+    any blocks, same as those."""
+    app, client = app_and_client
+    _create_target_and_boundary(app, client, tmp_path)
+    client.post("/mre-targets/TGT1/estimate")
+    resp = client.get("/mre-targets/TGT1")
+    assert resp.status_code == 200
+    assert b'href="/mre-targets/TGT1/block-model-3d"' in resp.data
+
+
+def test_mre_target_block_model_3d_before_estimation_redirects_with_an_error(app_and_client, tmp_path):
+    app, client = app_and_client
+    _create_target_and_boundary(app, client, tmp_path)
+    resp = client.get("/mre-targets/TGT1/block-model-3d", follow_redirects=True)
+    assert resp.status_code == 200
+    assert b"has not been estimated yet" in resp.data
+
+
+def test_mre_target_block_model_3d_renders_a_real_chart_after_estimation(app_and_client, tmp_path):
+    app, client = app_and_client
+    _create_target_and_boundary(app, client, tmp_path)
+    resp = client.post("/mre-targets/TGT1/estimate")
+    assert resp.status_code == 302
+
+    resp = client.get("/mre-targets/TGT1/block-model-3d")
+    assert resp.status_code == 200
+    assert b"block-model-3d-chart" in resp.data
+    assert b"No blocks yet" not in resp.data
+
+
+def test_mre_target_block_model_3d_supports_the_classification_color_mode(app_and_client, tmp_path):
+    app, client = app_and_client
+    _create_target_and_boundary(app, client, tmp_path)
+    client.post("/mre-targets/TGT1/estimate")
+
+    resp = client.get("/mre-targets/TGT1/block-model-3d?color_by=classification")
+    assert resp.status_code == 200
+    assert b"block-model-3d-chart" in resp.data
+
+    # an unrecognised color_by must never 500 -- it just falls back to the default.
+    resp = client.get("/mre-targets/TGT1/block-model-3d?color_by=not-a-real-choice")
+    assert resp.status_code == 200
+    assert b"block-model-3d-chart" in resp.data
+
+
+def test_mre_target_block_model_3d_caps_the_default_render_instead_of_plotting_every_block_at_once(app_and_client, tmp_path, monkeypatch):
+    """Same real 'never trap the user' care as
+    `drillhole_3d_page`'s own pit-count cap
+    (`tests/test_webapp_drillhole_3d.py`) -- confirmed here by lowering
+    `BLOCK_MODEL_3D_DEFAULT_BLOCK_LIMIT` to well below this target's own
+    real 25-block (5x5, 20m) model, rather than needing to seed hundreds
+    of real pits just to reach the real production default."""
+    import webapp.app as app_module
+
+    app, client = app_and_client
+    _create_target_and_boundary(app, client, tmp_path)
+    client.post("/mre-targets/TGT1/estimate")
+    n_blocks = len(app.repo.get_mre_target_blocks("TGT1"))
+    assert n_blocks > 5
+
+    monkeypatch.setattr(app_module, "BLOCK_MODEL_3D_DEFAULT_BLOCK_LIMIT", 5)
+    resp = client.get("/mre-targets/TGT1/block-model-3d")
+    assert resp.status_code == 200
+    text = resp.get_data(as_text=True)
+    assert "showing the first 5" in text
+    assert f"{n_blocks} blocks" in text

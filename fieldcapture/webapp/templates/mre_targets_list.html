@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Geospatial MRE{% endblock %}
 {% block content %}
-<h1>Geospatially-Constrained MRE (Module 4B)</h1>
+<h1>{{ icon('target', size=28) }} Geospatially-Constrained MRE (Module 4B)</h1>
 <p class="muted">Upload a target boundary polygon (GIS Maps page, purpose "Alluvial block polygon"), then create a
   target here. Estimation is genetic-algorithm-fitted variogram + 3D ordinary kriging, bounded strictly to the
   target's own boundary and its own project's pits -- never another project's. Classification is

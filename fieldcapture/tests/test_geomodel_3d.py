@@ -1,23 +1,35 @@
 """
-Item 5 of the gempy-based 3D drillhole overhaul (core/geomodel_3d.py).
+Item 5 of the gempy-based 3D drillhole overhaul (core/geomodel_3d.py),
+plus the real 3D block-model "buildup" view added afterwards to close
+the actual gap the user reported (a flat 2D block map and a 3D
+wireframe with no blocks in it had never been combined).
 
 `extract_ore_zone_surface_points` is tested with a real Repository and
 real IntervalInput rows -- no gempy involved, so these also run on
 Android-shaped environments. `build_ore_zone_wireframe` is tested
 end-to-end against a real, small, synthetic 3x3 pit grid with a known
 top-of-ore / base-of-ore depth, through the real gempy library -- the
-one the directive supplied -- not a mock.
+one the directive supplied -- not a mock. `sample_mesh_z` and
+`build_block_model_figure` are pure-Python/Plotly and need neither
+gempy nor geopandas, so they are tested against hand-built meshes/
+blocks, independent of either.
 """
 import datetime as dt
 
 import pytest
 
 from core.geomodel_3d import (
+    BLOCK_MODEL_CLASSIFICATION_COLORS,
     MIN_PITS_PER_SURFACE,
+    OreZoneWireframe,
+    build_block_model_figure,
     build_ore_zone_wireframe,
     extract_ore_zone_surface_points,
+    sample_mesh_z,
+    sample_wireframe_base_rl,
+    sample_wireframe_top_rl,
 )
-from core.models import IntervalInput, PitHeader
+from core.models import IntervalInput, MreTargetBlock, PitHeader
 from db.repository import Repository
 
 
@@ -168,3 +180,118 @@ def test_build_ore_zone_wireframe_end_to_end_with_real_gempy():
         for x, y, _z in vertices:
             assert 500000 - 25 <= x <= 500040 + 25
             assert 6000000 - 25 <= y <= 6000040 + 25
+
+
+# ----------------------------------------------------------------------
+# The real 3D block-model "buildup" view: sample_mesh_z (pure barycentric
+# interpolation, hand-verified against a known tilted plane) and
+# build_block_model_figure (a real go.Figure, checked for the right
+# number of Mesh3d traces/vertices for a known small block set). Needs
+# neither gempy nor geopandas, so it is tested fully independently of
+# both.
+# ----------------------------------------------------------------------
+
+# A single tilted triangle, hand-chosen so its own z at an interior
+# point can be worked out independently of the function under test:
+# vertices at (0,0,10), (10,0,10), (0,10,20) -- flat along the x-axis
+# (both z=10) and rising along y (0 -> 20 over 10m).
+_TILTED_TRIANGLE_VERTICES = [(0.0, 0.0, 10.0), (10.0, 0.0, 10.0), (0.0, 10.0, 20.0)]
+_TILTED_TRIANGLE_FACES = [(0, 1, 2)]
+
+
+def test_sample_mesh_z_barycentric_interpolation_matches_a_hand_worked_point():
+    """At (2, 2): barycentric weights work out to w0=0.6, w1=0.2, w2=0.2
+    (hand-derived from the real 2D barycentric formula, independently
+    of `sample_mesh_z`'s own implementation) -> z = 0.6*10 + 0.2*10 +
+    0.2*20 = 12.0 exactly."""
+    z = sample_mesh_z(_TILTED_TRIANGLE_VERTICES, _TILTED_TRIANGLE_FACES, 2.0, 2.0)
+    assert z == pytest.approx(12.0)
+
+
+def test_sample_mesh_z_matches_vertices_at_the_vertices_themselves():
+    for x, y, expected_z in _TILTED_TRIANGLE_VERTICES:
+        assert sample_mesh_z(_TILTED_TRIANGLE_VERTICES, _TILTED_TRIANGLE_FACES, x, y) == pytest.approx(expected_z)
+
+
+def test_sample_mesh_z_returns_none_outside_the_meshs_own_real_footprint():
+    """A real, honest `None` -- never extrapolated or nearest-vertex
+    guessed -- for a point the mesh's own triangle(s) do not cover."""
+    assert sample_mesh_z(_TILTED_TRIANGLE_VERTICES, _TILTED_TRIANGLE_FACES, 100.0, 100.0) is None
+
+
+def test_sample_wireframe_top_and_base_rl_dispatch_to_their_own_real_surface():
+    wireframe = OreZoneWireframe(
+        top_ore_vertices=_TILTED_TRIANGLE_VERTICES, top_ore_faces=_TILTED_TRIANGLE_FACES,
+        base_ore_vertices=[(0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (0.0, 10.0, 0.0)], base_ore_faces=[(0, 1, 2)],
+        n_pits_used=2,
+    )
+    assert sample_wireframe_top_rl(wireframe, 2.0, 2.0) == pytest.approx(12.0)
+    assert sample_wireframe_base_rl(wireframe, 2.0, 2.0) == pytest.approx(0.0)
+    assert sample_wireframe_top_rl(wireframe, 1000.0, 1000.0) is None
+
+
+def _block(block_x, block_y, block_top_rl, thickness_m=5.0, block_size_m=20.0,
+           diluted_grade_g_m3=0.3, classification="Measured") -> MreTargetBlock:
+    return MreTargetBlock(
+        target_id="TGT1", block_x=block_x, block_y=block_y, grade_g_m3=diluted_grade_g_m3 * 1.1,
+        diluted_grade_g_m3=diluted_grade_g_m3, kriging_variance=0.01, n_samples_used=5,
+        thickness_m=thickness_m, volume_m3=block_size_m * block_size_m * thickness_m,
+        tonnage_t=1000.0, resource_oz=10.0, classification=classification, block_size_m=block_size_m,
+        block_top_rl=block_top_rl,
+    )
+
+
+def test_build_block_model_figure_with_no_blocks_is_a_real_empty_labelled_scene():
+    fig = build_block_model_figure([], wireframe=None)
+    assert len(fig.data) == 0
+    assert "No blocks yet" in fig.layout.title.text
+
+
+def test_build_block_model_figure_grade_mode_batches_every_block_into_one_mesh3d_trace():
+    blocks = [_block(500010.0, 6000010.0, 98.0), _block(500030.0, 6000010.0, 97.0)]
+    fig = build_block_model_figure(blocks, wireframe=None, color_by="grade")
+    assert len(fig.data) == 1
+    trace = fig.data[0]
+    assert trace.type == "mesh3d"
+    assert len(trace.x) == 8 * len(blocks)  # 8 real vertices per cuboid
+    assert len(trace.i) == 12 * len(blocks)  # 12 real triangular faces per cuboid
+    assert trace.intensitymode == "cell"
+    assert len(trace.intensity) == len(trace.i)
+    assert list(trace.intensity[:12]) == [blocks[0].diluted_grade_g_m3] * 12
+
+    # Real geometry, not placeholder coordinates: block 0's own top face
+    # sits at its own real block_top_rl, and its own real footprint half-
+    # width around block_x/block_y.
+    half = blocks[0].block_size_m / 2.0
+    assert max(trace.z[0:8]) == pytest.approx(blocks[0].block_top_rl)
+    assert min(trace.z[0:8]) == pytest.approx(blocks[0].block_top_rl - blocks[0].thickness_m)
+    assert max(trace.x[0:8]) == pytest.approx(blocks[0].block_x + half)
+    assert min(trace.x[0:8]) == pytest.approx(blocks[0].block_x - half)
+
+
+def test_build_block_model_figure_classification_mode_groups_blocks_by_class():
+    blocks = [
+        _block(500010.0, 6000010.0, 98.0, classification="Measured"),
+        _block(500030.0, 6000010.0, 97.0, classification="Measured"),
+        _block(500050.0, 6000010.0, 96.0, classification="Inferred"),
+    ]
+    fig = build_block_model_figure(blocks, wireframe=None, color_by="classification")
+    assert len(fig.data) == 2  # one trace per REAL classification present -- never one for "Indicated" (0 blocks)
+    names = {trace.name for trace in fig.data}
+    assert any(name.startswith("Measured") for name in names)
+    assert any(name.startswith("Inferred") for name in names)
+    measured_trace = next(t for t in fig.data if t.name.startswith("Measured"))
+    assert measured_trace.color == BLOCK_MODEL_CLASSIFICATION_COLORS["Measured"]
+    assert len(measured_trace.x) == 8 * 2  # the 2 real Measured blocks only
+
+
+def test_build_block_model_figure_overlays_a_real_wireframe_when_given_one():
+    blocks = [_block(500010.0, 6000010.0, 98.0)]
+    wireframe = OreZoneWireframe(
+        top_ore_vertices=_TILTED_TRIANGLE_VERTICES, top_ore_faces=_TILTED_TRIANGLE_FACES,
+        base_ore_vertices=[(0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (0.0, 10.0, 0.0)], base_ore_faces=[(0, 1, 2)],
+        n_pits_used=2,
+    )
+    fig_without = build_block_model_figure(blocks, wireframe=None)
+    fig_with = build_block_model_figure(blocks, wireframe=wireframe)
+    assert len(fig_with.data) == len(fig_without.data) + 2  # the wireframe's own top + base surfaces

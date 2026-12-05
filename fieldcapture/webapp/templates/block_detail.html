@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Block {{ block.block_id }}{% endblock %}
 {% block content %}
-<h1>Block {{ block.block_id }} {{ block.target_name or "" }}</h1>
+<h1>{{ icon('cube', size=28) }} Block {{ block.block_id }} {{ block.target_name or "" }}</h1>
 
 <div class="grid-2">
   <div class="card">

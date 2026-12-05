@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Target {{ target.target_id }}{% endblock %}
 {% block content %}
-<h1>Target {{ target.target_id }} <span class="muted">({{ target.project }})</span></h1>
+<h1>{{ icon('target', size=28) }} Target {{ target.target_id }} <span class="muted">({{ target.project }})</span></h1>
 <p class="muted">Boundary: {{ boundary_layer.display_name if boundary_layer else "layer removed" }}.
   Dilution {{ target.dilution_pct }}%, specific gravity {{ target.specific_gravity }} t/m³.</p>
 
@@ -64,6 +64,7 @@
 
   <h3>Reports</h3>
   <p>
+    <a class="btn-small" href="{{ url_for('mre_target_block_model_3d', target_id=target.target_id) }}">3D Block Model</a>
     <a class="btn-small" href="{{ url_for('mre_target_map', target_id=target.target_id) }}">Map (JPEG)</a>
     <a class="btn-small" href="{{ url_for('mre_target_report', target_id=target.target_id, fmt='pdf') }}">PDF report</a>
     <a class="btn-small" href="{{ url_for('mre_target_report', target_id=target.target_id, fmt='xlsx') }}">Excel</a>

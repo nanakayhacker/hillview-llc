@@ -4,27 +4,54 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}FieldCapture{% endblock %} -- FieldCapture</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
+  {% include "_icon_sprite.html" %}
   <header class="topbar">
-    <a class="brand" href="{{ url_for('dashboard') }}">FieldCapture</a>
+    <a class="brand" href="{{ url_for('dashboard') }}">{{ icon('pit', size=22) }} FieldCapture</a>
     <nav>
-      <a href="{{ url_for('dashboard') }}">Pits</a>
-      <a href="{{ url_for('pit_new') }}">New Pit</a>
-      <a href="{{ url_for('pit_paste') }}">Paste Pit Log</a>
-      <a href="{{ url_for('bulk_import_page') }}">Bulk Import</a>
-      <a href="{{ url_for('projects_page') }}">Projects</a>
-      <a href="{{ url_for('portfolio_page') }}">Portfolio</a>
-      <a href="{{ url_for('blocks_list') }}">Blocks / MRE</a>
-      <a href="{{ url_for('mre_targets_list') }}">Geospatial MRE</a>
-      <a href="{{ url_for('export_page') }}">Export</a>
-      <a href="{{ url_for('gis_page') }}">GIS Maps</a>
-      <a href="{{ url_for('geology_repository_page') }}">Geological Repository</a>
-      <a href="{{ url_for('live_map_page') }}">Live Map</a>
-      <a href="{{ url_for('analytics_page') }}">Analytics</a>
-      <a href="{{ url_for('drillhole_3d_page') }}">3D Drillhole</a>
-      <a href="{{ url_for('data_issues') }}">Data Issues</a>
+      <details class="nav-group" name="nav-group">
+        <summary>{{ icon('clipboard') }} Capture</summary>
+        <div class="dropdown">
+          <a href="{{ url_for('dashboard') }}">{{ icon('pit') }} Pits</a>
+          <a href="{{ url_for('pit_new') }}">{{ icon('pit-new') }} New Pit</a>
+          <a href="{{ url_for('pit_paste') }}">{{ icon('clipboard') }} Paste Pit Log</a>
+          <a href="{{ url_for('bulk_import_page') }}">{{ icon('upload') }} Bulk Import</a>
+        </div>
+      </details>
+      <details class="nav-group" name="nav-group">
+        <summary>{{ icon('folder') }} Projects</summary>
+        <div class="dropdown">
+          <a href="{{ url_for('projects_page') }}">{{ icon('folder') }} Projects</a>
+          <a href="{{ url_for('portfolio_page') }}">{{ icon('layers') }} Portfolio</a>
+        </div>
+      </details>
+      <details class="nav-group" name="nav-group">
+        <summary>{{ icon('cube') }} Resource Estimation</summary>
+        <div class="dropdown">
+          <a href="{{ url_for('blocks_list') }}">{{ icon('cube') }} Blocks / MRE</a>
+          <a href="{{ url_for('mre_targets_list') }}">{{ icon('target') }} Geospatial MRE</a>
+        </div>
+      </details>
+      <a href="{{ url_for('export_page') }}">{{ icon('download') }} Export</a>
+      <details class="nav-group" name="nav-group">
+        <summary>{{ icon('map') }} GIS &amp; Geology</summary>
+        <div class="dropdown">
+          <a href="{{ url_for('gis_page') }}">{{ icon('map') }} GIS Maps</a>
+          <a href="{{ url_for('geology_repository_page') }}">{{ icon('strata') }} Geological Repository</a>
+          <a href="{{ url_for('live_map_page') }}">{{ icon('compass') }} Live Map</a>
+        </div>
+      </details>
+      <details class="nav-group" name="nav-group">
+        <summary>{{ icon('bar-chart') }} Insights</summary>
+        <div class="dropdown">
+          <a href="{{ url_for('analytics_page') }}">{{ icon('bar-chart') }} Analytics</a>
+          <a href="{{ url_for('drillhole_3d_page') }}">{{ icon('drill') }} 3D Drillhole</a>
+          <a href="{{ url_for('data_issues') }}">{{ icon('alert') }} Data Issues</a>
+        </div>
+      </details>
     </nav>
   </header>
   <main>

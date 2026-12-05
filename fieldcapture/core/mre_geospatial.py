@@ -321,6 +321,16 @@ def _idw_thickness(thickness_points: list[tuple[float, float, float]], x: float,
     return weighted / weight_sum if weight_sum > 0 else None
 
 
+def pit_collar_points(pits: list[PitHeader]) -> list[tuple[float, float, float]]:
+    """Each qualifying pit's own real (easting, northing, RL) collar
+    position -- the honest fallback source for a block's own top RL
+    (`MreTargetBlock.block_top_rl`, see `estimate_target`'s own
+    docstring) whenever no gempy wireframe covers that block's own
+    footprint. Every real pit on file already has a real logged RL
+    (`PitHeader.rl`), so this never needs to guess one."""
+    return [(p.easting, p.northing, p.rl) for p in pits]
+
+
 def generate_block_grid(boundary_layer: GisLayer, layers_dir, target_epsg: int, block_size_m: float = BLOCK_SIZE_M) -> list[tuple[float, float]]:
     """20m x 20m block centres, on a fixed grid anchored at the
     boundary polygon's own bounding-box origin, kept only where the
@@ -446,7 +456,27 @@ def estimate_target(
     the user's explicit request to edit these before each build -- so a
     caller that passes nothing gets exactly what the target's own
     "Edit parameters" form last set (or the documented defaults, for a
-    target created before this was editable)."""
+    target created before this was editable).
+
+    Each block also gets a real `block_top_rl` (see `MreTargetBlock`'s
+    own docstring), for the real 3D block-model "buildup" view
+    (`core.geomodel_3d.build_block_model_figure`): sampled from the
+    real gempy top-of-ore wireframe (`core.geomodel_3d.
+    sample_wireframe_top_rl`) wherever that wireframe's own real
+    triangulated surface covers this block's footprint; otherwise
+    falling back to this block's own nearby pit COLLARS' real logged
+    RL (ground level), inverse-distance weighted the same way
+    `thickness_m` already is, just below. That fallback is a real,
+    named simplification, not a silent one: it places a
+    wireframe-uncovered block at real ground level rather than
+    attempting to also guess how much overburden sits above its ore
+    there, since this project's own field logs show that overburden
+    depth varies pit to pit too much for one assumed figure to be
+    honest, whereas a pit's own collar RL is never invented. A block
+    with neither a wireframe sample nor any pit collar within
+    `max_radius_m` gets no honest elevation at all and is skipped, the
+    same as a block with no kriging estimate or no IDW thickness just
+    below."""
     from core.geostatistics import GAFitConfig, experimental_variogram, fit_variogram_ga, ordinary_krige_point
 
     model_name = model_name or target.variogram_model_choice
@@ -484,13 +514,16 @@ def estimate_target(
     # contract) -- never an error, since the wireframe overlay is an
     # enhancement to this estimate, not a precondition for it.
     wireframe = None
+    sample_wireframe_top_rl = None
     try:
-        from core.geomodel_3d import build_ore_zone_wireframe
+        from core.geomodel_3d import build_ore_zone_wireframe, sample_wireframe_top_rl
 
         wireframe = build_ore_zone_wireframe(repo, [p.pit_id for p in pits])
     except ImportError:
         wireframe = None
+        sample_wireframe_top_rl = None
     block_centers = _expand_block_centers_with_subblocking(centers, wireframe)
+    collar_points = pit_collar_points(pits)
 
     dilution_fraction = target.dilution_pct / 100.0
     blocks: list[MreTargetBlock] = []
@@ -500,6 +533,20 @@ def estimate_target(
             continue
         thickness_m = _idw_thickness(thickness_points, bx, by, max_radius_m)
         if thickness_m is None or thickness_m <= 0:
+            continue
+
+        # block_top_rl: the real gempy wireframe's own top-of-ore
+        # surface where it covers this block's footprint, else this
+        # block's own nearby pit collars' real RL (see this function's
+        # own docstring for why that, specifically, is the honest
+        # fallback). `None` (covered by neither) means this block has
+        # no honest elevation to render in 3D, so it is skipped here --
+        # same treatment as a block with no real kriging estimate or
+        # thickness, never a fabricated RL of 0.0 or similar.
+        block_top_rl = sample_wireframe_top_rl(wireframe, bx, by) if wireframe is not None else None
+        if block_top_rl is None:
+            block_top_rl = _idw_thickness(collar_points, bx, by, max_radius_m)
+        if block_top_rl is None:
             continue
 
         raw_volume_m3 = block_size_m * block_size_m * thickness_m
@@ -520,6 +567,7 @@ def estimate_target(
                 kriging_variance=kriged.variance, n_samples_used=kriged.n_samples_used,
                 thickness_m=thickness_m, volume_m3=diluted_volume_m3, tonnage_t=tonnage_t,
                 resource_oz=resource_oz, classification=classification, block_size_m=block_size_m,
+                block_top_rl=block_top_rl,
             )
         )
 

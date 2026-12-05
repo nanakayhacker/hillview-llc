@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}GIS Maps{% endblock %}
 {% block content %}
-<h1>GIS Maps</h1>
+<h1>{{ icon('map', size=28) }} GIS Maps</h1>
 <p class="muted">Desktop-only (geopandas/rasterio need a native toolchain Android's Chaquopy build doesn't provide
   -- see docs/GIS_MAPPING.md). Upload a zipped shapefile (.shp + .shx + .dbf + .prj, zipped together), a zipped
   MapInfo file (.tab + its .dat/.map/.id, or a .mif + .mid pair), or a GeoTIFF, with a real coordinate reference

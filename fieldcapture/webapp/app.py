@@ -27,7 +27,12 @@ from flask import Flask, Response, flash, redirect, render_template, request, se
 from core.bulk_import import parse_and_import_workbook
 from core.dashboard import render_dashboard_fragments
 from core.drillhole_3d import build_drillhole_3d
-from core.geomodel_3d import add_wireframe_to_figure, build_ore_zone_wireframe
+from core.geomodel_3d import (
+    BLOCK_MODEL_COLOR_BY_CHOICES,
+    add_wireframe_to_figure,
+    build_block_model_figure,
+    build_ore_zone_wireframe,
+)
 from core.export_excel import export_all
 from core.gis import (
     GisError,
@@ -59,6 +64,7 @@ from core.mre_geospatial import (
     VARIOGRAM_MODEL_CHOICES,
     estimate_target,
     export_target_blocks_shapefile,
+    pits_in_boundary,
     validate_block_size_m,
     validate_dilution_pct,
     validate_ga_config,
@@ -97,6 +103,7 @@ from core.validation import (
 )
 from db.repository import Repository, RepositoryError
 from db.seed import seed_defaults
+from webapp.icons import icon
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "fieldcapture.db"
 DEFAULT_EXPORTS_DIR = Path(__file__).resolve().parent.parent / "data" / "exports"
@@ -109,6 +116,12 @@ DEFAULT_LAYERS_DIR = Path(__file__).resolve().parent.parent / "data" / "gis_laye
 # comment on the real "whole tab freezes, nav becomes unclickable" bug
 # this guards against.
 DRILLHOLE_3D_DEFAULT_PIT_LIMIT = 15
+# The 3D block-model page's own equivalent cap, same reasoning: a real
+# target can have hundreds of kriged blocks (each one its own 8-vertex/
+# 12-face cuboid), and rendering all of them into one WebGL scene the
+# instant the page loads risks the exact same frozen-tab, unclickable-
+# nav bug DRILLHOLE_3D_DEFAULT_PIT_LIMIT already guards against there.
+BLOCK_MODEL_3D_DEFAULT_BLOCK_LIMIT = 600
 
 
 def _import_error_message(feature: str, exc: Exception) -> str:
@@ -189,6 +202,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
     # Local, single-user, offline app with no login and no third-party
     # cookies -- the session key only needs to exist for flash messages.
     app.secret_key = "fieldcapture-local-only"
+    app.jinja_env.globals["icon"] = icon
 
     path = db_path if db_path is not None else str(DEFAULT_DB_PATH)
     is_new_db = path == ":memory:" or not Path(path).exists()
@@ -1315,6 +1329,64 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             flash(f"Could not export the block shapefile: {exc}", "error")
             return redirect(url_for("mre_target_detail", target_id=target_id))
         return send_from_directory(reports_dir, zip_path.name, as_attachment=True)
+
+    @app.route("/mre-targets/<target_id>/block-model-3d")
+    def mre_target_block_model_3d(target_id: str):
+        """The real 3D block-model "buildup" view -- every one of this
+        target's own kriged blocks drawn as a real 3D cuboid at its own
+        real elevation (`core.geomodel_3d.build_block_model_figure`),
+        with the target's own real gempy ore-zone wireframe overlaid
+        where one is fittable. This is the actual gap the user reported
+        ("the 3d block modelling is not been implemented at all based
+        on the gempy workings"): until now a geologist could only see a
+        flat 2D block map or a 3D wireframe with no blocks in it; this
+        page is the first place both appear together."""
+        target, boundary_layer, blocks = _mre_target_or_none(target_id)
+        if target is None:
+            flash(f"Target {target_id!r} has not been estimated yet.", "error")
+            return redirect(url_for("mre_target_detail", target_id=target_id))
+
+        color_by = request.args.get("color_by", "grade")
+        if color_by not in BLOCK_MODEL_COLOR_BY_CHOICES:
+            color_by = "grade"
+
+        # Same "never trap the user" care drillhole_3d_page's own
+        # pit-count cap already takes -- see
+        # BLOCK_MODEL_3D_DEFAULT_BLOCK_LIMIT's own comment.
+        truncated = len(blocks) > BLOCK_MODEL_3D_DEFAULT_BLOCK_LIMIT
+        rendered_blocks = blocks[:BLOCK_MODEL_3D_DEFAULT_BLOCK_LIMIT] if truncated else blocks
+
+        wireframe = None
+        try:
+            pits = pits_in_boundary(repo, target.project, boundary_layer, app.layers_dir)
+            wireframe = build_ore_zone_wireframe(repo, [p.pit_id for p in pits])
+        except ImportError as exc:
+            # gempy unavailable, or a real Desktop packaging bug -- the
+            # blocks themselves (built above with no gempy dependency)
+            # still render; only the wireframe overlay is skipped, same
+            # degrade-gracefully pattern as drillhole_3d_page's own.
+            flash(_import_error_message("The gempy 3D ore-zone wireframe overlay", exc), "error")
+        except GisError:
+            # Already-estimated targets always had a usable boundary/
+            # project EPSG at estimation time, so this should not
+            # happen in practice -- but the wireframe overlay is purely
+            # an enhancement to this view, never a precondition for it,
+            # so a real geospatial read failure here degrades the same
+            # way an unavailable gempy does rather than a hard 500.
+            wireframe = None
+
+        import plotly.io as pio
+
+        fig = build_block_model_figure(rendered_blocks, wireframe=wireframe, color_by=color_by)
+        fragment = pio.to_html(fig, include_plotlyjs=False, full_html=False, div_id="block-model-3d-chart")
+
+        return render_template(
+            "mre_target_block_model_3d.html",
+            target=target, fragment=fragment, color_by=color_by,
+            color_by_choices=BLOCK_MODEL_COLOR_BY_CHOICES,
+            n_blocks=len(blocks), truncated=truncated, block_limit=BLOCK_MODEL_3D_DEFAULT_BLOCK_LIMIT,
+            has_wireframe=wireframe is not None,
+        )
 
     # ------------------------------------------------------------------
     # Synthesis / export (Phase 3): one click regenerates all five

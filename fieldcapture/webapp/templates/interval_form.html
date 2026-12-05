@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ pit.pit_id }} -- Interval {{ seq }}{% endblock %}
 {% block content %}
-<h1>{{ pit.pit_id }} -- Interval {{ seq }}{% if editing %} (editing){% endif %}</h1>
+<h1>{{ icon('ruler', size=28) }} {{ pit.pit_id }} -- Interval {{ seq }}{% if editing %} (editing){% endif %}</h1>
 <p class="muted">FROM is fixed at {{ "%.2f"|format(from_m) }} m ({{ "the reference datum" if from_m == 0 else "the previous interval's TO" }}) -- Max Depth for this pit is {{ "%.2f"|format(pit.max_depth_m) }} m.</p>
 
 <div class="card">

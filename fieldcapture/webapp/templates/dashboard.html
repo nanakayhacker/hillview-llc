@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Pits{% endblock %}
 {% block content %}
-<h1>Pits</h1>
+<h1>{{ icon('pit', size=28) }} Pits</h1>
 <p class="muted">Every number below comes straight from the recompute cascade -- nothing here is a cached "last generated" report.</p>
 
 {% if not rows %}

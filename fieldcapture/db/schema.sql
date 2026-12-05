@@ -234,7 +234,14 @@ CREATE TABLE IF NOT EXISTS mre_target_blocks (
     volume_m3        REAL NOT NULL,
     tonnage_t        REAL NOT NULL,  -- after dilution + specific gravity
     resource_oz      REAL NOT NULL,
-    classification   TEXT NOT NULL   -- Measured / Indicated / Inferred -- indicative, see docs
+    classification   TEXT NOT NULL,  -- Measured / Indicated / Inferred -- indicative, see docs
+    -- Real RL (metres) of the block's own top face -- from the gempy
+    -- top-of-ore wireframe where one covers this block's footprint,
+    -- else IDW from nearby pit collars' own real RL. See
+    -- core/mre_geospatial.py's `estimate_target` and core/models.py's
+    -- MreTargetBlock docstring. Default 0.0 is a migration placeholder
+    -- for rows from before this column existed, never a real elevation.
+    block_top_rl     REAL NOT NULL DEFAULT 0.0
 );
 
 CREATE TABLE IF NOT EXISTS audit_log (

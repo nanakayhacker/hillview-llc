@@ -248,3 +248,14 @@ class MreTargetBlock:
     resource_oz: float
     classification: MreClassification
     block_size_m: float = 20.0  # usually BLOCK_SIZE_M; finer where sub-blocked, see core/mre_geospatial.py
+    # Real vertical reference level (metres) of the block's own TOP face
+    # -- see core/mre_geospatial.py's own `estimate_target` docstring for
+    # how this is honestly derived (the gempy top-of-ore wireframe where
+    # one covers this block's footprint, else the block's own nearby pit
+    # collars' real RL by inverse-distance weighting). The block's
+    # bottom face is `block_top_rl - thickness_m`, computed at render
+    # time rather than stored a second time. Default 0.0 is a migration
+    # placeholder only, for rows stored before this field existed (see
+    # db/repository.py's `_migrate_existing_tables`) -- never a real
+    # elevation; such rows should be re-estimated.
+    block_top_rl: float = 0.0
