@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}3D Block Model -- {{ target.target_id }}{% endblock %}
+{% block content %}
+<h1>3D Block Model -- {{ target.target_id }} <span class="muted">({{ target.project }})</span></h1>
+<p class="muted">Every kriged block drawn as a real 3D cuboid at its own real (Easting, Northing, RL) --
+  {% if has_wireframe %}with the target's own real gempy ore-zone wireframe overlaid for context.
+  {% else %}no gempy ore-zone wireframe is available for this target's own pits (too little real contact data to
+    fit one, or gempy itself is unavailable) -- the blocks alone, still at their own real elevation.
+  {% endif %}
+  Built with Plotly (<code>core/geomodel_3d.py</code>'s <code>build_block_model_figure</code>), the same library the
+  rest of this app's 3D/Analytics views use.</p>
+
+<form method="get" class="inline-form" style="margin-bottom:12px;">
+  <label for="color_by">Colour by</label>
+  <select name="color_by" id="color_by" onchange="this.form.submit()">
+    {% for choice in color_by_choices %}
+      <option value="{{ choice }}" {% if choice == color_by %}selected{% endif %}>
+        {{ "Diluted grade (g/m³)" if choice == "grade" else "Classification (Measured/Indicated/Inferred)" }}
+      </option>
+    {% endfor %}
+  </select>
+</form>
+
+{% if truncated %}
+  <div class="flash flash-error" style="margin-bottom:10px;">
+    This target has {{ n_blocks }} blocks -- showing the first {{ block_limit }} so this page stays responsive
+    (rendering all of them at once as individual 3D cuboids can freeze the tab). The full block model is still in
+    the table and shapefile export on the target's own detail page.
+  </div>
+{% endif %}
+
+{% if n_blocks == 0 %}
+  <p class="muted">No blocks yet -- run this target's estimation first.</p>
+{% else %}
+  <script src="{{ url_for('static', filename='vendor/plotly.min.js') }}"></script>
+  <div class="card">{{ fragment | safe }}</div>
+{% endif %}
+
+<p><a href="{{ url_for('mre_target_detail', target_id=target.target_id) }}">&larr; back to target {{ target.target_id }}</a></p>
+{% endblock %}

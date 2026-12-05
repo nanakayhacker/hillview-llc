@@ -64,6 +64,7 @@
 
   <h3>Reports</h3>
   <p>
+    <a class="btn-small" href="{{ url_for('mre_target_block_model_3d', target_id=target.target_id) }}">3D Block Model</a>
     <a class="btn-small" href="{{ url_for('mre_target_map', target_id=target.target_id) }}">Map (JPEG)</a>
     <a class="btn-small" href="{{ url_for('mre_target_report', target_id=target.target_id, fmt='pdf') }}">PDF report</a>
     <a class="btn-small" href="{{ url_for('mre_target_report', target_id=target.target_id, fmt='xlsx') }}">Excel</a>
