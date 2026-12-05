@@ -26,6 +26,11 @@
 </div>
 
 <div id="map-error" class="flash flash-error" style="display:none;margin-bottom:10px;"></div>
+<div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:8px;">
+  <label for="layer-opacity" style="font-weight:600;font-size:0.9rem;">Layer opacity</label>
+  <input type="range" id="layer-opacity" min="0" max="1" step="0.05" value="1" style="width:160px;">
+  <button type="button" id="download-geojson-btn" class="btn btn-small btn-secondary" disabled>Download GeoJSON</button>
+</div>
 <div id="live-map" style="height:65vh;border:1px solid var(--border);border-radius:8px;"></div>
 
 <div class="card" style="margin-top:12px;">
@@ -156,6 +161,53 @@
     layerLegendEl.appendChild(block);
   }
 
+  // Opacity slider state -- affects only the UPLOADED layers (casing halo,
+  // real-coloured polygon/line fill+outline, and layer point markers), not
+  // the pit points themselves, since the pits are this map's primary data
+  // and fading them out would defeat the point of the map. Each polygon/
+  // line layer keeps its own per-feature style function (it closes over
+  // that project's own `layersById`, needed for layerFeatureColor), so
+  // changing opacity re-invokes that same function rather than a second,
+  // divergent one -- the fill-opacity base (0.45 for a polygon, 0 for a
+  // line) stays exactly what it already was, just scaled.
+  var layerOpacity = 1;
+  var casingLayers = [];
+  var styledLayerEntries = [];
+  var pointMarkerLayers = [];
+
+  function applyLayerOpacity(value) {
+    layerOpacity = value;
+    casingLayers.forEach(function (l) { l.setStyle({ opacity: 0.9 * value, fillOpacity: 0 }); });
+    styledLayerEntries.forEach(function (e) { e.layer.setStyle(e.styleFn); });
+    pointMarkerLayers.forEach(function (l) { l.eachLayer(function (m) { m.setOpacity(value); }); });
+  }
+  document.getElementById('layer-opacity').addEventListener('input', function (e) {
+    applyLayerOpacity(parseFloat(e.target.value));
+  });
+
+  // Download button -- Blob-saves the SAME geojson objects already
+  // fetched and rendered above, combined across every selected project.
+  // No second server round-trip, so what downloads can never disagree
+  // with what is on screen.
+  var fetchedGeojsons = [];
+  function downloadGeoJSON() {
+    var combined = { type: 'FeatureCollection', features: [], layers: [] };
+    fetchedGeojsons.forEach(function (g) {
+      combined.features = combined.features.concat(g.features || []);
+      combined.layers = combined.layers.concat(g.layers || []);
+    });
+    var blob = new Blob([JSON.stringify(combined, null, 2)], { type: 'application/geo+json' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = 'live_map_' + selectedProjects.join('_') + '.geojson';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+  document.getElementById('download-geojson-btn').addEventListener('click', downloadGeoJSON);
+
   var allLayersGroup = L.featureGroup().addTo(map);
   var fetches = selectedProjects.map(function (project) {
     return fetch('/map/' + encodeURIComponent(project) + '.geojson')
@@ -164,6 +216,7 @@
         return r.json();
       })
       .then(function (geojson) {
+        fetchedGeojsons.push(geojson);
         var layersById = {};
         (geojson.layers || []).forEach(function (m) { layersById[m.layer_id] = m; addLayerToLegend(m); });
 
@@ -187,15 +240,17 @@
         // satellite basemap no matter how similarly-coloured the
         // imagery underneath happens to be at that spot.
         var casingLayer = L.geoJSON(nonPointLayerFeatures, {
-          style: function () { return { color: '#ffffff', weight: 5, opacity: 0.9, fillOpacity: 0 }; },
+          style: function () { return { color: '#ffffff', weight: 5, opacity: 0.9 * layerOpacity, fillOpacity: 0 }; },
         }).addTo(map);
         allLayersGroup.addLayer(casingLayer);
+        casingLayers.push(casingLayer);
 
+        function styledFeatureStyle(f) {
+          var color = layerFeatureColor(f);
+          return { color: color, weight: 2.5, opacity: layerOpacity, fillColor: color, fillOpacity: isPolygonFeature(f) ? 0.45 * layerOpacity : 0 };
+        }
         var styledLayer = L.geoJSON(nonPointLayerFeatures, {
-          style: function (f) {
-            var color = layerFeatureColor(f);
-            return { color: color, weight: 2.5, opacity: 1, fillColor: color, fillOpacity: isPolygonFeature(f) ? 0.45 : 0 };
-          },
+          style: styledFeatureStyle,
           onEachFeature: function (f, lyr) {
             var meta = layersById[f.properties.layer_id];
             var name = meta ? meta.display_name : f.properties.layer;
@@ -203,10 +258,13 @@
           },
         }).addTo(map);
         allLayersGroup.addLayer(styledLayer);
+        styledLayerEntries.push({ layer: styledLayer, styleFn: styledFeatureStyle });
 
         var pointLayer = L.geoJSON(pointLayerFeatures, {
           pointToLayer: function (f, latlng) {
-            return L.marker(latlng, { icon: layerPointIcon(layerFeatureColor(f)) });
+            var marker = L.marker(latlng, { icon: layerPointIcon(layerFeatureColor(f)) });
+            marker.setOpacity(layerOpacity);
+            return marker;
           },
           onEachFeature: function (f, lyr) {
             var meta = layersById[f.properties.layer_id];
@@ -214,6 +272,7 @@
           },
         }).addTo(map);
         allLayersGroup.addLayer(pointLayer);
+        pointMarkerLayers.push(pointLayer);
 
         var pitLayer = L.geoJSON({ type: 'FeatureCollection', features: pitFeatures }, {
           pointToLayer: function (feature, latlng) {
@@ -238,6 +297,7 @@
       var bounds = allLayersGroup.getBounds();
       if (bounds.isValid()) map.fitBounds(bounds, { padding: [20, 20] });
     }
+    document.getElementById('download-geojson-btn').disabled = fetchedGeojsons.length === 0;
   });
 })();
 </script>

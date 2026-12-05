@@ -26,6 +26,7 @@ from flask import Flask, Response, flash, redirect, render_template, request, se
 
 from core.bulk_import import parse_and_import_workbook
 from core.dashboard import render_dashboard_fragments
+from core.drillhole_3d import COLOR_BY_CHOICES as DRILLHOLE_3D_COLOR_BY_CHOICES
 from core.drillhole_3d import build_drillhole_3d
 from core.geomodel_3d import (
     BLOCK_MODEL_COLOR_BY_CHOICES,
@@ -675,11 +676,15 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         else:
             selected_pits = []
 
+        color_by = request.args.get("color_by", "lithology")
+        if color_by not in DRILLHOLE_3D_COLOR_BY_CHOICES:
+            color_by = "lithology"
+
         fragment = None
         if selected_pits:
             import plotly.io as pio
 
-            fig = build_drillhole_3d(repo, selected_pits)
+            fig = build_drillhole_3d(repo, selected_pits, color_by=color_by)
             try:
                 wireframe = build_ore_zone_wireframe(repo, selected_pits)
                 if wireframe is not None:
@@ -699,6 +704,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             projects=projects, project=project,
             pits_in_project=pits_in_project, selected_pits=selected_pits,
             fragment=fragment, truncated=truncated, pit_limit=DRILLHOLE_3D_DEFAULT_PIT_LIMIT,
+            color_by=color_by, color_by_choices=DRILLHOLE_3D_COLOR_BY_CHOICES,
         )
 
     # ------------------------------------------------------------------

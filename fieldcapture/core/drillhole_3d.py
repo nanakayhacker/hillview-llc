@@ -39,6 +39,26 @@ from db.repository import Repository
 # second, divergent colour scheme just for this one chart.
 from core.dashboard import CATEGORICAL, _LAYOUT_DEFAULTS
 
+# Reuses the SAME discrete grade classes/colours as the live map
+# (webapp/templates/live_map.html) and the static GIS maps
+# (core/mapping.py's own generate_pit_grade_map/generate_resource_map),
+# rather than inventing a second, divergent grade palette (e.g. a
+# continuous scale) just for this one chart -- a grade value must look
+# the same colour everywhere in the app it's shown. core/mapping.py's
+# only module-level imports are dataclasses/pathlib/core.gis/core.models/
+# db.repository (confirmed Android-safe -- its geopandas/matplotlib/
+# rasterio imports are all lazy, inside function bodies), so importing
+# these three names here does not pull anything Desktop-only into this
+# cross-platform module.
+from core.mapping import DEFAULT_GRADE_BREAKS_G_M3, GRADE_CLASS_COLORS, classify_grades
+
+# Same "not yet assayed" grey as live_map.html's own notAssayedColor --
+# kept identical (not re-derived) so an un-assayed interval reads the
+# same regardless of which page shows it.
+NOT_ASSAYED_COLOR = "#9CA3AF"
+
+COLOR_BY_CHOICES: tuple[str, ...] = ("lithology", "grade")
+
 
 def _lithology_colors(lithologies: list[str]) -> dict[str, str]:
     """Fixed, sorted order -- never cycled past 8 distinct lithologies
@@ -94,32 +114,63 @@ def _pit_segments(repo: Repository, pit_id: str) -> list[DrillholeSegment]:
     return segments
 
 
-def build_drillhole_3d(repo: Repository, pit_ids: list[str]):
+def build_drillhole_3d(repo: Repository, pit_ids: list[str], color_by: str = "lithology"):
     """One figure, one or more pits (e.g. every pit in a selected
     project, or a hand-picked subset) -- each interval its own coloured
-    3D segment, lithology in the legend, grade/description/recovery
-    remarks on hover. Vertical exaggeration applied the same way, and
-    for the same real reason, as `core.dashboard.
+    3D segment, grade/description/recovery remarks always on hover
+    regardless of `color_by`. Vertical exaggeration applied the same
+    way, and for the same real reason, as `core.dashboard.
     build_significant_intercepts_3d`: a real alluvial pit is a few
     metres deep against a survey grid that can span hundreds of metres
     once more than one pit is shown -- the exaggeration factor is
     computed from the real data and disclosed in the axis title, never
-    silently hidden."""
+    silently hidden.
+
+    `color_by`: "lithology" (default, unchanged from before this
+    parameter existed) or "grade" -- the same discrete grade classes
+    this app already colours pits by everywhere else (see
+    COLOR_BY_CHOICES/DEFAULT_GRADE_BREAKS_G_M3 above). An unrecognised
+    value falls back to "lithology" rather than raising, matching this
+    app's existing convention for query-string-driven display toggles."""
     import plotly.graph_objects as go
+
+    if color_by not in COLOR_BY_CHOICES:
+        color_by = "lithology"
 
     all_segments: list[DrillholeSegment] = []
     for pit_id in pit_ids:
         all_segments.extend(_pit_segments(repo, pit_id))
 
-    colors = _lithology_colors([s.lithology for s in all_segments])
     fig = go.Figure()
-    shown_in_legend: set[str] = set()
     xs, ys, zs = [], [], []
-    for s in all_segments:
+
+    if color_by == "grade":
+        grades = [s.grade_g_m3 for s in all_segments if s.grade_g_m3 is not None]
+        class_idx, classes = classify_grades(grades, DEFAULT_GRADE_BREAKS_G_M3)
+        grade_class_by_segment: dict[int, int] = {}
+        i = 0
+        for seg_i, s in enumerate(all_segments):
+            if s.grade_g_m3 is not None:
+                grade_class_by_segment[seg_i] = class_idx[i]
+                i += 1
+
+        def segment_name_and_color(seg_i: int, s: DrillholeSegment) -> tuple[str, str]:
+            if seg_i not in grade_class_by_segment:
+                return "Not yet assayed", NOT_ASSAYED_COLOR
+            cls = classes[grade_class_by_segment[seg_i]]
+            return cls.label, cls.color
+    else:
+        lith_colors = _lithology_colors([s.lithology for s in all_segments])
+
+        def segment_name_and_color(seg_i: int, s: DrillholeSegment) -> tuple[str, str]:
+            return s.lithology, lith_colors.get(s.lithology, CATEGORICAL[-1])
+
+    shown_in_legend: set[str] = set()
+    for seg_i, s in enumerate(all_segments):
         xs += [s.x_from, s.x_to]
         ys += [s.y_from, s.y_to]
         zs += [s.z_from, s.z_to]
-        color = colors.get(s.lithology, CATEGORICAL[-1])
+        name, color = segment_name_and_color(seg_i, s)
         grade_text = f"{s.grade_g_m3:.3f} g/m³" if s.grade_g_m3 is not None else "not yet assayed"
         hover = (
             f"<b>{s.pit_id}</b> {s.lithology}<br>Grade: {grade_text}"
@@ -130,11 +181,11 @@ def build_drillhole_3d(repo: Repository, pit_ids: list[str]):
             go.Scatter3d(
                 x=[s.x_from, s.x_to], y=[s.y_from, s.y_to], z=[s.z_from, s.z_to],
                 mode="lines+markers", line=dict(color=color, width=14), marker=dict(size=3, color=color),
-                name=s.lithology, legendgroup=s.lithology, showlegend=s.lithology not in shown_in_legend,
+                name=name, legendgroup=name, showlegend=name not in shown_in_legend,
                 hovertemplate=hover + "<extra></extra>",
             )
         )
-        shown_in_legend.add(s.lithology)
+        shown_in_legend.add(name)
 
     horizontal_span = max((max(xs) - min(xs)) if xs else 0, (max(ys) - min(ys)) if ys else 0, 1.0)
     depth_span = max((max(zs) - min(zs)) if zs else 1.0, 1.0)
