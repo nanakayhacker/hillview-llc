@@ -25,6 +25,21 @@ def _load_launcher():
     return module
 
 
+def test_enable_downloads_turns_on_pywebviews_own_download_setting():
+    """Real bug report: report/export downloads silently did nothing in
+    the Windows app. Root cause, confirmed directly against the real
+    `webview` package: `webview.settings["ALLOW_DOWNLOADS"]` defaults to
+    False, so pywebview refuses every Content-Disposition: attachment
+    response instead of showing its native Save As dialog. This asserts
+    the fix against the real dependency, not a stand-in."""
+    launcher = _load_launcher()
+    import webview
+
+    webview.settings["ALLOW_DOWNLOADS"] = False  # the real, confirmed default
+    launcher._enable_downloads(webview)
+    assert webview.settings["ALLOW_DOWNLOADS"] is True
+
+
 def test_find_free_port_returns_a_bindable_port():
     launcher = _load_launcher()
     port = launcher._find_free_port()

@@ -43,12 +43,26 @@ inspection:**
   confirms the process survives and serves pages, not that the window
   visually renders the page correctly end-to-end; nobody has looked at
   the window with their own eyes yet.
+- `desktop/launcher.py`'s `_enable_downloads` turns on
+  `webview.settings["ALLOW_DOWNLOADS"]` before the window opens --
+  verified directly against the real `webview` package (it defaults to
+  `False`, confirmed in this sandbox by printing `webview.settings`; the
+  fix flips it and reads back `True`). Real bug report: without this,
+  every report/export download (a `Content-Disposition: attachment`
+  response -- Module 9's exports, every Geospatial MRE report and block
+  shapefile) is silently refused by pywebview instead of showing the
+  native Save As dialog a real browser tab would show.
 
 **Still NOT verified -- genuinely needs you, on your own machine:**
 - What the window actually looks like on screen, and whether it behaves
   correctly through real day-to-day use (navigating pages, uploading a
   GIS layer, generating a map, etc.) -- CI confirms the process runs and
   serves correctly, not that using it feels right.
+- That `ALLOW_DOWNLOADS` actually produces a real Save As dialog, and a
+  real file lands wherever you choose, on the real WebView2 backend --
+  confirmed only that the setting itself takes effect against the real
+  `webview` package, not that WebView2 honours it end-to-end on your
+  machine.
 - The exact `build_windows.bat` flow end-to-end on your own machine: its
   260-character path handling, whether Windows Defender/antivirus flags
   a fresh unsigned build (common for any small unsigned app -- see
