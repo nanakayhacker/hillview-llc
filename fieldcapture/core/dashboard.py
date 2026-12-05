@@ -453,6 +453,58 @@ def build_significant_intercepts_3d(repo: Repository, project: str, pit_ids: lis
     return fig
 
 
+def build_secondary_analyte_correlation(
+    repo: Repository, project: str, analyte: str, pit_ids: list[str] | None = None
+):
+    """Feature 12 -- a scatter of Au grade against one logged secondary
+    analyte's own grade, one point per significant intercept that has
+    BOTH values (an intercept with only one of the two contributes no
+    point -- never a fabricated pairing). Inspired, in plain-English
+    concept only, by GeoChem Explorer's own scatter-plot idea for
+    comparing two analytes; built directly from this app's own
+    `Repository.get_intercepts`/`get_secondary_intercepts` (Feature 1),
+    not a new grade formula.
+
+    An empty result (no project pit has logged this analyte yet, or
+    none of its intercepts overlap with an Au-bearing one) renders a
+    real, correctly-labelled empty chart -- never an error."""
+    import plotly.graph_objects as go
+
+    au_values: list[float] = []
+    secondary_values: list[float] = []
+    point_pit_ids: list[str] = []
+    for pit in _project_pits(repo, project, pit_ids):
+        intercepts = repo.get_intercepts(pit.pit_id)
+        secondary_by_analyte = repo.get_secondary_intercepts(pit.pit_id)
+        secondary_series = secondary_by_analyte.get(analyte)
+        if not secondary_series:
+            continue
+        for ic, secondary_grade in zip(intercepts, secondary_series):
+            if secondary_grade is None:
+                continue
+            au_values.append(ic.average_grade_g_m3)
+            secondary_values.append(secondary_grade)
+            point_pit_ids.append(pit.pit_id)
+
+    fig = go.Figure()
+    if au_values:
+        fig.add_trace(go.Scatter(
+            x=au_values, y=secondary_values, mode="markers",
+            marker=dict(color=CATEGORICAL[0], size=9, line=dict(color=SURFACE, width=1)),
+            text=point_pit_ids, hovertemplate="%{text}<br>Au %{x:.3f} g/m³<br>" + analyte + " %{y:.3f} g/m³<extra></extra>",
+        ))
+    fig.update_layout(
+        title=f"{project} -- Au vs {analyte} (per significant intercept)",
+        xaxis=dict(title="Au grade (g/m³)", gridcolor=GRIDLINE, zerolinecolor=BASELINE),
+        yaxis=dict(title=f"{analyte} grade (g/m³)", gridcolor=GRIDLINE, zerolinecolor=BASELINE),
+        showlegend=False,
+        **_LAYOUT_DEFAULTS,
+    )
+    if not au_values:
+        fig.update_layout(title=f"{project} -- Au vs {analyte}: no intercept has both grades logged yet")
+    return fig
+
+
 def render_dashboard_fragments(repo: Repository, project: str, pit_ids: list[str] | None = None) -> list[str]:
     """One HTML fragment per figure (`<div>` + its own inline script),
     `include_plotlyjs=False` on every one -- the page embedding these
@@ -477,6 +529,13 @@ def render_dashboard_fragments(repo: Repository, project: str, pit_ids: list[str
         build_team_spider(repo, project, pit_ids),
         build_washing_kpi_bar(repo, project, pit_ids),
         build_significant_intercepts_3d(repo, project, pit_ids),
+    ]
+    # Feature 12: one Au-vs-secondary-analyte correlation chart per
+    # analyte this project has actually logged -- never one for an
+    # analyte nobody has used, and never a selector UI to pick just one.
+    figures += [
+        build_secondary_analyte_correlation(repo, project, analyte, pit_ids)
+        for analyte in repo.list_project_analytes(project)
     ]
     return [
         pio.to_html(fig, include_plotlyjs=False, full_html=False, div_id=f"chart-{i}")

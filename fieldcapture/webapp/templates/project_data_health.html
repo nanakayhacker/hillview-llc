@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}{{ project_name }} -- Data Health{% endblock %}
+{% block content %}
+<h1>{{ icon('bar-chart', size=28) }} {{ project_name }} -- Data Health</h1>
+<p class="muted">A field-QA summary over data already in this project -- not a re-check of what every interval save
+  already guarantees (chaining, Total Depth, negative values), only workflow status this app has no other single
+  place to show: pits still mid-logging, intervals still awaiting an assay result, missing headpan counts, and a
+  pit whose own comments disagree with what its logged data actually shows.</p>
+
+<div class="card">
+  <table>
+    <tr><td>Pits in this project</td><td>{{ health.n_pits }}</td></tr>
+    <tr><td>Pits still mid-logging (fewer intervals than planned)</td><td>{{ health.n_incomplete_pits }}</td></tr>
+    <tr><td>Intervals awaiting an assay result</td><td>{{ health.n_pending_assay_intervals }} (across {{ health.n_pending_assay_pits }} pits)</td></tr>
+    <tr><td>ORE intervals missing a headpan count</td><td>{{ health.n_missing_headpan_intervals }}</td></tr>
+    <tr><td>Pits whose comments disagree with their own logged data</td><td>{{ health.n_status_mismatch_pits }}</td></tr>
+  </table>
+</div>
+
+<div class="card">
+  <h3>Issues</h3>
+  {% if health.issues %}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Pit</th><th>Kind</th><th>Detail</th></tr>
+    {% for issue in health.issues %}
+    <tr>
+      <td><a href="{{ url_for('pit_detail', pit_id=issue.pit_id) }}">{{ issue.pit_id }}</a></td>
+      <td>{{ issue.kind }}</td>
+      <td>{{ issue.message }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">No issues found -- every pit's own logged data is internally consistent.</p>
+  {% endif %}
+</div>
+
+<a href="{{ url_for('projects_page') }}">&larr; back to Projects</a>
+{% endblock %}

@@ -15,13 +15,25 @@ already exist rather than inventing a third:
   against any uploaded `GisLayer` -- Desktop-only).
 
 This module itself stays Android-safe: only `filter_pits`'s own
-`shape_kind == "gis_layer"` branch lazily imports `core.mre_geospatial`
-(which in turn lazily imports shapely), exactly the same guard every
-other Desktop-only code path in this app already uses. Calling it with
-`shape_kind="gis_layer"` on Android (or any build without the GIS
-stack installed) raises the same `ImportError` `core.mre_geospatial`
-itself would -- callers handle it the same way every other geopandas-
-dependent route already does (`webapp.app._import_error_message`).
+`shape_kind == "gis_layer"` and `shape_kind == "shell"` branches lazily
+import `core.mre_geospatial`/shapely, exactly the same guard every
+other Desktop-only code path in this app already uses. Calling either
+on Android (or any build without the GIS stack installed) raises the
+same `ImportError` `core.mre_geospatial` itself would -- callers
+handle it the same way every other geopandas-dependent route already
+does (`webapp.app._import_error_message`).
+
+`shape_kind == "shell"` (Feature 6) closes a gap named explicitly in
+GeoChem Explorer's own v0.3.8 release notes -- "the Range Filter can
+count only what lies inside a pit shell or wireframe" -- which this
+app's own Feature 3 (the shape/grade filter itself) did not yet cover:
+until now a filter could only scope to a Block or a GIS boundary
+layer, never to one of this app's own Feature 2 pit shells
+(`core.mre_geospatial.build_target_shells`). A shell's own block
+coordinates are already in the target's project survey CRS (the same
+CRS a pit's own easting/northing is recorded in -- see
+`core.mre_geospatial.estimate_target`), so no reprojection is needed
+here, unlike the `gis_layer` branch.
 """
 from __future__ import annotations
 
@@ -32,8 +44,8 @@ from typing import Literal
 from core.models import PitHeader
 from db.repository import Repository
 
-ShapeKind = Literal["none", "block", "gis_layer"]
-SHAPE_KINDS: tuple[ShapeKind, ...] = ("none", "block", "gis_layer")
+ShapeKind = Literal["none", "block", "gis_layer", "shell"]
+SHAPE_KINDS: tuple[ShapeKind, ...] = ("none", "block", "gis_layer", "shell")
 
 
 @dataclass(frozen=True)
@@ -87,6 +99,20 @@ def filter_pits(
             return []
         allowed = {p.pit_id for p in pits_in_boundary(repo, project, layer, layers_dir)}
         pits = [p for p in pits if p.pit_id in allowed]
+    elif f.shape_kind == "shell" and f.shape_id:
+        from shapely.geometry import Point
+
+        from core.mre_geospatial import build_target_shells
+
+        shell_config = repo.get_mre_target_shell(int(f.shape_id))
+        target = repo.get_mre_target(shell_config.target_id) if shell_config is not None else None
+        if shell_config is None or target is None:
+            return []
+        shells = build_target_shells(repo, target, [shell_config])
+        if not shells:
+            return []  # no qualifying blocks at this cutoff -- an honest empty result, not a fabricated one
+        geometry = shells[0].geometry
+        pits = [p for p in pits if geometry.contains(Point(p.easting, p.northing))]
     # shape_kind == "none" (the default): no shape narrowing at all.
 
     if f.grade_min is not None or f.grade_max is not None:

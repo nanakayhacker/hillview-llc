@@ -102,7 +102,7 @@ def test_filter_pits_combines_date_shape_and_grade_filters(repo):
 gpd = pytest.importorskip("geopandas")
 from shapely.geometry import Polygon  # noqa: E402
 
-from core.models import GisLayer  # noqa: E402
+from core.models import GisLayer, MreTarget  # noqa: E402
 
 GIS_EPSG = 32621
 GIS_BOUNDARY = Polygon([(500000, 6000000), (500100, 6000000), (500100, 6000100), (500000, 6000100)])
@@ -135,4 +135,52 @@ def test_filter_pits_gis_layer_with_no_layers_dir_returns_nothing_not_an_error(r
     layer_id = repo.add_gis_layer(layer)
 
     kept = filter_pits(repo, "FL", AnalyticsFilter(shape_kind="gis_layer", shape_id=str(layer_id)), layers_dir=None)
+    assert kept == []
+
+
+def _target_with_shell(repo, tmp_path, cutoff_g_m3=0.1):
+    layer = _boundary_layer(tmp_path)
+    layer_id = repo.add_gis_layer(layer)
+    repo.create_mre_target(MreTarget(
+        target_id="TGT1", project="FL", boundary_layer_id=layer_id,
+        dilution_pct=10.0, specific_gravity=1.35, created_at=dt.datetime.now(),
+    ))
+    repo.add_mre_target_shell("TGT1", cutoff_g_m3=cutoff_g_m3, colour_hex="#ffcc00", label="Low grade")
+    return repo.list_mre_target_shells("TGT1")[0].id
+
+
+def test_filter_pits_shell_narrows_to_pits_inside_the_shells_own_geometry(repo, tmp_path, monkeypatch):
+    """Feature 6 -- `build_target_shells` itself is already fully tested
+    in tests/test_mre_shells.py; this only checks `filter_pits`'s own
+    plumbing (shell id -> target -> live geometry -> point-in-polygon
+    against real pit coordinates), so the dissolve itself is stubbed
+    with a known box."""
+    from core.mre_geospatial import ShellResult
+    from shapely.geometry import box
+
+    _pit(repo, "FL001", 50, 50, dt.date(2026, 1, 1))     # inside the stubbed shell box
+    _pit(repo, "FL002", 5000, 5000, dt.date(2026, 1, 1))  # well outside it
+    shell_id = _target_with_shell(repo, tmp_path)
+
+    fake_shell = ShellResult(
+        cutoff_g_m3=0.1, label="Low grade", colour_hex="#ffcc00",
+        geometry=box(0, 0, 100, 100), floor_rl=90.0, n_blocks=4, tonnage_t=100.0, avg_grade_g_m3=0.2,
+    )
+    monkeypatch.setattr("core.mre_geospatial.build_target_shells", lambda repo, target, shells_config: [fake_shell])
+
+    kept = filter_pits(repo, "FL", AnalyticsFilter(shape_kind="shell", shape_id=str(shell_id)))
+    assert [p.pit_id for p in kept] == ["FL001"]
+
+
+def test_filter_pits_shell_with_no_qualifying_blocks_returns_nothing_not_an_error(repo, tmp_path, monkeypatch):
+    _pit(repo, "FL001", 50, 50, dt.date(2026, 1, 1))
+    shell_id = _target_with_shell(repo, tmp_path)
+    monkeypatch.setattr("core.mre_geospatial.build_target_shells", lambda repo, target, shells_config: [])
+
+    kept = filter_pits(repo, "FL", AnalyticsFilter(shape_kind="shell", shape_id=str(shell_id)))
+    assert kept == []
+
+
+def test_filter_pits_unknown_shell_id_returns_nothing_not_an_error(repo):
+    kept = filter_pits(repo, "FL", AnalyticsFilter(shape_kind="shell", shape_id="99999"))
     assert kept == []

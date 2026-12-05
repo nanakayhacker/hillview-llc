@@ -1198,6 +1198,16 @@ class Repository:
         self.conn.commit()
 
     @_locked
+    def get_mre_target_shell(self, shell_id: int) -> MreTargetShell | None:
+        row = self.conn.execute("SELECT * FROM mre_target_shells WHERE id = ?", (shell_id,)).fetchone()
+        if row is None:
+            return None
+        return MreTargetShell(
+            id=row["id"], target_id=row["target_id"], cutoff_g_m3=row["cutoff_g_m3"],
+            colour_hex=row["colour_hex"], label=row["label"],
+        )
+
+    @_locked
     def list_mre_target_shells(self, target_id: str) -> list[MreTargetShell]:
         rows = self.conn.execute(
             "SELECT * FROM mre_target_shells WHERE target_id = ? ORDER BY cutoff_g_m3", (target_id,)
@@ -1366,6 +1376,57 @@ class Repository:
             (project, f"%{query}%"),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Feature 8: named, reusable Analytics shape/grade/date filters
+    # ("Subsets"). `f` is a `core.filtering.AnalyticsFilter` -- duck-
+    # typed here (never imported) since `core.filtering` itself already
+    # imports `Repository`, and importing it back here would be
+    # circular. Stores the filter's own conditions, not a frozen pit-ID
+    # list, so a saved subset still reflects pits logged after it was
+    # saved.
+    # ------------------------------------------------------------------
+
+    @_locked
+    def save_analytics_filter(self, project: str, name: str, f) -> int:
+        self.conn.execute(
+            """INSERT INTO analytics_saved_filters
+                   (project, name, date_from, date_to, shape_kind, shape_id, grade_min, grade_max, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(project, name) DO UPDATE SET
+                   date_from = excluded.date_from, date_to = excluded.date_to,
+                   shape_kind = excluded.shape_kind, shape_id = excluded.shape_id,
+                   grade_min = excluded.grade_min, grade_max = excluded.grade_max""",
+            (
+                project, name,
+                f.date_from.isoformat() if f.date_from else None,
+                f.date_to.isoformat() if f.date_to else None,
+                f.shape_kind, f.shape_id, f.grade_min, f.grade_max,
+                dt.datetime.now().isoformat(),
+            ),
+        )
+        self.conn.commit()
+        row = self.conn.execute(
+            "SELECT id FROM analytics_saved_filters WHERE project = ? AND name = ?", (project, name)
+        ).fetchone()
+        return row["id"]
+
+    @_locked
+    def get_analytics_filter(self, filter_id: int) -> dict | None:
+        row = self.conn.execute("SELECT * FROM analytics_saved_filters WHERE id = ?", (filter_id,)).fetchone()
+        return None if row is None else dict(row)
+
+    @_locked
+    def list_analytics_filters(self, project: str) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM analytics_saved_filters WHERE project = ? ORDER BY name", (project,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    @_locked
+    def delete_analytics_filter(self, filter_id: int) -> None:
+        self.conn.execute("DELETE FROM analytics_saved_filters WHERE id = ?", (filter_id,))
+        self.conn.commit()
 
 
 def _row_to_gis_layer(row: sqlite3.Row) -> GisLayer:

@@ -34,6 +34,8 @@ from core.ai_assistant import (
     run_conversation_turn,
 )
 from core.bulk_import import parse_and_import_workbook
+from core.data_health import compute_project_data_health
+from core.pit_comparison import build_pit_comparison, build_pit_comparison_figure
 from core.dashboard import render_dashboard_fragments
 from core.drillhole_3d import COLOR_BY_CHOICES as DRILLHOLE_3D_COLOR_BY_CHOICES
 from core.drillhole_3d import build_drillhole_3d
@@ -160,14 +162,22 @@ def _import_error_message(feature: str, exc: Exception) -> str:
     )
 
 
-def _parse_analytics_filter(date_from: dt.date | None, date_to: dt.date | None) -> tuple[AnalyticsFilter, str | None]:
-    """Shared by analytics_page/analytics_export_csv -- the same
-    whitelist-and-silently-fall-back style this app's other query-
-    string-driven toggles already use, except for grade_min/grade_max,
-    where a malformed value is reported back as a flash message rather
-    than silently ignored (a geologist who mistypes a grade bound
-    should see that it didn't apply, not quietly get the unfiltered
-    chart set with no explanation).
+def _parse_analytics_filter(
+    date_from: dt.date | None, date_to: dt.date | None, source=None
+) -> tuple[AnalyticsFilter, str | None]:
+    """Shared by analytics_page/analytics_export_csv/analytics_save_filter
+    -- the same whitelist-and-silently-fall-back style this app's other
+    query-string-driven toggles already use, except for grade_min/
+    grade_max, where a malformed value is reported back as a flash
+    message rather than silently ignored (a geologist who mistypes a
+    grade bound should see that it didn't apply, not quietly get the
+    unfiltered chart set with no explanation).
+
+    `source` defaults to `request.args` (the page's own query string);
+    `analytics_save_filter` passes `request.form` instead, since "save
+    the filter I'm currently looking at" is a POST carrying the exact
+    same shape/grade_min/grade_max encoding as hidden fields, not a new
+    one.
 
     The query string carries shape_kind and shape_id combined into one
     `shape=<kind>:<id>` value (e.g. `block:B1`, `gis_layer:3`, `none:`)
@@ -176,7 +186,8 @@ def _parse_analytics_filter(date_from: dt.date | None, date_to: dt.date | None) 
     layer's own encoding, letting the template offer ONE auto-submitting
     select for "which shape to scope to", the same one-control-one-concept
     pattern every other filter on this page already follows."""
-    raw_shape = request.args.get("shape", "none:")
+    source = source if source is not None else request.args
+    raw_shape = source.get("shape", "none:")
     shape_kind, _, shape_id = raw_shape.partition(":")
     if shape_kind not in SHAPE_KINDS:
         shape_kind = "none"
@@ -186,7 +197,7 @@ def _parse_analytics_filter(date_from: dt.date | None, date_to: dt.date | None) 
 
     error = None
     grade_min = grade_max = None
-    raw_min, raw_max = request.args.get("grade_min"), request.args.get("grade_max")
+    raw_min, raw_max = source.get("grade_min"), source.get("grade_max")
     try:
         if raw_min:
             grade_min = float(raw_min)
@@ -820,6 +831,21 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         flash("Action cancelled.", "success")
         return redirect(url_for("project_assistant", project_name=conversation["project"], conversation=plan["conversation_id"]))
 
+    @app.route("/projects/<project_name>/data-health")
+    def project_data_health(project_name: str):
+        """Feature 7: a consolidated field-QA summary -- no new schema,
+        no new write path, purely a read over data `save_interval`'s own
+        cascade already keeps internally consistent. See
+        core/data_health.py's own module docstring for why this is
+        deliberately not a re-check of what that cascade already
+        guarantees (interval chaining, Total Depth, negative values)."""
+        if project_name not in [r["name"] for r in repo.list_projects()]:
+            flash(f"No such project {project_name!r}.", "error")
+            return redirect(url_for("projects_page"))
+
+        health = compute_project_data_health(repo, project_name)
+        return render_template("project_data_health.html", project_name=project_name, health=health)
+
     @app.route("/projects")
     def projects_page():
         projects = repo.list_projects()
@@ -1144,6 +1170,32 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             depth_issues=depth_issues,
             intercepts=intercepts,
             summary=summary,
+        )
+
+    @app.route("/pits/compare")
+    def pit_compare():
+        """Feature 10: side-by-side pit comparison -- pick two or more
+        pits and see their own interval logs/grades together on a
+        shared depth scale, the way GeoChem Explorer's own "Hole
+        Comparison" modal is described in its user guide. Fewer than
+        two pits picked (the default, nothing selected yet) is an
+        honest "pick some pits" state, not an error."""
+        project = _current_project()
+        all_pit_ids = sorted(p.pit_id for p in repo.list_pits() if p.project == project) if project else []
+        selected = [pid for pid in request.args.getlist("pit") if pid in all_pit_ids]
+
+        columns = build_pit_comparison(repo, selected) if len(selected) >= 2 else []
+        fragment = None
+        if columns:
+            import plotly.io as pio
+
+            fig = build_pit_comparison_figure(columns)
+            fragment = pio.to_html(fig, include_plotlyjs=False, full_html=False, div_id="pit-compare-chart")
+
+        return render_template(
+            "pit_compare.html",
+            projects=[r["name"] for r in repo.list_projects()], project=project,
+            all_pit_ids=all_pit_ids, selected=selected, columns=columns, fragment=fragment,
         )
 
     @app.route("/pits/<pit_id>/edit", methods=["GET", "POST"])
@@ -1833,6 +1885,20 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             if layer.geometry_type in ("Polygon", "MultiPolygon")
         ]
 
+    def _project_shells(project: str) -> list[dict]:
+        """Feature 6: every configured pit shell across this project's
+        own Module 4B targets, offered in the Analytics shape filter's
+        dropdown alongside Blocks and GIS boundary layers. Returns
+        plain dicts (not `MreTargetShell`s) since the template also
+        needs each shell's own `target_id` for a readable label, which
+        the dataclass itself does carry but a flatter shape is simpler
+        to render."""
+        shells = []
+        for target in repo.list_mre_targets(project):
+            for shell in repo.list_mre_target_shells(target.target_id):
+                shells.append({"id": shell.id, "target_id": target.target_id, "label": shell.label, "cutoff_g_m3": shell.cutoff_g_m3})
+        return shells
+
     def _suggested_epsg(project: str) -> int | None:
         """Module 6's CRS-detection agent: KNOWN_PROJECT_EPSG by name
         first (the two real, hand-confirmed projects), else
@@ -2209,6 +2275,30 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             drill_label = f"{date_from.isoformat()} to {date_to.isoformat()}"
 
         analytics_filter, shape_filter_error = _parse_analytics_filter(date_from, date_to)
+
+        # Feature 8: a saved subset's own stored conditions replace the
+        # page's own date/shape/grade query args wholesale when chosen
+        # -- the same "pick a saved filter, the whole filter changes"
+        # behaviour GeoChem Explorer's own Saved Filters/date phases
+        # have, not a partial merge with whatever was already in the URL.
+        saved_filter_id = request.args.get("saved_filter", type=int)
+        if saved_filter_id is not None:
+            saved_row = repo.get_analytics_filter(saved_filter_id)
+            if saved_row is not None and saved_row["project"] == project:
+                analytics_filter = AnalyticsFilter(
+                    date_from=dt.date.fromisoformat(saved_row["date_from"]) if saved_row["date_from"] else None,
+                    date_to=dt.date.fromisoformat(saved_row["date_to"]) if saved_row["date_to"] else None,
+                    shape_kind=saved_row["shape_kind"], shape_id=saved_row["shape_id"],
+                    grade_min=saved_row["grade_min"], grade_max=saved_row["grade_max"],
+                )
+                date_from, date_to = analytics_filter.date_from, analytics_filter.date_to
+                drill_label = (
+                    f"{date_from.isoformat()} to {date_to.isoformat()} (subset: {saved_row['name']!r})"
+                    if date_from and date_to else f"subset: {saved_row['name']!r}"
+                )
+            else:
+                flash("That saved filter no longer exists.", "error")
+
         pit_ids = None
         if project:
             try:
@@ -2243,10 +2333,10 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             filter_query_args["grade_max"] = analytics_filter.grade_max
 
         csv_link_args = dict(filter_query_args)
-        if request.args.get("from"):
-            csv_link_args["from"] = request.args["from"]
-        if request.args.get("to"):
-            csv_link_args["to"] = request.args["to"]
+        if date_from:
+            csv_link_args["from"] = date_from.isoformat()
+        if date_to:
+            csv_link_args["to"] = date_to.isoformat()
 
         next_finer = NEXT_FINER[granularity]
         drill_urls: dict[str, str] = {}
@@ -2270,8 +2360,48 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             grade_min=analytics_filter.grade_min, grade_max=analytics_filter.grade_max,
             project_blocks=_project_blocks(project) if project else [],
             project_polygon_layers=_project_polygon_layers(project) if project else [],
+            project_shells=_project_shells(project) if project else [],
+            saved_filters=repo.list_analytics_filters(project) if project else [],
+            saved_filter_id=saved_filter_id,
+            filter_from=date_from.isoformat() if date_from else "", filter_to=date_to.isoformat() if date_to else "",
             filter_query_args=filter_query_args, csv_link_args=csv_link_args,
         )
+
+    @app.route("/projects/<project_name>/analytics/filters", methods=["POST"])
+    def analytics_save_filter(project_name: str):
+        """Feature 8: names and saves the filter the geologist is
+        currently looking at, as hidden fields on its own small form --
+        the exact same shape/grade_min/grade_max encoding the page's own
+        query string already uses, carried here as POST form fields
+        instead so saving never re-triggers the page's own GET (and
+        therefore never risks resetting anything the first "whitelist-
+        and-silently-fall-back" parse would otherwise clear)."""
+        name = request.form.get("name", "").strip()
+        if not name:
+            flash("A name is required to save a filter.", "error")
+            return redirect(url_for("analytics_page", project=project_name))
+
+        date_from = date_to = None
+        try:
+            if request.form.get("from"):
+                date_from = dt.date.fromisoformat(request.form["from"])
+            if request.form.get("to"):
+                date_to = dt.date.fromisoformat(request.form["to"])
+        except ValueError:
+            date_from = date_to = None
+
+        f, error = _parse_analytics_filter(date_from, date_to, source=request.form)
+        if error:
+            flash(error, "error")
+        repo.save_analytics_filter(project_name, name, f)
+        flash(f"Saved the current filter as {name!r}.", "success")
+        return redirect(url_for("analytics_page", project=project_name))
+
+    @app.route("/projects/<project_name>/analytics/filters/<int:filter_id>/delete", methods=["POST"])
+    def analytics_delete_filter(project_name: str, filter_id: int):
+        repo.delete_analytics_filter(filter_id)
+        flash("Removed the saved filter.", "success")
+        return redirect(url_for("analytics_page", project=project_name))
 
     @app.route("/analytics/export.csv")
     def analytics_export_csv():

@@ -138,6 +138,36 @@ def test_live_map_page_and_geojson_with_real_data(app_and_client):
     assert feature["properties"]["pit_id"] == "PRN001"
 
 
+def test_live_map_page_offers_a_satellite_plain_basemap_toggle(app_and_client):
+    """Feature 9 -- previously satellite imagery was the live map's only,
+    always-on basemap; this adds an on/off toggle to a plain (CARTO)
+    basemap, matching GeoChem Explorer's own "satellite toggle" framing."""
+    app, client = app_and_client
+    _seed_real_pit(app)
+    app.repo.set_project_epsg_code("Puruni 3 Blocks", 32621)
+
+    resp = client.get("/map?project=Puruni 3 Blocks")
+    assert resp.status_code == 200
+    text = resp.get_data(as_text=True)
+    assert 'id="basemap-toggle"' in text
+    assert "basemaps.cartocdn.com" in text
+    assert "mt1.google.com" in text  # satellite stays the default layer
+
+
+def test_live_map_page_offers_a_distance_measuring_tool(app_and_client):
+    """Feature 11 -- a simple click-to-measure ruler on the live map."""
+    app, client = app_and_client
+    _seed_real_pit(app)
+    app.repo.set_project_epsg_code("Puruni 3 Blocks", 32621)
+
+    resp = client.get("/map?project=Puruni 3 Blocks")
+    assert resp.status_code == 200
+    text = resp.get_data(as_text=True)
+    assert 'id="measure-toggle-btn"' in text
+    assert 'id="measure-clear-btn"' in text
+    assert "distanceTo" in text  # real geodesic distance, not a flat-plane approximation
+
+
 def test_live_map_geojson_includes_every_layer_purpose_with_attribute_symbology(app_and_client, tmp_path):
     """Real bug, reported directly: only `purpose='boundary'` layers
     ever reached the live map -- a geology/contour/block/other layer a

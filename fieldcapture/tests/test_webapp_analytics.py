@@ -7,6 +7,8 @@ webapp tests already hold themselves to.
 import datetime as dt
 import re
 
+import pytest
+
 from core.models import IntervalInput, PitHeader
 from webapp.app import create_app
 
@@ -112,6 +114,96 @@ def test_analytics_page_shape_filter_narrows_the_period_table_to_just_that_block
         int(n) for n in re.findall(r"<td>(\d+)</td>", text.split("period-by-period")[1].split("Pivot table")[0])
     )
     assert total_pits_logged == 1  # DT001 only -- DT002/DT003 are not in block B1
+
+
+def test_analytics_page_offers_a_shape_filter_scoped_to_a_pit_shell(monkeypatch):
+    """Feature 6 -- the Range Filter can scope to one of this project's
+    own pit shells, closing the gap named in GeoChem Explorer's own
+    v0.3.8 release notes. `build_target_shells` itself is stubbed; it
+    is already fully tested elsewhere (tests/test_mre_shells.py)."""
+    import datetime as _dt
+
+    pytest.importorskip("geopandas")
+    from core.models import GisLayer, MreTarget
+    from core.mre_geospatial import ShellResult
+    from shapely.geometry import box
+
+    app, c = _client()
+    _seed(app)
+    app.repo.set_project_epsg_code("Drill Test", 32621)
+    layer_id = app.repo.add_gis_layer(GisLayer(
+        id=None, project="Drill Test", purpose="block", kind="vector",
+        file_path="dummy.shp", display_name="Dummy boundary", epsg_code=32621,
+        geometry_type="Polygon", uploaded_at=_dt.datetime.now(),
+    ))
+    app.repo.create_mre_target(MreTarget(
+        target_id="TGT1", project="Drill Test", boundary_layer_id=layer_id,
+        dilution_pct=10.0, specific_gravity=1.35, created_at=_dt.datetime.now(),
+    ))
+    app.repo.add_mre_target_shell("TGT1", cutoff_g_m3=0.1, colour_hex="#ffcc00", label="Low grade")
+    shell_id = app.repo.list_mre_target_shells("TGT1")[0].id
+
+    resp = c.get("/analytics?project=Drill Test&granularity=month")
+    assert resp.status_code == 200
+    text = resp.get_data(as_text=True)
+    assert "TGT1: Low grade" in text
+
+    fake_shell = ShellResult(
+        cutoff_g_m3=0.1, label="Low grade", colour_hex="#ffcc00",
+        geometry=box(0, 0, 10, 10), floor_rl=90.0, n_blocks=1, tonnage_t=10.0, avg_grade_g_m3=0.1,
+    )
+    monkeypatch.setattr("core.mre_geospatial.build_target_shells", lambda repo, target, shells_config: [fake_shell])
+
+    resp = c.get(f"/analytics?project=Drill Test&granularity=month&shape=shell:{shell_id}")
+    assert resp.status_code == 200
+    text = resp.get_data(as_text=True)
+    total_pits_logged = sum(
+        int(n) for n in re.findall(r"<td>(\d+)</td>", text.split("period-by-period")[1].split("Pivot table")[0])
+    )
+    assert total_pits_logged == 3  # every seeded pit sits at (1.0, 1.0), inside the stubbed box
+
+
+def test_analytics_save_load_and_delete_a_subset_through_http():
+    """Feature 8 -- a named, reusable filter: save the current shape/
+    grade filter, confirm it narrows the period table the same way
+    loading it back via ?saved_filter=<id> does, then remove it."""
+    from core.models import Block
+
+    app, c = _client()
+    _seed(app)
+    app.repo.create_block(Block(block_id="B1", target_name=None, area_sqm=1.0, density_t_m3=1.0, pit_ids=["DT001"]))
+
+    resp = c.post(
+        "/projects/Drill Test/analytics/filters",
+        data={"name": "Just B1", "shape": "block:B1", "grade_min": "", "grade_max": "", "from": "", "to": ""},
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+    assert "Just B1" in resp.get_data(as_text=True)
+
+    filters = app.repo.list_analytics_filters("Drill Test")
+    assert len(filters) == 1
+    filter_id = filters[0]["id"]
+
+    resp = c.get(f"/analytics?project=Drill Test&granularity=month&saved_filter={filter_id}")
+    assert resp.status_code == 200
+    text = resp.get_data(as_text=True)
+    total_pits_logged = sum(
+        int(n) for n in re.findall(r"<td>(\d+)</td>", text.split("period-by-period")[1].split("Pivot table")[0])
+    )
+    assert total_pits_logged == 1  # DT001 only, same as loading shape=block:B1 directly
+
+    resp = c.post(f"/projects/Drill Test/analytics/filters/{filter_id}/delete", follow_redirects=True)
+    assert resp.status_code == 200
+    assert app.repo.list_analytics_filters("Drill Test") == []
+
+
+def test_analytics_loading_an_unknown_saved_filter_falls_back_instead_of_500ing():
+    app, c = _client()
+    _seed(app)
+    resp = c.get("/analytics?project=Drill Test&granularity=month&saved_filter=99999")
+    assert resp.status_code == 200
+    assert b"no longer exists" in resp.data
 
 
 def test_analytics_page_grade_filter_excludes_pits_outside_the_range():
