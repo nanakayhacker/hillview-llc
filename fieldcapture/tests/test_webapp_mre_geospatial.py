@@ -111,6 +111,55 @@ def test_full_geospatial_mre_workflow_through_http(app_and_client, tmp_path):
     assert resp.data[:5] == b"%PDF-"
 
 
+def test_mre_target_report_always_regenerates_the_map_image_never_a_stale_one(app_and_client, tmp_path, monkeypatch):
+    """Real bug: the report route used to reuse whatever map.jpg already
+    sat on disk from an earlier run (`if not map_path.exists(): ...`),
+    so a target re-estimated after its first report kept embedding the
+    FIRST run's own stale map in every later PDF/DOCX -- out of step
+    with that same report's own current block table. The standalone
+    /map.jpg route never had this bug (it always regenerates); this
+    confirms the report route now matches it exactly."""
+    import webapp.app as app_module
+
+    app, client = app_and_client
+    _seed_pits_and_crs(app)
+    zip_buf = _zipped_shapefile(tmp_path, "target_boundary", BOUNDARY)
+    client.post(
+        "/gis/upload",
+        data={"project": "Puruni 3 Blocks", "purpose": "block", "file": (zip_buf, "target_boundary.zip")},
+        content_type="multipart/form-data",
+    )
+    layer = app.repo.list_gis_layers("Puruni 3 Blocks", purpose="block")[0]
+    client.post("/mre-targets/new", data={
+        "project": "Puruni 3 Blocks", "target_id": "TGT1", "boundary_layer_id": str(layer.id),
+        "dilution_pct": "10", "specific_gravity": "1.35",
+    })
+    client.post("/mre-targets/TGT1/estimate")
+
+    calls = []
+    real_generate = app_module.generate_target_resource_map
+
+    def counting_generate(*args, **kwargs):
+        calls.append(1)
+        return real_generate(*args, **kwargs)
+
+    monkeypatch.setattr(app_module, "generate_target_resource_map", counting_generate)
+
+    resp = client.get("/mre-targets/TGT1/report.pdf")
+    assert resp.status_code == 200
+    assert len(calls) == 1
+
+    # A second report request -- with the map.jpg from the first request
+    # still sitting on disk -- must regenerate again, not reuse it.
+    resp = client.get("/mre-targets/TGT1/report.docx")
+    assert resp.status_code == 200
+    assert len(calls) == 2
+
+    resp = client.get("/mre-targets/TGT1/report.pdf")
+    assert resp.status_code == 200
+    assert len(calls) == 3
+
+
 def test_mre_target_new_shows_prompt_when_no_boundary_layer_uploaded(app_and_client):
     app, client = app_and_client
     app.repo.add_project("Puruni 3 Blocks", "PRN")
