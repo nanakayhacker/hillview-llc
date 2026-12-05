@@ -15,6 +15,8 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
+
 LAUNCHER_PATH = Path(__file__).resolve().parent.parent / "desktop" / "launcher.py"
 
 
@@ -31,9 +33,14 @@ def test_enable_downloads_turns_on_pywebviews_own_download_setting():
     `webview` package: `webview.settings["ALLOW_DOWNLOADS"]` defaults to
     False, so pywebview refuses every Content-Disposition: attachment
     response instead of showing its native Save As dialog. This asserts
-    the fix against the real dependency, not a stand-in."""
+    the fix against the real dependency, not a stand-in.
+
+    `pywebview` is `win32`-only in requirements.txt (see its own comment),
+    so this skips rather than fails on the Linux/macOS CI jobs where it's
+    never installed -- the Windows CI job (windows-build.yml) still runs
+    it for real."""
+    webview = pytest.importorskip("webview")
     launcher = _load_launcher()
-    import webview
 
     webview.settings["ALLOW_DOWNLOADS"] = False  # the real, confirmed default
     launcher._enable_downloads(webview)
