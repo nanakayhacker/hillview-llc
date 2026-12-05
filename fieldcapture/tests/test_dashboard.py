@@ -179,3 +179,40 @@ def test_cumulative_pits_trend_is_monotonically_non_decreasing(repo):
     values = list(fig.data[0].y)
     assert values == [1, 2, 3]
     assert values == sorted(values)
+
+
+def test_pit_ids_none_is_unchanged_from_before_the_parameter_existed(repo):
+    """Regression guard for the Feature 3 refactor: every build_* function's
+    new `pit_ids` parameter must default to the exact same unfiltered
+    behaviour as calling with no third argument at all."""
+    _seed(repo, "PRN001", "Alice", 0, "GRAVEL", 0.5)
+    _seed(repo, "PRN002", "Bob", 1, "GRAVEL", 0.3)
+    assert build_lithology_donut(repo, "Puruni 3 Blocks").data[0].values == \
+        build_lithology_donut(repo, "Puruni 3 Blocks", None).data[0].values
+    assert build_zone_donut(repo, "Puruni 3 Blocks").data[0].values == \
+        build_zone_donut(repo, "Puruni 3 Blocks", pit_ids=None).data[0].values
+    assert list(build_team_spider(repo, "Puruni 3 Blocks").data[0].r) == \
+        list(build_team_spider(repo, "Puruni 3 Blocks", pit_ids=None).data[0].r)
+    assert render_dashboard_fragments(repo, "Puruni 3 Blocks") == \
+        render_dashboard_fragments(repo, "Puruni 3 Blocks", pit_ids=None)
+
+
+def test_pit_ids_narrows_every_chart_to_just_that_subset(repo):
+    """One representative chart per underlying aggregation path
+    (_project_pits directly, and _team_metrics) -- a pit left out of
+    `pit_ids` must not contribute to the figure at all."""
+    _seed(repo, "PRN001", "Alice", 0, "GRAVEL", 0.5)
+    _seed(repo, "PRN002", "Bob", 1, "QUARTZ", 0.3)
+
+    fig = build_lithology_donut(repo, "Puruni 3 Blocks", pit_ids=["PRN001"])
+    labels = set(fig.data[0].labels)
+    assert "GRAVEL" in labels and "QUARTZ" not in labels
+
+    fig = build_pit_status_bar(repo, "Puruni 3 Blocks", pit_ids=["PRN001"])
+    assert dict(zip(fig.data[0].x, fig.data[0].y)) == {"Open": 1}
+
+    fig = build_team_spider(repo, "Puruni 3 Blocks", pit_ids=["PRN001"])
+    assert [t.name for t in fig.data] == ["Alice"]
+
+    fragments = render_dashboard_fragments(repo, "Puruni 3 Blocks", pit_ids=["PRN001"])
+    assert len(fragments) == 10

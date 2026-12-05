@@ -179,3 +179,22 @@ def test_aggregate_by_period_date_range_scopes_to_one_coarser_periods_own_bounds
     # No date filter at all is unchanged: still sees the whole project history.
     full_history = aggregate_by_period(repo, "TS", "week")
     assert sum(r.pits_logged for r in full_history) == 3
+
+
+def test_pit_ids_narrows_independently_of_the_date_range(repo):
+    """Feature 3's shape/grade filter composes with the existing date-range
+    drill-down rather than replacing it: both _project_pits parameters
+    apply together, and omitting pit_ids is unchanged from before it
+    existed."""
+    _pit(repo, "TS001", dt.date(2026, 1, 5), "Alice", au_weight=0.1, headpan=80)
+    _pit(repo, "TS002", dt.date(2026, 1, 20), "Bob", au_weight=0.1, headpan=80)
+
+    rows = aggregate_by_period(repo, "TS", "month", pit_ids=["TS001"])
+    assert sum(r.pits_logged for r in rows) == 1
+
+    periods, loggers, table = build_pivot_table(repo, "TS", "month", pit_ids=["TS001"])
+    assert loggers == ["Alice"]
+
+    unfiltered_default = aggregate_by_period(repo, "TS", "month")
+    unfiltered_explicit = aggregate_by_period(repo, "TS", "month", pit_ids=None)
+    assert unfiltered_default == unfiltered_explicit
