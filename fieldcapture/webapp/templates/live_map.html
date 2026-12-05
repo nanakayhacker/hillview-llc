@@ -35,6 +35,9 @@
     <input type="checkbox" id="basemap-toggle" checked> Satellite imagery
   </label>
   <button type="button" id="download-geojson-btn" class="btn btn-small btn-secondary" disabled>Download GeoJSON</button>
+  <button type="button" id="measure-toggle-btn" class="btn btn-small btn-secondary">Measure distance</button>
+  <button type="button" id="measure-clear-btn" class="btn btn-small btn-secondary">Clear measurement</button>
+  <span id="measure-result" class="muted"></span>
 </div>
 <div id="live-map" style="height:65vh;border:1px solid var(--border);border-radius:8px;"></div>
 
@@ -117,6 +120,59 @@
       map.removeLayer(satelliteLayer);
       plainLayer.addTo(map);
     }
+  });
+
+  // Feature 11: a simple distance-measuring tool -- click points on the
+  // map while armed, read the running total as a real geodesic distance
+  // (Leaflet's own LatLng.distanceTo, not a flat-plane approximation).
+  // Matches the plain-English idea of GeoChem Explorer's own "Measure
+  // distance" tool; nothing here ports its UI.
+  var measureActive = false;
+  var measurePoints = [];
+  var measureLine = null;
+  var measureMarkers = [];
+  var measureToggleBtn = document.getElementById('measure-toggle-btn');
+  var measureResultEl = document.getElementById('measure-result');
+
+  function clearMeasurement() {
+    measurePoints = [];
+    if (measureLine) { map.removeLayer(measureLine); measureLine = null; }
+    measureMarkers.forEach(function (m) { map.removeLayer(m); });
+    measureMarkers = [];
+    measureResultEl.textContent = '';
+  }
+
+  measureToggleBtn.addEventListener('click', function () {
+    measureActive = !measureActive;
+    measureToggleBtn.textContent = measureActive ? 'Click the map to add points' : 'Measure distance';
+    measureToggleBtn.classList.toggle('btn-secondary', !measureActive);
+  });
+
+  document.getElementById('measure-clear-btn').addEventListener('click', function () {
+    measureActive = false;
+    measureToggleBtn.textContent = 'Measure distance';
+    measureToggleBtn.classList.add('btn-secondary');
+    clearMeasurement();
+  });
+
+  map.on('click', function (e) {
+    if (!measureActive) return;
+    measurePoints.push(e.latlng);
+    measureMarkers.push(
+      L.circleMarker(e.latlng, { radius: 4, color: '#191919', fillColor: '#fbbf24', fillOpacity: 1, weight: 1 }).addTo(map)
+    );
+    if (measureLine) map.removeLayer(measureLine);
+    if (measurePoints.length > 1) {
+      measureLine = L.polyline(measurePoints, { color: '#fbbf24', weight: 3, dashArray: '6 4' }).addTo(map);
+    }
+
+    var totalM = 0;
+    for (var i = 1; i < measurePoints.length; i++) {
+      totalM += measurePoints[i - 1].distanceTo(measurePoints[i]);
+    }
+    measureResultEl.textContent = measurePoints.length > 1
+      ? totalM.toFixed(1) + ' m total over ' + (measurePoints.length - 1) + ' segment(s)'
+      : 'Click another point to measure';
   });
 
   // A point marker (a small colored square, never a circle -- per the
