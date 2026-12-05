@@ -84,3 +84,58 @@ def test_analytics_export_csv_respects_the_same_drill_down_range():
     assert resp.status_code == 200
     text = resp.get_data(as_text=True)
     assert "2026-04" not in text  # Q2's own month is excluded from a Q1-scoped export
+
+
+def test_analytics_page_offers_a_shape_filter_scoped_to_the_projects_own_blocks():
+    from core.models import Block
+
+    app, c = _client()
+    _seed(app)
+    app.repo.create_block(Block(block_id="B1", target_name=None, area_sqm=1.0, density_t_m3=1.0, pit_ids=["DT001"]))
+    resp = c.get("/analytics?project=Drill Test&granularity=month")
+    assert resp.status_code == 200
+    text = resp.get_data(as_text=True)
+    assert "Scope to shape" in text
+    assert "Block: B1" in text
+
+
+def test_analytics_page_shape_filter_narrows_the_period_table_to_just_that_blocks_pits():
+    from core.models import Block
+
+    app, c = _client()
+    _seed(app)
+    app.repo.create_block(Block(block_id="B1", target_name=None, area_sqm=1.0, density_t_m3=1.0, pit_ids=["DT001"]))
+    resp = c.get("/analytics?project=Drill Test&granularity=month&shape=block:B1")
+    assert resp.status_code == 200
+    text = resp.get_data(as_text=True)
+    total_pits_logged = sum(
+        int(n) for n in re.findall(r"<td>(\d+)</td>", text.split("period-by-period")[1].split("Pivot table")[0])
+    )
+    assert total_pits_logged == 1  # DT001 only -- DT002/DT003 are not in block B1
+
+
+def test_analytics_page_grade_filter_excludes_pits_outside_the_range():
+    app, c = _client()
+    _seed(app)  # every seeded pit's grade is well above 0 g/m3 (au_weight_g=0.1)
+    resp = c.get("/analytics?project=Drill Test&granularity=month&grade_min=999")
+    assert resp.status_code == 200
+    text = resp.get_data(as_text=True)
+    total_pits_logged = sum(
+        int(n) for n in re.findall(r"<td>(\d+)</td>", text.split("period-by-period")[1].split("Pivot table")[0])
+    )
+    assert total_pits_logged == 0  # nothing has a grade anywhere near 999 g/m3
+
+
+def test_analytics_page_with_no_shape_or_grade_filter_is_unchanged():
+    app, c = _client()
+    _seed(app)
+    with_filter_arg = c.get("/analytics?project=Drill Test&granularity=month&shape=none:").get_data(as_text=True)
+    without_filter_arg = c.get("/analytics?project=Drill Test&granularity=month").get_data(as_text=True)
+    assert with_filter_arg.split("period-by-period")[1] == without_filter_arg.split("period-by-period")[1]
+
+
+def test_analytics_page_ignores_an_invalid_grade_bound_instead_of_500ing():
+    app, c = _client()
+    _seed(app)
+    resp = c.get("/analytics?project=Drill Test&granularity=month&grade_min=not-a-number")
+    assert resp.status_code == 200  # falls back to unfiltered, with a flashed message, never crashes

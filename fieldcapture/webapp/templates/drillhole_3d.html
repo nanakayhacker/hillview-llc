@@ -3,9 +3,9 @@
 {% block content %}
 <h1>{{ icon('drill', size=28) }} 3D Drillhole Visualization</h1>
 <p class="muted">Pick a company, one of its projects, and one or more pits -- every logged interval is drawn as its
-  own 3D segment, coloured by lithology, with grade/description/recovery remarks on hover. Built with Plotly (the
-  same cross-platform library the rest of Analytics uses), not a commercial drillhole-modelling plugin -- see
-  core/drillhole_3d.py for why.</p>
+  own 3D segment, coloured by lithology or grade (your choice below), with grade/description/recovery remarks always
+  on hover. Built with Plotly (the same cross-platform library the rest of Analytics uses), not a commercial
+  drillhole-modelling plugin -- see core/drillhole_3d.py for why.</p>
 
 <form method="get" class="inline-form" style="margin-bottom:12px;">
   <label for="company">Company</label>
@@ -28,6 +28,15 @@
   {% endfor %}
   <button type="submit" class="btn-small">Update</button>
   {% endif %}
+  <br>
+  <label for="color_by">Colour by</label>
+  <select name="color_by" id="color_by" onchange="this.form.submit()">
+    {% for choice in color_by_choices %}
+      <option value="{{ choice }}" {% if choice == color_by %}selected{% endif %}>
+        {{ "Grade (g/m³)" if choice == "grade" else "Lithology" }}
+      </option>
+    {% endfor %}
+  </select>
 </form>
 
 {% if truncated %}

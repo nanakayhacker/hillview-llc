@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}Target {{ target.target_id }} -- Shells{% endblock %}
+{% block content %}
+<h1>{{ icon('layers', size=28) }} Target {{ target.target_id }} -- Pit shells</h1>
+<p class="muted">Each shell dissolves every block at or above its own grade cutoff into one "dig down to this
+  grade" boundary, nested inside the lower-cutoff shells around it -- a live view over this target's current
+  block model, recomputed every time it's shown or exported, never stored.</p>
+
+{% if target.estimated_at is none %}
+<p class="muted">This target has not been estimated yet -- shells can be configured now, but won't show any
+  geometry until a block model exists.</p>
+{% endif %}
+
+<div class="card">
+  <h3>Configured cutoffs</h3>
+  {% if shells_config %}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Label</th><th>Cutoff (g/m³)</th><th>Colour</th><th>Blocks</th><th>Tonnage (t)</th><th>Avg grade (g/m³)</th><th>Floor RL</th><th></th></tr>
+    {% for cfg in shells_config %}
+    {% set result = (shells | selectattr('cutoff_g_m3', 'eq', cfg.cutoff_g_m3) | list | first) %}
+    <tr>
+      <td>{{ cfg.label }}</td>
+      <td>{{ cfg.cutoff_g_m3 }}</td>
+      <td><span style="display:inline-block;width:1em;height:1em;background:{{ cfg.colour_hex }};border:1px solid #888;"></span> {{ cfg.colour_hex }}</td>
+      {% if result %}
+      <td>{{ result.n_blocks }}</td>
+      <td>{{ "%.1f"|format(result.tonnage_t) }}</td>
+      <td>{{ "%.4f"|format(result.avg_grade_g_m3) }}</td>
+      <td>{{ "%.1f"|format(result.floor_rl) }}</td>
+      {% else %}
+      <td colspan="4" class="muted">no qualifying blocks</td>
+      {% endif %}
+      <td>
+        <form method="post" action="{{ url_for('mre_target_shell_delete', target_id=target.target_id, shell_id=cfg.id) }}" class="inline-form">
+          <button type="submit" class="btn-small btn-secondary">Remove</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+  {% if shells %}
+  <p><a class="btn-small" href="{{ url_for('mre_target_shells_shapefile', target_id=target.target_id) }}">Download shells shapefile (ZIP)</a></p>
+  {% endif %}
+  {% else %}
+  <p class="muted">No shells configured yet.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h3>Add a shell</h3>
+  <form method="post" action="{{ url_for('mre_target_shells', target_id=target.target_id) }}">
+    <div class="field"><label for="label">Label</label>
+      <input type="text" name="label" id="label" placeholder="e.g. Oxide shell" required></div>
+    <div class="grid-2">
+      <div class="field"><label for="cutoff_g_m3">Cutoff grade (g/m³)</label>
+        <input type="number" step="any" min="0" name="cutoff_g_m3" id="cutoff_g_m3" required></div>
+      <div class="field"><label for="colour_hex">Colour</label>
+        <input type="color" name="colour_hex" id="colour_hex" value="#ffcc00" required></div>
+    </div>
+    <button type="submit">Add shell</button>
+  </form>
+</div>
+
+<a href="{{ url_for('mre_target_detail', target_id=target.target_id) }}">&larr; back to {{ target.target_id }}</a>
+{% endblock %}

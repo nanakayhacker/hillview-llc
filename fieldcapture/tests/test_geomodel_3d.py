@@ -29,7 +29,7 @@ from core.geomodel_3d import (
     sample_wireframe_base_rl,
     sample_wireframe_top_rl,
 )
-from core.models import IntervalInput, MreTargetBlock, PitHeader
+from core.models import IntervalInput, MreTargetBlock, MreTargetShell, PitHeader
 from db.repository import Repository
 
 
@@ -283,6 +283,39 @@ def test_build_block_model_figure_classification_mode_groups_blocks_by_class():
     measured_trace = next(t for t in fig.data if t.name.startswith("Measured"))
     assert measured_trace.color == BLOCK_MODEL_CLASSIFICATION_COLORS["Measured"]
     assert len(measured_trace.x) == 8 * 2  # the 2 real Measured blocks only
+
+
+def test_build_block_model_figure_shell_mode_with_no_shells_configured_is_an_honest_empty_scene():
+    blocks = [_block(500010.0, 6000010.0, 98.0, diluted_grade_g_m3=0.3)]
+    fig = build_block_model_figure(blocks, wireframe=None, color_by="shell", shells=None)
+    assert len(fig.data) == 0
+    assert "No shells configured" in fig.layout.title.text
+
+
+def test_build_block_model_figure_shell_mode_colours_each_block_by_its_highest_qualifying_shell():
+    low_block = _block(500010.0, 6000010.0, 98.0, diluted_grade_g_m3=0.06)
+    high_block = _block(500030.0, 6000010.0, 97.0, diluted_grade_g_m3=0.20)
+    waste_block = _block(500050.0, 6000010.0, 96.0, diluted_grade_g_m3=0.01)
+    shells = [
+        MreTargetShell(id=1, target_id="TGT1", cutoff_g_m3=0.05, colour_hex="#ffcc00", label="Low grade"),
+        MreTargetShell(id=2, target_id="TGT1", cutoff_g_m3=0.15, colour_hex="#cc0000", label="High grade"),
+    ]
+    fig = build_block_model_figure([low_block, high_block, waste_block], wireframe=None, color_by="shell", shells=shells)
+
+    # One trace per shell that actually has qualifying blocks -- the waste
+    # block (below even the lowest cutoff) is honestly left uncoloured,
+    # never assigned a fabricated shell.
+    assert len(fig.data) == 2
+    high_trace = next(t for t in fig.data if t.name.startswith("High grade"))
+    low_trace = next(t for t in fig.data if t.name.startswith("Low grade"))
+    assert high_trace.color == "#cc0000"
+    assert low_trace.color == "#ffcc00"
+    # high_block clears BOTH cutoffs but is only counted once, under the
+    # highest one it qualifies for.
+    assert len(high_trace.x) == 8 * 1
+    assert len(low_trace.x) == 8 * 1
+    total_cuboids = (len(high_trace.x) + len(low_trace.x)) // 8
+    assert total_cuboids == 2  # waste_block never appears in either trace
 
 
 def test_build_block_model_figure_overlays_a_real_wireframe_when_given_one():

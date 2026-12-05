@@ -116,18 +116,29 @@ class PeriodMetrics:
     washed_volume_m3: float
 
 
-def _project_pits(repo: Repository, project: str, date_from: dt.date | None = None, date_to: dt.date | None = None):
+def _project_pits(
+    repo: Repository, project: str, date_from: dt.date | None = None, date_to: dt.date | None = None,
+    pit_ids: list[str] | None = None,
+):
+    """`pit_ids`, when given (Feature 3's shape/grade filter in
+    `core/filtering.py`), narrows the date-range result further to just
+    that subset -- additive, `None` (the default) is unchanged from
+    before this parameter existed."""
     pits = [p for p in repo.list_pits() if p.project == project]
     if date_from is not None:
         pits = [p for p in pits if p.date >= date_from]
     if date_to is not None:
         pits = [p for p in pits if p.date <= date_to]
+    if pit_ids is not None:
+        allowed = set(pit_ids)
+        pits = [p for p in pits if p.pit_id in allowed]
     return pits
 
 
 def aggregate_by_period(
     repo: Repository, project: str, granularity: Granularity,
     date_from: dt.date | None = None, date_to: dt.date | None = None,
+    pit_ids: list[str] | None = None,
 ) -> list[PeriodMetrics]:
     """One row per period that has at least one logged pit, in
     chronological order. Every number here is recomputed from the
@@ -137,9 +148,9 @@ def aggregate_by_period(
     inclusive) scope this to one coarser period's own date range --
     the Analytics page's own drill-down ("see this quarter's own
     weeks") -- without them, this is the project's whole history, same
-    as before this parameter existed."""
+    as before this parameter existed. `pit_ids`: see `_project_pits`."""
     buckets: dict[str, list] = defaultdict(list)
-    for pit in _project_pits(repo, project, date_from, date_to):
+    for pit in _project_pits(repo, project, date_from, date_to, pit_ids):
         buckets[period_key(pit.date, granularity)].append(pit)
 
     rows: list[PeriodMetrics] = []
@@ -224,6 +235,7 @@ def current_period_comparison(rows: list[PeriodMetrics]) -> list[PeriodCompariso
 def build_pivot_table(
     repo: Repository, project: str, granularity: Granularity, value: str = "pits_logged",
     date_from: dt.date | None = None, date_to: dt.date | None = None,
+    pit_ids: list[str] | None = None,
 ) -> tuple[list[str], list[str], dict[str, dict[str, float]]]:
     """A period (rows) x logger (columns) cross-tab, summed -- the same
     reader-facing result as an Excel PivotTable with Period on rows,
@@ -233,14 +245,15 @@ def build_pivot_table(
     {logger: value}}) -- plain data, rendered as an HTML table by the
     caller, not a pandas DataFrame (see this module's own docstring on
     why). `date_from`/`date_to`: see `aggregate_by_period`'s own
-    docstring -- the same drill-down scoping, applied here too."""
+    docstring -- the same drill-down scoping, applied here too.
+    `pit_ids`: see `_project_pits`."""
     if value not in ("pits_logged", "washed_volume_m3"):
         raise ValueError(f"unsupported pivot value {value!r}")
 
     table: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     loggers: set[str] = set()
     periods: set[str] = set()
-    for pit in _project_pits(repo, project, date_from, date_to):
+    for pit in _project_pits(repo, project, date_from, date_to, pit_ids):
         period = period_key(pit.date, granularity)
         periods.add(period)
         loggers.add(pit.logger)

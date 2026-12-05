@@ -122,3 +122,64 @@ def test_duplicate_pit_id_is_rejected(repo):
 
     with pytest.raises(RepositoryError):
         _make_pit(repo, pit_id="PRN903")
+
+
+def test_secondary_grade_only_write_still_triggers_the_full_cascade(repo):
+    """Feature 1: logging a secondary analyte on an already-assayed pit
+    -- no Au edit at all -- must still reach that pit's own
+    significant_intercepts_secondary AND the owning block's
+    secondary_grades_g_m3, the same reactive promise an Au edit already
+    keeps."""
+    _make_pit(repo, pit_id="PRN904")
+    block = Block(block_id="S1", target_name="S1", area_sqm=1000.0, density_t_m3=1.5, pit_ids=["PRN904"])
+    repo.create_block(block)
+
+    _save(repo, "PRN904", 1, 0.0, 0.5, headpan=100, au_weight=0.1125)  # grade 0.09
+    _save(repo, "PRN904", 2, 0.5, 1.0, headpan=100, au_weight=0.1125)
+    _save(repo, "PRN904", 3, 1.0, 1.5, headpan=100, au_weight=0.1125)
+
+    assert len(repo.get_intercepts("PRN904")) == 1
+    assert repo.get_secondary_intercepts("PRN904") == {}
+    assert repo.get_block_estimate("S1").secondary_grades_g_m3 == {}
+
+    errors = repo.save_interval_secondary_grades("PRN904", seq=1, grades={"Ag": 5.0})
+    assert errors == []
+
+    secondary = repo.get_secondary_intercepts("PRN904")
+    assert "Ag" in secondary
+    assert secondary["Ag"][0] is not None
+
+    estimate = repo.get_block_estimate("S1")
+    assert "Ag" in estimate.secondary_grades_g_m3
+    # No factors configured for this project yet -- AuEq stays None.
+    assert estimate.au_eq_grade_g_m3 is None
+
+
+def test_metal_equivalent_config_change_recomputes_au_eq_without_an_interval_edit(repo):
+    repo.add_project("Puruni 3 Blocks", "PRN", ensure_default_prospect=False)
+    _make_pit(repo, pit_id="PRN905")
+    block = Block(block_id="S2", target_name="S2", area_sqm=1000.0, density_t_m3=1.5, pit_ids=["PRN905"])
+    repo.create_block(block)
+
+    _save(repo, "PRN905", 1, 0.0, 0.5, headpan=100, au_weight=0.1125)
+    _save(repo, "PRN905", 2, 0.5, 1.0, headpan=100, au_weight=0.1125)
+    _save(repo, "PRN905", 3, 1.0, 1.5, headpan=100, au_weight=0.1125)
+    repo.save_interval_secondary_grades("PRN905", seq=1, grades={"Ag": 5.0})
+    assert repo.get_block_estimate("S2").au_eq_grade_g_m3 is None
+
+    repo.set_metal_equivalent_config("Puruni 3 Blocks", "Ag", price_ratio_to_au=0.02, recovery_ratio_to_au=0.9)
+
+    estimate = repo.get_block_estimate("S2")
+    assert estimate.au_eq_grade_g_m3 is not None
+    assert estimate.au_eq_grade_g_m3 > estimate.average_grade_g_m3
+
+    repo.delete_metal_equivalent_config("Puruni 3 Blocks", "Ag")
+    assert repo.get_block_estimate("S2").au_eq_grade_g_m3 is None
+
+
+def test_list_project_analytes_reflects_only_logged_secondary_data(repo):
+    _make_pit(repo, pit_id="PRN906")
+    assert repo.list_project_analytes("Puruni 3 Blocks") == []
+    _save(repo, "PRN906", 1, 0.0, 0.5, headpan=100, au_weight=0.1125)
+    repo.save_interval_secondary_grades("PRN906", seq=1, grades={"Ag": 5.0, "Cu": 100.0})
+    assert repo.list_project_analytes("Puruni 3 Blocks") == ["Ag", "Cu"]

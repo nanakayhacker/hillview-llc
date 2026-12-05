@@ -2,7 +2,8 @@ import datetime as dt
 
 import pytest
 
-from core.drillhole_3d import build_drillhole_3d
+from core.drillhole_3d import NOT_ASSAYED_COLOR, build_drillhole_3d
+from core.mapping import GRADE_CLASS_COLORS
 from core.models import IntervalInput, PitHeader
 from db.repository import Repository
 
@@ -86,3 +87,52 @@ def test_build_drillhole_3d_same_lithology_shares_a_color_and_legend_entry(repo)
 def test_build_drillhole_3d_empty_pit_list_renders_an_empty_figure(repo):
     fig = build_drillhole_3d(repo, [])
     assert len(fig.data) == 0
+
+
+def test_build_drillhole_3d_default_color_by_is_lithology_unchanged(repo):
+    """Regression guard: adding the `color_by` parameter must not change a
+    single thing about the default call -- same names/colors/legend as
+    calling with the explicit default, and the same lithology-named traces
+    this module has always produced."""
+    _pit(repo, "DH001", easting=100.0, northing=200.0, rl=50.0)
+    fig_default = build_drillhole_3d(repo, ["DH001"])
+    fig_explicit = build_drillhole_3d(repo, ["DH001"], color_by="lithology")
+    assert len(fig_default.data) == len(fig_explicit.data) == 2
+    for t_default, t_explicit in zip(fig_default.data, fig_explicit.data):
+        assert t_default.name == t_explicit.name
+        assert t_default.line.color == t_explicit.line.color
+        assert t_default.showlegend == t_explicit.showlegend
+        assert t_default.hovertemplate == t_explicit.hovertemplate
+    assert fig_default.data[0].name == "OVERBURDEN"
+    assert fig_default.data[1].name == "GRAVEL"
+
+
+def test_build_drillhole_3d_color_by_grade_uses_grade_class_colors(repo):
+    _pit(repo, "DH001", easting=100.0, northing=200.0, rl=50.0)
+    fig = build_drillhole_3d(repo, ["DH001"], color_by="grade")
+    assert len(fig.data) == 2
+    for trace in fig.data:
+        assert trace.line.color in GRADE_CLASS_COLORS
+        # grade-mode legend entries are "<low> - <high> (<count>)" range labels,
+        # never a lithology name -- the whole point of this colour mode.
+        assert trace.name not in ("OVERBURDEN", "GRAVEL")
+
+
+def test_build_drillhole_3d_color_by_grade_unassayed_segment_is_grey(repo):
+    _pit(repo, "DH001", easting=100.0, northing=200.0, rl=50.0)
+    repo.save_interval(IntervalInput(
+        pit_id="DH001", seq=1, from_m=0, to_m=1, lithology="OVERBURDEN", color="BR", zone="OVERBURDEN",
+        headpan_count=80, au_weight_g=None,
+    ))
+    fig = build_drillhole_3d(repo, ["DH001"], color_by="grade")
+    unassayed_trace = fig.data[0]
+    assert unassayed_trace.name == "Not yet assayed"
+    assert unassayed_trace.line.color == NOT_ASSAYED_COLOR
+
+
+def test_build_drillhole_3d_unknown_color_by_falls_back_to_lithology(repo):
+    _pit(repo, "DH001", easting=100.0, northing=200.0, rl=50.0)
+    fig_bogus = build_drillhole_3d(repo, ["DH001"], color_by="not-a-real-mode")
+    fig_lithology = build_drillhole_3d(repo, ["DH001"], color_by="lithology")
+    assert [t.name for t in fig_bogus.data] == [t.name for t in fig_lithology.data]
+    assert [t.line.color for t in fig_bogus.data] == [t.line.color for t in fig_lithology.data]

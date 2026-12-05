@@ -1,6 +1,6 @@
 import pytest
 
-from core.intercepts import compute_pit_intercepts
+from core.intercepts import _pit_windows, compute_pit_intercepts, compute_secondary_intercept_grades
 from core.models import IntervalInput
 
 
@@ -162,3 +162,74 @@ def test_non_mineralized_overburden_never_enters_a_different_zones_window():
     assert intercept.from_m == pytest.approx(0.3)  # the OVERBURDEN row's thickness never enters the result
     assert intercept.to_m == pytest.approx(0.8)
     assert intercept.total_thickness_m == pytest.approx(0.5)
+
+
+def test_pit_windows_agrees_with_compute_pit_intercepts_window_count_and_bounds():
+    """Feature 1's extracted `_pit_windows` must produce the exact same
+    windows `compute_pit_intercepts` itself now builds from -- this is
+    a regression guard for the refactor, not a new behaviour."""
+    intervals = [
+        IntervalInput(pit_id="X", seq=1, from_m=0.0, to_m=0.5, lithology="GRAVEL", color="BR", zone="ORE",
+                      headpan_count=100, au_weight_g=0.1125),
+        IntervalInput(pit_id="X", seq=2, from_m=0.5, to_m=1.0, lithology="GRAVEL", color="BR", zone="ORE",
+                      headpan_count=8, au_weight_g=0.00001),
+        IntervalInput(pit_id="X", seq=3, from_m=1.0, to_m=1.5, lithology="GRAVEL", color="BR", zone="ORE",
+                      headpan_count=100, au_weight_g=0.1125),
+    ]
+    windows = _pit_windows("X", intervals, cutoff_g_m3=0.09)
+    intercepts = compute_pit_intercepts("X", intervals, cutoff_g_m3=0.09)
+    assert len(windows) == len(intercepts) == 1
+    (window, rows), intercept = windows[0], intercepts[0]
+    assert rows[min(window)].from_m == pytest.approx(intercept.from_m)
+    assert rows[max(window)].to_m == pytest.approx(intercept.to_m)
+
+
+def test_compute_secondary_intercept_grades_volume_weights_a_second_analyte():
+    intervals = [
+        IntervalInput(pit_id="X", seq=1, from_m=0.0, to_m=0.5, lithology="GRAVEL", color="BR", zone="ORE",
+                      headpan_count=100, au_weight_g=0.1125),  # box_vol = 100*0.1/8 = 1.25
+        IntervalInput(pit_id="X", seq=2, from_m=0.5, to_m=1.0, lithology="GRAVEL", color="BR", zone="ORE",
+                      headpan_count=100, au_weight_g=0.1125),  # box_vol = 1.25, same volume -> plain average
+    ]
+    windows = _pit_windows("X", intervals, cutoff_g_m3=0.09)
+    # seq1 Ag weight 1.25 -> grade 1.0; seq2 Ag weight 2.5 -> grade 2.0; equal volumes -> avg 1.5
+    secondary_weights = {1: {"Ag": 1.25}, 2: {"Ag": 2.5}}
+    result = compute_secondary_intercept_grades("X", intervals, windows, secondary_weights)
+    assert result["Ag"] == [pytest.approx(1.5)]
+
+
+def test_compute_secondary_intercept_grades_is_none_for_a_window_with_no_logged_analyte():
+    """Two disjoint intercepts (mirrors the 3-barren-horizon test above);
+    the secondary analyte is logged for only the first one's own seq --
+    the second window's own entry must be `None`, never a fabricated 0,
+    and both entries must stay positionally aligned with
+    compute_pit_intercepts' own two-intercept result."""
+    intervals = [
+        IntervalInput(pit_id="X", seq=1, from_m=0.0, to_m=0.5, lithology="GRAVEL", color="BR", zone="ORE",
+                      headpan_count=100, au_weight_g=0.1125),
+        IntervalInput(pit_id="X", seq=2, from_m=0.5, to_m=1.0, lithology="GRAVEL", color="BR", zone="ORE",
+                      headpan_count=8, au_weight_g=0.00001),
+        IntervalInput(pit_id="X", seq=3, from_m=1.0, to_m=1.5, lithology="GRAVEL", color="BR", zone="ORE",
+                      headpan_count=8, au_weight_g=0.00001),
+        IntervalInput(pit_id="X", seq=4, from_m=1.5, to_m=2.0, lithology="GRAVEL", color="BR", zone="ORE",
+                      headpan_count=8, au_weight_g=0.00001),
+        IntervalInput(pit_id="X", seq=5, from_m=2.0, to_m=2.5, lithology="GRAVEL", color="BR", zone="ORE",
+                      headpan_count=100, au_weight_g=0.1125),
+    ]
+    windows = _pit_windows("X", intervals, cutoff_g_m3=0.09)
+    intercepts = compute_pit_intercepts("X", intervals, cutoff_g_m3=0.09)
+    assert len(intercepts) == 2
+    secondary_weights = {1: {"Ag": 1.25}}  # only the FIRST intercept's own seq has a logged Ag weight
+    result = compute_secondary_intercept_grades("X", intervals, windows, secondary_weights)
+    assert len(result["Ag"]) == 2
+    assert result["Ag"][0] == pytest.approx(1.0)
+    assert result["Ag"][1] is None
+
+
+def test_compute_secondary_intercept_grades_with_no_secondary_data_returns_empty_dict():
+    intervals = [
+        IntervalInput(pit_id="X", seq=1, from_m=0.0, to_m=0.5, lithology="GRAVEL", color="BR", zone="ORE",
+                      headpan_count=100, au_weight_g=0.1125),
+    ]
+    windows = _pit_windows("X", intervals, cutoff_g_m3=0.09)
+    assert compute_secondary_intercept_grades("X", intervals, windows, {}) == {}

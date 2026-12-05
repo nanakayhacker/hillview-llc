@@ -258,6 +258,65 @@ def test_estimate_target_end_to_end_produces_a_classified_block_model(tmp_path):
     assert len(repo.get_mre_target_blocks("TGT1")) == len(result.blocks)
 
 
+def test_estimate_target_with_secondary_analytes_distance_weights_them_onto_every_block(tmp_path):
+    """Feature 1: `secondary_analytes`/`factors` are additive/optional --
+    every block still gets a real kriged Au grade exactly as before,
+    plus an IDW-distance-weighted secondary grade (NOT independently
+    kriged -- a documented simplification, see `estimate_target`'s own
+    docstring) and, with factors configured, a real AuEq."""
+    coords = [
+        (f"PRN{i:03d}", 500010 + (i % 5) * 20, 6000010 + (i // 5) * 20)
+        for i in range(1, 16)
+    ]
+    repo = _repo_with_pits(tmp_path, coords)
+    for pit_id, _, _ in coords:
+        # seq=2 is each pit's own ORE interval (see _repo_with_pits) --
+        # the one inside its significant intercept.
+        repo.save_interval_secondary_grades(pit_id, seq=2, grades={"Ag": 8.0})
+    layer = _boundary_layer(tmp_path)
+    layer_id = repo.add_gis_layer(layer)
+    repo.create_mre_target(target := MreTarget(
+        target_id="TGT1", project="Puruni 3 Blocks", boundary_layer_id=layer_id,
+        dilution_pct=10.0, specific_gravity=1.35, created_at=dt.datetime.now(),
+    ))
+
+    from core.metal_equivalent import MetalEquivalentFactor
+
+    factors = [MetalEquivalentFactor(analyte="Ag", price_ratio_to_au=0.02, recovery_ratio_to_au=0.9)]
+    result = estimate_target(repo, target, layer, tmp_path, secondary_analytes=["Ag"], factors=factors)
+    assert len(result.blocks) > 0
+    for b in result.blocks:
+        assert "Ag" in b.secondary_grades_g_m3
+        assert b.secondary_grades_g_m3["Ag"] == pytest.approx(8.0)
+        assert b.au_eq_grade_g_m3 is not None
+        assert b.au_eq_grade_g_m3 == pytest.approx(b.diluted_grade_g_m3 + 8.0 * 0.02 * 0.9)
+
+    repo.save_target_estimation("TGT1", result.variogram, result.blocks)
+    stored_blocks = repo.get_mre_target_blocks("TGT1")
+    assert len(stored_blocks) == len(result.blocks)
+    for b in stored_blocks:
+        assert b.secondary_grades_g_m3 == pytest.approx({"Ag": 8.0})
+        assert b.au_eq_grade_g_m3 is not None
+
+
+def test_estimate_target_without_secondary_analytes_leaves_the_new_fields_at_their_defaults(tmp_path):
+    coords = [
+        (f"PRN{i:03d}", 500010 + (i % 5) * 20, 6000010 + (i // 5) * 20)
+        for i in range(1, 16)
+    ]
+    repo = _repo_with_pits(tmp_path, coords)
+    layer = _boundary_layer(tmp_path)
+    layer_id = repo.add_gis_layer(layer)
+    repo.create_mre_target(target := MreTarget(
+        target_id="TGT1", project="Puruni 3 Blocks", boundary_layer_id=layer_id,
+        dilution_pct=10.0, specific_gravity=1.35, created_at=dt.datetime.now(),
+    ))
+    result = estimate_target(repo, target, layer, tmp_path)
+    for b in result.blocks:
+        assert b.secondary_grades_g_m3 == {}
+        assert b.au_eq_grade_g_m3 is None
+
+
 def test_estimate_target_raises_when_too_few_samples_fall_in_the_boundary(tmp_path):
     repo = _repo_with_pits(tmp_path, [("PRN001", 500050, 6000050)])
     layer = _boundary_layer(tmp_path)

@@ -20,6 +20,7 @@ straight from these tables.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import sqlite3
 import sys
 import threading
@@ -27,7 +28,8 @@ from functools import wraps
 from pathlib import Path
 
 from core.computations import compute_interval, compute_pit_aggregates, is_fully_assayed
-from core.intercepts import compute_pit_intercepts
+from core.intercepts import _pit_windows, compute_pit_intercepts, compute_secondary_intercept_grades
+from core.metal_equivalent import MetalEquivalentFactor
 from core.mre import compute_block_estimate
 from core.models import (
     Block,
@@ -37,6 +39,7 @@ from core.models import (
     IntervalInput,
     MreTarget,
     MreTargetBlock,
+    MreTargetShell,
     PitHeader,
     SignificantIntercept,
 )
@@ -162,6 +165,21 @@ class Repository:
         # elevation -- such a target needs re-estimating to get one.
         if "block_top_rl" not in existing_block_columns:
             self.conn.execute("ALTER TABLE mre_target_blocks ADD COLUMN block_top_rl REAL NOT NULL DEFAULT 0.0")
+        # Feature 1 (multi-grade + metal equivalents): additive columns on
+        # both block-estimate tables. NULL for every pre-existing row --
+        # exactly "not computed yet", not a fabricated zero.
+        if "secondary_grades_json" not in existing_block_columns:
+            self.conn.execute("ALTER TABLE mre_target_blocks ADD COLUMN secondary_grades_json TEXT")
+        if "au_eq_grade_g_m3" not in existing_block_columns:
+            self.conn.execute("ALTER TABLE mre_target_blocks ADD COLUMN au_eq_grade_g_m3 REAL")
+
+        existing_block_estimate_columns = {
+            row["name"] for row in self.conn.execute("PRAGMA table_info(block_estimates)").fetchall()
+        }
+        if "secondary_grades_json" not in existing_block_estimate_columns:
+            self.conn.execute("ALTER TABLE block_estimates ADD COLUMN secondary_grades_json TEXT")
+        if "au_eq_grade_g_m3" not in existing_block_estimate_columns:
+            self.conn.execute("ALTER TABLE block_estimates ADD COLUMN au_eq_grade_g_m3 REAL")
         self.conn.commit()
 
     def _repair_projects_with_no_prospect(self) -> None:
@@ -383,6 +401,10 @@ class Repository:
         if is_fully_assayed(intervals):
             self._recompute_intercepts(pit_id, intervals)
         else:
+            # Child before parent: significant_intercepts_secondary's own
+            # FK references significant_intercepts(pit_id, idx), and
+            # sqlite3 checks that constraint immediately, not deferred.
+            self.conn.execute("DELETE FROM significant_intercepts_secondary WHERE pit_id = ?", (pit_id,))
             self.conn.execute("DELETE FROM significant_intercepts WHERE pit_id = ?", (pit_id,))
             self.conn.commit()
 
@@ -391,6 +413,8 @@ class Repository:
 
     def _recompute_intercepts(self, pit_id: str, intervals: list[IntervalInput]) -> None:
         intercepts = compute_pit_intercepts(pit_id, intervals)
+        # Child before parent -- see the same ordering note in _recompute_pit.
+        self.conn.execute("DELETE FROM significant_intercepts_secondary WHERE pit_id = ?", (pit_id,))
         self.conn.execute("DELETE FROM significant_intercepts WHERE pit_id = ?", (pit_id,))
         for i, ic in enumerate(intercepts):
             self.conn.execute(
@@ -399,6 +423,26 @@ class Repository:
                    VALUES (?,?,?,?,?,?)""",
                 (pit_id, i, ic.from_m, ic.to_m, ic.total_thickness_m, ic.average_grade_g_m3),
             )
+
+        # Feature 1: secondary-analyte grades ride Au's own qualifying
+        # windows exactly (see core.intercepts.compute_secondary_intercept_
+        # grades' own docstring) -- never a second, independently-cut
+        # window. Skipped entirely (not even an empty pass) when this
+        # pit has no secondary data logged at all.
+        secondary_weights = self.get_interval_secondary_grades(pit_id)
+        if secondary_weights:
+            windows = _pit_windows(pit_id, intervals)
+            secondary_grades = compute_secondary_intercept_grades(pit_id, intervals, windows, secondary_weights)
+            for analyte, values in secondary_grades.items():
+                for i, v in enumerate(values):
+                    if v is None or i >= len(intercepts):
+                        continue
+                    self.conn.execute(
+                        """INSERT INTO significant_intercepts_secondary
+                               (pit_id, idx, analyte, average_grade_g_m3)
+                           VALUES (?,?,?,?)""",
+                        (pit_id, i, analyte, v),
+                    )
         self.conn.commit()
 
     @_locked
@@ -417,6 +461,158 @@ class Repository:
     def _blocks_containing(self, pit_id: str) -> list[str]:
         rows = self.conn.execute("SELECT block_id FROM block_pits WHERE pit_id = ?", (pit_id,)).fetchall()
         return [r["block_id"] for r in rows]
+
+    # ------------------------------------------------------------------
+    # Feature 1 -- multi-grade blocks + metal equivalents
+    # ------------------------------------------------------------------
+
+    @_locked
+    def save_interval_secondary_grades(self, pit_id: str, seq: int, grades: dict[str, float]) -> list[ValidationError]:
+        """Replaces every secondary-analyte weight logged against one
+        interval row wholesale (delete then insert -- same "whole-row
+        replace" convention `save_interval`'s own `ON CONFLICT` upsert
+        follows) and re-runs the recompute cascade: a secondary-only
+        edit must reach `significant_intercepts_secondary` and every
+        affected block's own `secondary_grades_g_m3`/`au_eq_grade_g_m3`,
+        exactly like an Au edit already reaches the Au-only columns."""
+        if self.get_pit(pit_id) is None:
+            return [ValidationError(field="pit_id", message=f"no such pit {pit_id!r}")]
+        if not any(iv.seq == seq for iv in self.get_intervals(pit_id)):
+            return [ValidationError(
+                field="seq", pit_id=pit_id, seq=seq, message=f"no such interval seq {seq} on pit {pit_id!r}"
+            )]
+
+        self.conn.execute("DELETE FROM interval_secondary_grades WHERE pit_id = ? AND seq = ?", (pit_id, seq))
+        for analyte, weight_g in grades.items():
+            if weight_g is None:
+                continue
+            self.conn.execute(
+                "INSERT INTO interval_secondary_grades (pit_id, seq, analyte, weight_g) VALUES (?,?,?,?)",
+                (pit_id, seq, analyte, weight_g),
+            )
+        self.conn.commit()
+        self._recompute_pit(pit_id)
+        return []
+
+    @_locked
+    def get_interval_secondary_grades(self, pit_id: str) -> dict[int, dict[str, float]]:
+        """seq -> {analyte: weight_g}, for every secondary grade logged
+        anywhere on this pit -- the exact shape
+        `core.intercepts.compute_secondary_intercept_grades` wants for
+        its own `secondary_weights` parameter."""
+        rows = self.conn.execute(
+            "SELECT seq, analyte, weight_g FROM interval_secondary_grades WHERE pit_id = ?", (pit_id,)
+        ).fetchall()
+        out: dict[int, dict[str, float]] = {}
+        for r in rows:
+            out.setdefault(r["seq"], {})[r["analyte"]] = r["weight_g"]
+        return out
+
+    @_locked
+    def get_secondary_intercepts(self, pit_id: str) -> dict[str, list[float | None]]:
+        """analyte -> list, positionally aligned with `get_intercepts(pit_id)`
+        -- the same alignment `compute_secondary_intercept_grades` itself
+        produces. An analyte/position this pit never logged a value for
+        (dropped by that function as `None`, so never written to
+        `significant_intercepts_secondary` in the first place) reads
+        back as `None` here too, never a fabricated 0."""
+        intercepts = self.get_intercepts(pit_id)
+        rows = self.conn.execute(
+            "SELECT idx, analyte, average_grade_g_m3 FROM significant_intercepts_secondary WHERE pit_id = ?",
+            (pit_id,),
+        ).fetchall()
+        analytes = {r["analyte"] for r in rows}
+        out: dict[str, list[float | None]] = {a: [None] * len(intercepts) for a in analytes}
+        for r in rows:
+            if 0 <= r["idx"] < len(intercepts):
+                out[r["analyte"]][r["idx"]] = r["average_grade_g_m3"]
+        return out
+
+    @_locked
+    def list_project_analytes(self, project: str) -> list[str]:
+        """Every secondary analyte already logged for any pit in this
+        project -- drives the assay-entry form's own extra fields,
+        independently of whether metal-equivalent factors are
+        configured for any of them yet."""
+        rows = self.conn.execute(
+            """SELECT DISTINCT isg.analyte FROM interval_secondary_grades isg
+                   JOIN pits p ON p.pit_id = isg.pit_id
+                 WHERE p.project = ?
+                 ORDER BY isg.analyte""",
+            (project,),
+        ).fetchall()
+        return [r["analyte"] for r in rows]
+
+    @_locked
+    def get_metal_equivalent_config(self, project: str) -> list[MetalEquivalentFactor]:
+        rows = self.conn.execute(
+            """SELECT analyte, price_ratio_to_au, recovery_ratio_to_au
+                   FROM project_metal_equivalent_config WHERE project = ? ORDER BY analyte""",
+            (project,),
+        ).fetchall()
+        return [
+            MetalEquivalentFactor(
+                analyte=r["analyte"], price_ratio_to_au=r["price_ratio_to_au"],
+                recovery_ratio_to_au=r["recovery_ratio_to_au"],
+            )
+            for r in rows
+        ]
+
+    @_locked
+    def set_metal_equivalent_config(
+        self, project: str, analyte: str, price_ratio_to_au: float, recovery_ratio_to_au: float
+    ) -> None:
+        self.conn.execute(
+            """INSERT INTO project_metal_equivalent_config
+                   (project, analyte, price_ratio_to_au, recovery_ratio_to_au)
+               VALUES (?,?,?,?)
+               ON CONFLICT(project, analyte) DO UPDATE SET
+                   price_ratio_to_au=excluded.price_ratio_to_au,
+                   recovery_ratio_to_au=excluded.recovery_ratio_to_au""",
+            (project, analyte, price_ratio_to_au, recovery_ratio_to_au),
+        )
+        self.conn.commit()
+        self._recompute_project_metal_equivalents(project)
+
+    @_locked
+    def delete_metal_equivalent_config(self, project: str, analyte: str) -> None:
+        self.conn.execute(
+            "DELETE FROM project_metal_equivalent_config WHERE project = ? AND analyte = ?", (project, analyte)
+        )
+        self.conn.commit()
+        self._recompute_project_metal_equivalents(project)
+
+    def _recompute_project_metal_equivalents(self, project: str) -> None:
+        """Module 4 blocks are cheap to recompute (no kriging), so a
+        factor-config change reaches their own `au_eq_grade_g_m3`
+        immediately -- the same reactive promise every other block edit
+        already keeps. Module 4B targets are deliberately NOT
+        re-estimated here: `estimate_target` is a real kriging run
+        (seconds to minutes), never triggered as a side effect of an
+        unrelated settings edit; a target picks up the project's
+        current factors the next time it is (re-)built, same as every
+        other estimation parameter already works."""
+        rows = self.conn.execute(
+            """SELECT DISTINCT bp.block_id FROM block_pits bp
+                   JOIN pits p ON p.pit_id = bp.pit_id
+                 WHERE p.project = ?""",
+            (project,),
+        ).fetchall()
+        for r in rows:
+            self._recompute_block(r["block_id"])
+
+    def _project_for_block(self, block_id: str) -> str | None:
+        """Module 4's `Block` has no `project` field of its own (it is a
+        pure pit-grouping placeholder) -- this reads it indirectly via
+        any one member pit, which is the same approximation
+        `webapp/app.py`'s own `_project_blocks` closure already makes.
+        `None` for a block with no pits assigned yet."""
+        row = self.conn.execute(
+            """SELECT p.project FROM block_pits bp JOIN pits p ON p.pit_id = bp.pit_id
+                 WHERE bp.block_id = ? LIMIT 1""",
+            (block_id,),
+        ).fetchone()
+        return row["project"] if row else None
 
     # ------------------------------------------------------------------
     # Blocks (Module 4) -- block definition, Area and Density are the
@@ -468,6 +664,8 @@ class Repository:
             average_thickness_m=row["average_thickness_m"], volume_m3=row["volume_m3"],
             tonnage_t=row["tonnage_t"], resource_oz=row["resource_oz"],
             recoverable_90pct_oz=row["recoverable_90pct_oz"],
+            secondary_grades_g_m3=json.loads(row["secondary_grades_json"]) if row["secondary_grades_json"] else {},
+            au_eq_grade_g_m3=row["au_eq_grade_g_m3"],
         )
 
     def _recompute_block(self, block_id: str) -> None:
@@ -475,25 +673,31 @@ class Repository:
         if block is None:
             return
         pit_intercepts = {pid: self.get_intercepts(pid) for pid in block.pit_ids}
-        estimate = compute_block_estimate(block, pit_intercepts)
+        pit_secondary_intercepts = {pid: self.get_secondary_intercepts(pid) for pid in block.pit_ids}
+        project = self._project_for_block(block_id)
+        factors = self.get_metal_equivalent_config(project) if project else []
+        estimate = compute_block_estimate(block, pit_intercepts, pit_secondary_intercepts, factors)
         if estimate is None:
             self.conn.execute("DELETE FROM block_estimates WHERE block_id = ?", (block_id,))
         else:
             self.conn.execute(
                 """INSERT INTO block_estimates
                        (block_id, average_grade_g_m3, average_thickness_m, volume_m3, tonnage_t,
-                        resource_oz, recoverable_90pct_oz, updated_at)
-                   VALUES (?,?,?,?,?,?,?,?)
+                        resource_oz, recoverable_90pct_oz, updated_at, secondary_grades_json, au_eq_grade_g_m3)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(block_id) DO UPDATE SET
                        average_grade_g_m3=excluded.average_grade_g_m3,
                        average_thickness_m=excluded.average_thickness_m,
                        volume_m3=excluded.volume_m3, tonnage_t=excluded.tonnage_t,
                        resource_oz=excluded.resource_oz, recoverable_90pct_oz=excluded.recoverable_90pct_oz,
-                       updated_at=excluded.updated_at""",
+                       updated_at=excluded.updated_at, secondary_grades_json=excluded.secondary_grades_json,
+                       au_eq_grade_g_m3=excluded.au_eq_grade_g_m3""",
                 (
                     block_id, estimate.average_grade_g_m3, estimate.average_thickness_m, estimate.volume_m3,
                     estimate.tonnage_t, estimate.resource_oz, estimate.recoverable_90pct_oz,
                     dt.datetime.now(dt.timezone.utc).isoformat(),
+                    json.dumps(estimate.secondary_grades_g_m3) if estimate.secondary_grades_g_m3 else None,
+                    estimate.au_eq_grade_g_m3,
                 ),
             )
         self.conn.commit()
@@ -949,12 +1153,14 @@ class Repository:
             self.conn.execute(
                 """INSERT INTO mre_target_blocks
                        (target_id, block_x, block_y, block_size_m, grade_g_m3, diluted_grade_g_m3, kriging_variance,
-                        n_samples_used, thickness_m, volume_m3, tonnage_t, resource_oz, classification, block_top_rl)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        n_samples_used, thickness_m, volume_m3, tonnage_t, resource_oz, classification, block_top_rl,
+                        secondary_grades_json, au_eq_grade_g_m3)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     b.target_id, b.block_x, b.block_y, b.block_size_m, b.grade_g_m3, b.diluted_grade_g_m3,
                     b.kriging_variance, b.n_samples_used, b.thickness_m, b.volume_m3, b.tonnage_t, b.resource_oz,
                     b.classification, b.block_top_rl,
+                    json.dumps(b.secondary_grades_g_m3) if b.secondary_grades_g_m3 else None, b.au_eq_grade_g_m3,
                 ),
             )
         self.conn.execute(
@@ -975,6 +1181,191 @@ class Repository:
             "SELECT * FROM mre_target_blocks WHERE target_id = ? ORDER BY block_x, block_y", (target_id,)
         ).fetchall()
         return [_row_to_mre_target_block(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Feature 2 -- pit-shell nested-floor config. Plain CRUD, no cascade
+    # participation: a shell has no stored output of its own to go
+    # stale (core/mre_geospatial.py's `build_target_shells` recomputes
+    # it live, every time, from the target's current block model).
+    # ------------------------------------------------------------------
+
+    @_locked
+    def add_mre_target_shell(self, target_id: str, cutoff_g_m3: float, colour_hex: str, label: str) -> None:
+        self.conn.execute(
+            "INSERT INTO mre_target_shells (target_id, cutoff_g_m3, colour_hex, label) VALUES (?,?,?,?)",
+            (target_id, cutoff_g_m3, colour_hex, label),
+        )
+        self.conn.commit()
+
+    @_locked
+    def list_mre_target_shells(self, target_id: str) -> list[MreTargetShell]:
+        rows = self.conn.execute(
+            "SELECT * FROM mre_target_shells WHERE target_id = ? ORDER BY cutoff_g_m3", (target_id,)
+        ).fetchall()
+        return [
+            MreTargetShell(
+                id=r["id"], target_id=r["target_id"], cutoff_g_m3=r["cutoff_g_m3"],
+                colour_hex=r["colour_hex"], label=r["label"],
+            )
+            for r in rows
+        ]
+
+    @_locked
+    def delete_mre_target_shell(self, shell_id: int) -> None:
+        self.conn.execute("DELETE FROM mre_target_shells WHERE id = ?", (shell_id,))
+        self.conn.commit()
+
+    # ------------------------------------------------------------------
+    # Feature 4a: AI assistant settings -- a project's own opt-in. No
+    # row at all (the default for every project) is equivalent to a
+    # disabled one; see core/ai_assistant.py's own `ai_assistant_enabled`.
+    # ------------------------------------------------------------------
+
+    @_locked
+    def get_ai_settings(self, project: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT anthropic_api_key, model, enabled_at FROM project_ai_settings WHERE project = ?", (project,)
+        ).fetchone()
+        if row is None:
+            return None
+        return {"anthropic_api_key": row["anthropic_api_key"], "model": row["model"], "enabled_at": row["enabled_at"]}
+
+    @_locked
+    def save_ai_settings(self, project: str, api_key: str, model: str) -> None:
+        """Pastes/replaces `project`'s own Anthropic API key and sets
+        `enabled_at` to now -- saving a key IS the opt-in, there is no
+        separate toggle to also flip. Never echoes the key back out;
+        callers read it back only through `get_ai_settings` for the
+        settings page's own masked display."""
+        self.conn.execute(
+            """INSERT INTO project_ai_settings (project, anthropic_api_key, model, enabled_at)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(project) DO UPDATE SET
+                   anthropic_api_key = excluded.anthropic_api_key,
+                   model = excluded.model,
+                   enabled_at = excluded.enabled_at""",
+            (project, api_key, model, dt.datetime.now().isoformat()),
+        )
+        self.conn.commit()
+
+    @_locked
+    def clear_ai_settings(self, project: str) -> None:
+        """Removes `project`'s own row entirely -- back to the same
+        disabled-by-default state a project that never opened its AI
+        settings page is already in."""
+        self.conn.execute("DELETE FROM project_ai_settings WHERE project = ?", (project,))
+        self.conn.commit()
+
+    # ------------------------------------------------------------------
+    # Feature 4b: AI assistant chat -- conversations/messages, the
+    # plan-review queue a mutating tool call is held in until the user
+    # explicitly runs or cancels it, and the memory notes it may save.
+    # See core/ai_assistant.py's own `run_conversation_turn`.
+    # ------------------------------------------------------------------
+
+    @_locked
+    def create_ai_conversation(self, project: str, title: str) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO ai_conversations (project, title, created_at) VALUES (?, ?, ?)",
+            (project, title, dt.datetime.now().isoformat()),
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    @_locked
+    def get_ai_conversation(self, conversation_id: int) -> dict | None:
+        row = self.conn.execute("SELECT * FROM ai_conversations WHERE id = ?", (conversation_id,)).fetchone()
+        return None if row is None else dict(row)
+
+    @_locked
+    def list_ai_conversations(self, project: str) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM ai_conversations WHERE project = ? ORDER BY created_at DESC", (project,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    @_locked
+    def add_ai_message(self, conversation_id: int, role: str, content: str) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO ai_messages (conversation_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+            (conversation_id, role, content, dt.datetime.now().isoformat()),
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    @_locked
+    def list_ai_messages(self, conversation_id: int) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM ai_messages WHERE conversation_id = ? ORDER BY id", (conversation_id,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    @_locked
+    def create_ai_pending_plan(self, conversation_id: int, plan_json: str) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO ai_pending_plans (conversation_id, plan_json, status, created_at) VALUES (?, ?, 'pending', ?)",
+            (conversation_id, plan_json, dt.datetime.now().isoformat()),
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    @_locked
+    def get_ai_pending_plan(self, plan_id: int) -> dict | None:
+        row = self.conn.execute("SELECT * FROM ai_pending_plans WHERE id = ?", (plan_id,)).fetchone()
+        return None if row is None else dict(row)
+
+    @_locked
+    def list_ai_pending_plans(self, conversation_id: int, status: str | None = None) -> list[dict]:
+        if status is None:
+            rows = self.conn.execute(
+                "SELECT * FROM ai_pending_plans WHERE conversation_id = ? ORDER BY created_at", (conversation_id,)
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM ai_pending_plans WHERE conversation_id = ? AND status = ? ORDER BY created_at",
+                (conversation_id, status),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    @_locked
+    def set_ai_pending_plan_status(self, plan_id: int, status: str) -> None:
+        self.conn.execute("UPDATE ai_pending_plans SET status = ? WHERE id = ?", (status, plan_id))
+        self.conn.commit()
+
+    @_locked
+    def create_ai_note(self, project: str, note: str) -> int:
+        """Only ever called from a mutating tool's own handler, which
+        itself is only ever run after the user has explicitly approved
+        the queued plan that proposed it -- never on the assistant's
+        own say-so (see `core.ai_assistant._tool_save_note`)."""
+        cur = self.conn.execute(
+            "INSERT INTO ai_project_notes (project, note, created_at) VALUES (?, ?, ?)",
+            (project, note, dt.datetime.now().isoformat()),
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    @_locked
+    def list_ai_notes(self, project: str) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM ai_project_notes WHERE project = ? ORDER BY created_at DESC", (project,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    @_locked
+    def search_ai_messages(self, project: str, query: str) -> list[dict]:
+        """Plain `LIKE` search over every message in every one of
+        `project`'s own conversations -- no FTS5 dependency, consistent
+        with this app's own "no extra moving parts for a feature this
+        small" convention elsewhere."""
+        rows = self.conn.execute(
+            """SELECT m.* FROM ai_messages m
+               JOIN ai_conversations c ON c.id = m.conversation_id
+               WHERE c.project = ? AND m.content LIKE ?
+               ORDER BY m.created_at DESC""",
+            (project, f"%{query}%"),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
 
 def _row_to_gis_layer(row: sqlite3.Row) -> GisLayer:
@@ -1015,4 +1406,6 @@ def _row_to_mre_target_block(row: sqlite3.Row) -> MreTargetBlock:
         thickness_m=row["thickness_m"], volume_m3=row["volume_m3"], tonnage_t=row["tonnage_t"],
         resource_oz=row["resource_oz"], classification=row["classification"],
         block_size_m=row["block_size_m"], block_top_rl=row["block_top_rl"],
+        secondary_grades_g_m3=json.loads(row["secondary_grades_json"]) if row["secondary_grades_json"] else {},
+        au_eq_grade_g_m3=row["au_eq_grade_g_m3"],
     )

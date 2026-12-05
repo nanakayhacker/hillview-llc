@@ -16,6 +16,7 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import io
+import json
 import os
 import sys
 import uuid
@@ -24,8 +25,17 @@ from pathlib import Path
 
 from flask import Flask, Response, flash, redirect, render_template, request, send_from_directory, url_for
 
+from core.ai_assistant import (
+    AI_MODEL_CHOICES,
+    TOOL_REGISTRY,
+    AnthropicApiError,
+    ai_assistant_enabled,
+    extract_text,
+    run_conversation_turn,
+)
 from core.bulk_import import parse_and_import_workbook
 from core.dashboard import render_dashboard_fragments
+from core.drillhole_3d import COLOR_BY_CHOICES as DRILLHOLE_3D_COLOR_BY_CHOICES
 from core.drillhole_3d import build_drillhole_3d
 from core.geomodel_3d import (
     BLOCK_MODEL_COLOR_BY_CHOICES,
@@ -34,6 +44,7 @@ from core.geomodel_3d import (
     build_ore_zone_wireframe,
 )
 from core.export_excel import export_all
+from core.filtering import SHAPE_KINDS, AnalyticsFilter, filter_pits
 from core.gis import (
     GisError,
     KNOWN_PROJECT_EPSG,
@@ -62,8 +73,10 @@ from core.mre_geospatial import (
     MAX_SEARCH_RADIUS_M_RANGE,
     SPECIFIC_GRAVITY_RANGE,
     VARIOGRAM_MODEL_CHOICES,
+    build_target_shells,
     estimate_target,
     export_target_blocks_shapefile,
+    export_target_shells_shapefile,
     pits_in_boundary,
     validate_block_size_m,
     validate_dilution_pct,
@@ -145,6 +158,51 @@ def _import_error_message(feature: str, exc: Exception) -> str:
         f"({exc.__class__.__name__}: {exc}) -- this is a packaging bug, not an expected "
         "limitation. Please report this error, including the exact text above."
     )
+
+
+def _parse_analytics_filter(date_from: dt.date | None, date_to: dt.date | None) -> tuple[AnalyticsFilter, str | None]:
+    """Shared by analytics_page/analytics_export_csv -- the same
+    whitelist-and-silently-fall-back style this app's other query-
+    string-driven toggles already use, except for grade_min/grade_max,
+    where a malformed value is reported back as a flash message rather
+    than silently ignored (a geologist who mistypes a grade bound
+    should see that it didn't apply, not quietly get the unfiltered
+    chart set with no explanation).
+
+    The query string carries shape_kind and shape_id combined into one
+    `shape=<kind>:<id>` value (e.g. `block:B1`, `gis_layer:3`, `none:`)
+    rather than two separate params -- `core.filtering.AnalyticsFilter`
+    itself still keeps them as two clean fields; this is purely the web
+    layer's own encoding, letting the template offer ONE auto-submitting
+    select for "which shape to scope to", the same one-control-one-concept
+    pattern every other filter on this page already follows."""
+    raw_shape = request.args.get("shape", "none:")
+    shape_kind, _, shape_id = raw_shape.partition(":")
+    if shape_kind not in SHAPE_KINDS:
+        shape_kind = "none"
+    shape_id = shape_id or None
+    if shape_kind == "none":
+        shape_id = None
+
+    error = None
+    grade_min = grade_max = None
+    raw_min, raw_max = request.args.get("grade_min"), request.args.get("grade_max")
+    try:
+        if raw_min:
+            grade_min = float(raw_min)
+    except ValueError:
+        error = f"Ignored an invalid minimum grade {raw_min!r}."
+    try:
+        if raw_max:
+            grade_max = float(raw_max)
+    except ValueError:
+        error = f"Ignored an invalid maximum grade {raw_max!r}."
+
+    f = AnalyticsFilter(
+        date_from=date_from, date_to=date_to, shape_kind=shape_kind, shape_id=shape_id,
+        grade_min=grade_min, grade_max=grade_max,
+    )
+    return f, error
 
 
 _VECTOR_GLOB_PRIORITY: tuple[str, ...] = ("*.shp", "*.tab", "*.mif")
@@ -559,6 +617,209 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         flash(f"Project {project_name!r} and all of its data have been deleted.", "success")
         return redirect(url_for("projects_page"))
 
+    @app.route("/projects/<project_name>/metal-equivalents", methods=["GET", "POST"])
+    def project_metal_equivalents(project_name: str):
+        """Feature 1 settings page: a project's own price/recovery ratios
+        for converting each logged secondary analyte onto Au's scale.
+        No row for an analyte = not configured -- AuEq is never computed
+        for it, exactly as `core.metal_equivalent.compute_au_eq_grade`
+        itself refuses to guess."""
+        if project_name not in [r["name"] for r in repo.list_projects()]:
+            flash(f"No such project {project_name!r}.", "error")
+            return redirect(url_for("projects_page"))
+
+        if request.method == "POST":
+            action = request.form.get("action", "set")
+            analyte = request.form.get("analyte", "").strip()
+            if action == "delete":
+                if analyte:
+                    repo.delete_metal_equivalent_config(project_name, analyte)
+                    flash(f"Removed metal-equivalent factors for {analyte}.", "success")
+            else:
+                try:
+                    price_ratio = float(request.form.get("price_ratio_to_au", ""))
+                    recovery_ratio = float(request.form.get("recovery_ratio_to_au", ""))
+                except ValueError:
+                    flash("Price ratio and recovery ratio must both be numbers.", "error")
+                    return redirect(url_for("project_metal_equivalents", project_name=project_name))
+                if not analyte:
+                    flash("An analyte name is required.", "error")
+                    return redirect(url_for("project_metal_equivalents", project_name=project_name))
+                repo.set_metal_equivalent_config(project_name, analyte, price_ratio, recovery_ratio)
+                flash(f"{analyte} metal-equivalent factors saved -- AuEq recomputed across the project.", "success")
+            return redirect(url_for("project_metal_equivalents", project_name=project_name))
+
+        known_analytes = repo.list_project_analytes(project_name)
+        configured = {f.analyte: f for f in repo.get_metal_equivalent_config(project_name)}
+        return render_template(
+            "project_metal_equivalents.html", project_name=project_name,
+            known_analytes=known_analytes, configured=configured,
+        )
+
+    @app.route("/projects/<project_name>/ai-settings", methods=["GET", "POST"])
+    def project_ai_settings(project_name: str):
+        """Feature 4a settings page: a project's own opt-in to the AI
+        assistant. Pasting a key here is the only way
+        `ai_assistant_enabled` ever becomes True for this project --
+        with no key saved (every project's real default), no route in
+        this app can reach `core.ai_assistant.call_messages_api`. The
+        key itself is write-only from this page's own point of view:
+        it is never read back into a rendered template, only whether
+        one is configured."""
+        if project_name not in [r["name"] for r in repo.list_projects()]:
+            flash(f"No such project {project_name!r}.", "error")
+            return redirect(url_for("projects_page"))
+
+        if request.method == "POST":
+            action = request.form.get("action", "save")
+            if action == "clear":
+                repo.clear_ai_settings(project_name)
+                flash("AI assistant disabled -- API key removed.", "success")
+            else:
+                api_key = request.form.get("anthropic_api_key", "").strip()
+                model = request.form.get("model", "")
+                if not api_key:
+                    flash("An API key is required to enable the AI assistant.", "error")
+                    return redirect(url_for("project_ai_settings", project_name=project_name))
+                if model not in AI_MODEL_CHOICES:
+                    flash("Choose a model from the list.", "error")
+                    return redirect(url_for("project_ai_settings", project_name=project_name))
+                repo.save_ai_settings(project_name, api_key, model)
+                flash("AI assistant enabled for this project.", "success")
+            return redirect(url_for("project_ai_settings", project_name=project_name))
+
+        settings = repo.get_ai_settings(project_name)
+        return render_template(
+            "project_ai_settings.html", project_name=project_name,
+            enabled=ai_assistant_enabled(repo, project_name),
+            configured_model=settings["model"] if settings else None,
+            model_choices=AI_MODEL_CHOICES,
+        )
+
+    @app.route("/projects/<project_name>/assistant")
+    def project_assistant(project_name: str):
+        """Feature 4b: the chat UI itself. When the project has not
+        opted in (no key saved on its own AI settings page), this
+        renders a plain explanation and nothing else -- there is no
+        code path from here into `run_conversation_turn`/
+        `call_messages_api` unless `ai_assistant_enabled` is True, the
+        same gate `/projects/<name>/ai-settings` is built around."""
+        if project_name not in [r["name"] for r in repo.list_projects()]:
+            flash(f"No such project {project_name!r}.", "error")
+            return redirect(url_for("projects_page"))
+
+        enabled = ai_assistant_enabled(repo, project_name)
+        if not enabled:
+            return render_template("ai_assistant.html", project_name=project_name, enabled=False)
+
+        conversations = repo.list_ai_conversations(project_name)
+        conversation_id = request.args.get("conversation", type=int)
+        if conversation_id not in {c["id"] for c in conversations}:
+            conversation_id = conversations[0]["id"] if conversations else None
+
+        messages = []
+        pending_plan = None
+        if conversation_id is not None:
+            for m in repo.list_ai_messages(conversation_id):
+                text = extract_text(json.loads(m["content"]))
+                if text:  # tool_use/tool_result-only turns have nothing to show as chat text
+                    messages.append({"role": m["role"], "text": text})
+            pending = repo.list_ai_pending_plans(conversation_id, status="pending")
+            if pending:
+                plan_block = json.loads(pending[0]["plan_json"])
+                pending_plan = {"id": pending[0]["id"], "tool": plan_block["name"], "input": plan_block.get("input", {})}
+
+        search_query = request.args.get("q", "").strip()
+        search_results = (
+            [{"id": r["id"], "role": r["role"], "text": extract_text(json.loads(r["content"]))} for r in repo.search_ai_messages(project_name, search_query)]
+            if search_query else []
+        )
+
+        return render_template(
+            "ai_assistant.html", project_name=project_name, enabled=True,
+            conversations=conversations, conversation_id=conversation_id,
+            messages=messages, pending_plan=pending_plan,
+            notes=repo.list_ai_notes(project_name),
+            search_query=search_query, search_results=search_results,
+        )
+
+    @app.route("/projects/<project_name>/assistant/conversations", methods=["POST"])
+    def project_assistant_new_conversation(project_name: str):
+        title = request.form.get("title", "").strip() or "Conversation"
+        conversation_id = repo.create_ai_conversation(project_name, title)
+        return redirect(url_for("project_assistant", project_name=project_name, conversation=conversation_id))
+
+    @app.route("/projects/<project_name>/assistant/conversations/<int:conversation_id>/messages", methods=["POST"])
+    def project_assistant_send_message(project_name: str, conversation_id: int):
+        if not ai_assistant_enabled(repo, project_name):
+            flash("AI assistant is not enabled for this project.", "error")
+            return redirect(url_for("project_assistant", project_name=project_name))
+
+        user_text = request.form.get("message", "").strip()
+        if not user_text:
+            flash("Type a message first.", "error")
+            return redirect(url_for("project_assistant", project_name=project_name, conversation=conversation_id))
+
+        settings = repo.get_ai_settings(project_name)
+        try:
+            result = run_conversation_turn(
+                repo, project_name, conversation_id, user_text,
+                settings["anthropic_api_key"], settings["model"],
+            )
+        except AnthropicApiError as exc:
+            flash(f"The AI assistant could not be reached: {exc}", "error")
+        else:
+            if result.pending_plan_id is not None:
+                flash("The assistant proposed an action -- review it below before it runs.", "success")
+        return redirect(url_for("project_assistant", project_name=project_name, conversation=conversation_id))
+
+    def _resolve_pending_plan(plan_id: int):
+        plan = repo.get_ai_pending_plan(plan_id)
+        if plan is None or plan["status"] != "pending":
+            return None, None, None
+        conversation = repo.get_ai_conversation(plan["conversation_id"])
+        return plan, conversation, json.loads(plan["plan_json"])
+
+    @app.route("/ai/plans/<int:plan_id>/run", methods=["POST"])
+    def ai_plan_run(plan_id: int):
+        """Runs a queued mutating tool call for real -- the ONLY place
+        in this app any of `create_pit`/`save_note`/`regenerate_exports`
+        is ever actually invoked, and only once the user has clicked
+        this button. `regenerate_exports`'s own `output_dir` is filled
+        in here from `app.exports_dir`, never supplied by the model."""
+        plan, conversation, block = _resolve_pending_plan(plan_id)
+        if plan is None:
+            flash("That action is no longer pending.", "error")
+            return redirect(url_for("projects_page"))
+
+        spec = TOOL_REGISTRY.get(block["name"])
+        args = dict(block.get("input", {}))
+        if block["name"] == "regenerate_exports":
+            args["output_dir"] = str(app.exports_dir)
+        try:
+            result = spec.handler(repo, args)
+        except (RepositoryError, ValueError, KeyError) as exc:
+            flash(f"Could not run the proposed action: {exc}", "error")
+        else:
+            tool_result = [{"type": "tool_result", "tool_use_id": block["id"], "content": json.dumps(result, default=str)}]
+            repo.add_ai_message(plan["conversation_id"], "user", json.dumps(tool_result))
+            repo.set_ai_pending_plan_status(plan_id, "executed")
+            flash("Action run.", "success")
+        return redirect(url_for("project_assistant", project_name=conversation["project"], conversation=plan["conversation_id"]))
+
+    @app.route("/ai/plans/<int:plan_id>/cancel", methods=["POST"])
+    def ai_plan_cancel(plan_id: int):
+        plan, conversation, block = _resolve_pending_plan(plan_id)
+        if plan is None:
+            flash("That action is no longer pending.", "error")
+            return redirect(url_for("projects_page"))
+
+        tool_result = [{"type": "tool_result", "tool_use_id": block["id"], "content": json.dumps({"cancelled_by_user": True})}]
+        repo.add_ai_message(plan["conversation_id"], "user", json.dumps(tool_result))
+        repo.set_ai_pending_plan_status(plan_id, "cancelled")
+        flash("Action cancelled.", "success")
+        return redirect(url_for("project_assistant", project_name=conversation["project"], conversation=plan["conversation_id"]))
+
     @app.route("/projects")
     def projects_page():
         projects = repo.list_projects()
@@ -675,11 +936,15 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         else:
             selected_pits = []
 
+        color_by = request.args.get("color_by", "lithology")
+        if color_by not in DRILLHOLE_3D_COLOR_BY_CHOICES:
+            color_by = "lithology"
+
         fragment = None
         if selected_pits:
             import plotly.io as pio
 
-            fig = build_drillhole_3d(repo, selected_pits)
+            fig = build_drillhole_3d(repo, selected_pits, color_by=color_by)
             try:
                 wireframe = build_ore_zone_wireframe(repo, selected_pits)
                 if wireframe is not None:
@@ -699,6 +964,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             projects=projects, project=project,
             pits_in_project=pits_in_project, selected_pits=selected_pits,
             fragment=fragment, truncated=truncated, pit_limit=DRILLHOLE_3D_DEFAULT_PIT_LIMIT,
+            color_by=color_by, color_by_choices=DRILLHOLE_3D_COLOR_BY_CHOICES,
         )
 
     # ------------------------------------------------------------------
@@ -1020,7 +1286,12 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             flash(f"No such pit {pit_id!r}.", "error")
             return redirect(url_for("dashboard"))
         intervals = repo.get_intervals(pit_id)
-        return render_template("assay_entry.html", pit=pit, intervals=intervals)
+        analytes = repo.list_project_analytes(pit.project)
+        secondary_by_seq = repo.get_interval_secondary_grades(pit_id)
+        return render_template(
+            "assay_entry.html", pit=pit, intervals=intervals, analytes=analytes,
+            secondary_by_seq=secondary_by_seq,
+        )
 
     @app.route("/pits/<pit_id>/intervals/<int:seq>/assay", methods=["POST"])
     def assay_save(pit_id: str, seq: int):
@@ -1035,8 +1306,43 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         if errors:
             for e in errors:
                 flash(e.message, "error")
-        else:
-            flash(f"Interval {seq} Au Weight saved.", "success")
+            return redirect(url_for("assay_entry", pit_id=pit_id))
+
+        # Feature 1 -- secondary analytes (Ag, a base metal, ...), one
+        # optional field per analyte already known to this project plus
+        # an optional "new analyte" pair to introduce one for the first
+        # time. A field left blank clears that one analyte's own weight
+        # for this interval (same convention as Au Weight itself) --
+        # never a fabricated number standing in for "not logged".
+        pit = repo.get_pit(pit_id)
+        known_analytes = repo.list_project_analytes(pit.project) if pit else []
+
+        grades: dict[str, float] = {}
+        bad_values: list[str] = []
+        for analyte in known_analytes:
+            raw_secondary = request.form.get(f"secondary__{analyte}", "").strip()
+            if raw_secondary == "":
+                continue
+            try:
+                grades[analyte] = float(raw_secondary)
+            except ValueError:
+                bad_values.append(analyte)
+        new_name = request.form.get("new_analyte_name", "").strip()
+        new_weight = request.form.get("new_analyte_weight_g", "").strip()
+        if new_name and new_weight:
+            try:
+                grades[new_name] = float(new_weight)
+            except ValueError:
+                bad_values.append(new_name)
+        for analyte in bad_values:
+            flash(f"{analyte} weight is not a number -- not saved.", "error")
+
+        if grades or known_analytes:
+            secondary_errors = repo.save_interval_secondary_grades(pit_id, seq, grades)
+            for e in secondary_errors:
+                flash(e.message, "error")
+
+        flash(f"Interval {seq} assay saved.", "success")
         return redirect(url_for("assay_entry", pit_id=pit_id))
 
     # ------------------------------------------------------------------
@@ -1233,8 +1539,18 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                     for cls in ("Measured", "Indicated", "Inferred")
                 },
             }
+        # Feature 1: which secondary-analyte columns to show, if any --
+        # a block's own dict may be empty even when the project has
+        # analytes configured (e.g. this particular run predates them).
+        secondary_analytes: list[str] = []
+        for b in blocks:
+            for analyte in b.secondary_grades_g_m3:
+                if analyte not in secondary_analytes:
+                    secondary_analytes.append(analyte)
+        secondary_analytes.sort()
         return render_template(
             "mre_target_detail.html", target=target, boundary_layer=boundary_layer, blocks=blocks, totals=totals,
+            secondary_analytes=secondary_analytes,
         )
 
     @app.route("/mre-targets/<target_id>/estimate", methods=["POST"])
@@ -1245,7 +1561,12 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             return redirect(url_for("mre_targets_list"))
         boundary_layer = repo.get_gis_layer(target.boundary_layer_id)
         try:
-            result = estimate_target(repo, target, boundary_layer, app.layers_dir)
+            secondary_analytes = repo.list_project_analytes(target.project)
+            factors = repo.get_metal_equivalent_config(target.project)
+            result = estimate_target(
+                repo, target, boundary_layer, app.layers_dir,
+                secondary_analytes=secondary_analytes, factors=factors,
+            )
             repo.save_target_estimation(target_id, result.variogram, result.blocks)
             flash(
                 f"Estimated {len(result.blocks)} blocks from {result.n_samples} samples across "
@@ -1330,6 +1651,73 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             return redirect(url_for("mre_target_detail", target_id=target_id))
         return send_from_directory(reports_dir, zip_path.name, as_attachment=True)
 
+    # ------------------------------------------------------------------
+    # Feature 2 -- pit-shell nested-floor export. A shell's own
+    # geometry/floor/tonnage is a LIVE view (core.mre_geospatial.
+    # build_target_shells) over this target's current block model --
+    # never stored, so configuring/removing one needs no recompute
+    # cascade of its own.
+    # ------------------------------------------------------------------
+
+    @app.route("/mre-targets/<target_id>/shells", methods=["GET", "POST"])
+    def mre_target_shells(target_id: str):
+        target = repo.get_mre_target(target_id)
+        if target is None:
+            flash(f"No such target {target_id!r}.", "error")
+            return redirect(url_for("mre_targets_list"))
+
+        if request.method == "POST":
+            label = request.form.get("label", "").strip()
+            colour_hex = request.form.get("colour_hex", "").strip()
+            try:
+                cutoff_g_m3 = float(request.form.get("cutoff_g_m3", ""))
+            except ValueError:
+                flash("Cutoff grade must be a number.", "error")
+                return redirect(url_for("mre_target_shells", target_id=target_id))
+            if not label or not colour_hex:
+                flash("A label and a colour are required.", "error")
+                return redirect(url_for("mre_target_shells", target_id=target_id))
+            try:
+                repo.add_mre_target_shell(target_id, cutoff_g_m3, colour_hex, label)
+            except Exception as exc:  # sqlite IntegrityError on a duplicate cutoff
+                flash(f"Could not add shell: {exc}", "error")
+            else:
+                flash(f"Shell {label!r} ({cutoff_g_m3:g} g/m³) added.", "success")
+            return redirect(url_for("mre_target_shells", target_id=target_id))
+
+        shells_config = repo.list_mre_target_shells(target_id)
+        shells = []
+        if target.estimated_at is not None and shells_config:
+            try:
+                shells = build_target_shells(repo, target, shells_config)
+            except ImportError as exc:
+                flash(_import_error_message("Pit shells", exc), "error")
+        return render_template(
+            "mre_target_shells.html", target=target, shells_config=shells_config, shells=shells,
+        )
+
+    @app.route("/mre-targets/<target_id>/shells/<int:shell_id>/delete", methods=["POST"])
+    def mre_target_shell_delete(target_id: str, shell_id: int):
+        repo.delete_mre_target_shell(shell_id)
+        flash("Shell removed.", "success")
+        return redirect(url_for("mre_target_shells", target_id=target_id))
+
+    @app.route("/mre-targets/<target_id>/shells.zip")
+    def mre_target_shells_shapefile(target_id: str):
+        target = repo.get_mre_target(target_id)
+        if target is None:
+            flash(f"No such target {target_id!r}.", "error")
+            return redirect(url_for("mre_targets_list"))
+        shells_config = repo.list_mre_target_shells(target_id)
+        reports_dir = app.layers_dir / target.project / "mre_reports"
+        try:
+            shells = build_target_shells(repo, target, shells_config)
+            zip_path = export_target_shells_shapefile(repo, target, shells, app.layers_dir, reports_dir)
+        except (GisError, ImportError) as exc:
+            flash(f"Could not export the shell shapefile: {exc}", "error")
+            return redirect(url_for("mre_target_shells", target_id=target_id))
+        return send_from_directory(reports_dir, zip_path.name, as_attachment=True)
+
     @app.route("/mre-targets/<target_id>/block-model-3d")
     def mre_target_block_model_3d(target_id: str):
         """The real 3D block-model "buildup" view -- every one of this
@@ -1375,9 +1763,11 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             # way an unavailable gempy does rather than a hard 500.
             wireframe = None
 
+        shells_config = repo.list_mre_target_shells(target_id) if color_by == "shell" else None
+
         import plotly.io as pio
 
-        fig = build_block_model_figure(rendered_blocks, wireframe=wireframe, color_by=color_by)
+        fig = build_block_model_figure(rendered_blocks, wireframe=wireframe, color_by=color_by, shells=shells_config)
         fragment = pio.to_html(fig, include_plotlyjs=False, full_html=False, div_id="block-model-3d-chart")
 
         return render_template(
@@ -1423,6 +1813,25 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         if name in projects:
             return name
         return projects[0] if projects else None
+
+    def _project_blocks(project: str) -> list[Block]:
+        """Blocks offered in the Analytics shape filter's own dropdown --
+        `Block` has no project field of its own (Module 4's own design,
+        see core/models.py), so "belongs to this project" is read off
+        whether any of its member pits do."""
+        project_pit_ids = {p.pit_id for p in repo.list_pits() if p.project == project}
+        return [b for b in repo.list_blocks() if project_pit_ids & set(b.pit_ids)]
+
+    def _project_polygon_layers(project: str) -> list[GisLayer]:
+        """The uploaded vector layers that could plausibly serve as a
+        shape to filter pits by -- point-in-polygon only makes sense
+        against a Polygon/MultiPolygon layer, so a line/point layer is
+        never offered here even though it's still listed on the GIS
+        Maps page for other purposes."""
+        return [
+            layer for layer in repo.list_gis_layers(project)
+            if layer.geometry_type in ("Polygon", "MultiPolygon")
+        ]
 
     def _suggested_epsg(project: str) -> int | None:
         """Module 6's CRS-detection agent: KNOWN_PROJECT_EPSG by name
@@ -1779,7 +2188,6 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         "never trap the user" care `drillhole_3d_page`'s own pit-count
         cap already applies for a different real freeze risk."""
         project = _current_project()
-        fragments = render_dashboard_fragments(repo, project) if project else []
 
         granularity = request.args.get("granularity", "month")
         if granularity not in GRANULARITIES:
@@ -1800,13 +2208,45 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         if date_from and date_to:
             drill_label = f"{date_from.isoformat()} to {date_to.isoformat()}"
 
-        period_rows = aggregate_by_period(repo, project, granularity, date_from, date_to) if project else []
+        analytics_filter, shape_filter_error = _parse_analytics_filter(date_from, date_to)
+        pit_ids = None
+        if project:
+            try:
+                pit_ids = [p.pit_id for p in filter_pits(repo, project, analytics_filter, layers_dir=app.layers_dir)]
+            except ImportError as exc:
+                flash(_import_error_message("The shape-scoped Analytics filter", exc), "error")
+                pit_ids = None  # fall back to the unfiltered view rather than 500ing
+        if shape_filter_error:
+            flash(shape_filter_error, "error")
+
+        fragments = render_dashboard_fragments(repo, project, pit_ids) if project else []
+        period_rows = aggregate_by_period(repo, project, granularity, date_from, date_to, pit_ids) if project else []
         comparisons = compare_consecutive_periods(period_rows)
         current_comparisons = current_period_comparison(period_rows)
         pivot_periods, pivot_loggers, pivot_table = (
-            build_pivot_table(repo, project, granularity, value=pivot_value, date_from=date_from, date_to=date_to)
+            build_pivot_table(
+                repo, project, granularity, value=pivot_value, date_from=date_from, date_to=date_to, pit_ids=pit_ids
+            )
             if project else ([], [], {})
         )
+
+        # The shape/grade filter's own query-string encoding, reused on
+        # every link this page builds (drill-down, "view full history",
+        # CSV export) so following one of them never silently drops the
+        # filter a geologist had applied.
+        filter_query_args: dict[str, str | float] = {}
+        if analytics_filter.shape_kind != "none":
+            filter_query_args["shape"] = f"{analytics_filter.shape_kind}:{analytics_filter.shape_id or ''}"
+        if analytics_filter.grade_min is not None:
+            filter_query_args["grade_min"] = analytics_filter.grade_min
+        if analytics_filter.grade_max is not None:
+            filter_query_args["grade_max"] = analytics_filter.grade_max
+
+        csv_link_args = dict(filter_query_args)
+        if request.args.get("from"):
+            csv_link_args["from"] = request.args["from"]
+        if request.args.get("to"):
+            csv_link_args["to"] = request.args["to"]
 
         next_finer = NEXT_FINER[granularity]
         drill_urls: dict[str, str] = {}
@@ -1815,7 +2255,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                 start, end = period_bounds(row.period, granularity)
                 drill_urls[row.period] = url_for(
                     "analytics_page", project=project, granularity=next_finer,
-                    **{"from": start.isoformat(), "to": end.isoformat()},
+                    **{"from": start.isoformat(), "to": end.isoformat()}, **filter_query_args,
                 )
 
         return render_template(
@@ -1826,6 +2266,11 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             metric_labels=METRIC_LABELS,
             pivot_periods=pivot_periods, pivot_loggers=pivot_loggers, pivot_table=pivot_table,
             pivot_value=pivot_value, drill_urls=drill_urls, drill_label=drill_label,
+            shape_value=f"{analytics_filter.shape_kind}:{analytics_filter.shape_id or ''}",
+            grade_min=analytics_filter.grade_min, grade_max=analytics_filter.grade_max,
+            project_blocks=_project_blocks(project) if project else [],
+            project_polygon_layers=_project_polygon_layers(project) if project else [],
+            filter_query_args=filter_query_args, csv_link_args=csv_link_args,
         )
 
     @app.route("/analytics/export.csv")
@@ -1854,9 +2299,15 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         except ValueError:
             date_from = date_to = None
 
-        period_rows = aggregate_by_period(repo, project, granularity, date_from, date_to)
+        analytics_filter, _ = _parse_analytics_filter(date_from, date_to)
+        try:
+            pit_ids = [p.pit_id for p in filter_pits(repo, project, analytics_filter, layers_dir=app.layers_dir)]
+        except ImportError:
+            pit_ids = None  # same graceful fallback as the page itself -- the export still downloads
+
+        period_rows = aggregate_by_period(repo, project, granularity, date_from, date_to, pit_ids)
         pivot_periods, pivot_loggers, pivot_table = build_pivot_table(
-            repo, project, granularity, value=pivot_value, date_from=date_from, date_to=date_to
+            repo, project, granularity, value=pivot_value, date_from=date_from, date_to=date_to, pit_ids=pit_ids
         )
 
         buf = io.StringIO()

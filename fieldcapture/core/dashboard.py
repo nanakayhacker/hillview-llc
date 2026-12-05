@@ -46,11 +46,19 @@ _LAYOUT_DEFAULTS = dict(
 )
 
 
-def _project_pits(repo: Repository, project: str):
-    return [p for p in repo.list_pits() if p.project == project]
+def _project_pits(repo: Repository, project: str, pit_ids: list[str] | None = None):
+    """`pit_ids`, when given (e.g. from Feature 3's shape/grade filter in
+    `core/filtering.py`), restricts the project's own pits to just that
+    subset -- additive, `None` (the default) preserves today's unfiltered
+    behaviour exactly, so every existing caller/test is untouched."""
+    pits = [p for p in repo.list_pits() if p.project == project]
+    if pit_ids is not None:
+        allowed = set(pit_ids)
+        pits = [p for p in pits if p.pit_id in allowed]
+    return pits
 
 
-def build_lithology_donut(repo: Repository, project: str):
+def build_lithology_donut(repo: Repository, project: str, pit_ids: list[str] | None = None):
     """Identity/parts-of-whole: share of logged interval thickness by
     lithology for the project -- a donut, not a pie (the hole makes
     room for the project's own total metres logged as a centre label,
@@ -58,7 +66,7 @@ def build_lithology_donut(repo: Repository, project: str):
     import plotly.graph_objects as go
 
     counts: Counter[str] = Counter()
-    for pit in _project_pits(repo, project):
+    for pit in _project_pits(repo, project, pit_ids):
         for interval in repo.get_intervals(pit.pit_id):
             counts[interval.lithology] += interval.to_m - interval.from_m
 
@@ -83,14 +91,14 @@ def build_lithology_donut(repo: Repository, project: str):
     return fig
 
 
-def build_grade_trend(repo: Repository, project: str):
+def build_grade_trend(repo: Repository, project: str, pit_ids: list[str] | None = None):
     """Magnitude-over-time: mean Pit Block Grade by ISO week for pits
     that have one -- a single-series line, one axis, no invented
     smoothing."""
     import plotly.graph_objects as go
 
     by_week: dict[tuple[int, int], list[float]] = defaultdict(list)
-    for pit in _project_pits(repo, project):
+    for pit in _project_pits(repo, project, pit_ids):
         _, block_grade, _ = repo.get_pit_aggregates(pit.pit_id)
         if block_grade is not None:
             by_week[(pit.date.isocalendar()[0], pit.date.isocalendar()[1])].append(block_grade)
@@ -124,11 +132,11 @@ class TeamMetrics:
     total_volume_m3: float
 
 
-def _team_metrics(repo: Repository, project: str) -> list[TeamMetrics]:
+def _team_metrics(repo: Repository, project: str, pit_ids: list[str] | None = None) -> list[TeamMetrics]:
     from core.computations import is_fully_assayed
 
     by_logger: dict[str, list] = defaultdict(list)
-    for pit in _project_pits(repo, project):
+    for pit in _project_pits(repo, project, pit_ids):
         by_logger[pit.logger].append(pit)
 
     out = []
@@ -159,7 +167,7 @@ def _team_metrics(repo: Repository, project: str) -> list[TeamMetrics]:
     return sorted(out, key=lambda m: m.logger)
 
 
-def build_team_spider(repo: Repository, project: str):
+def build_team_spider(repo: Repository, project: str, pit_ids: list[str] | None = None):
     """Profile comparison: one closed radar trace per logger, each
     metric independently min-max normalised to 0-100 (so a pit count of
     40 and a grade of 0.09 share one radial scale) -- identity colour,
@@ -167,7 +175,7 @@ def build_team_spider(repo: Repository, project: str):
     filters change elsewhere on the page."""
     import plotly.graph_objects as go
 
-    metrics = _team_metrics(repo, project)
+    metrics = _team_metrics(repo, project, pit_ids)
     if not metrics:
         return go.Figure()
 
@@ -207,13 +215,13 @@ def build_team_spider(repo: Repository, project: str):
     return fig
 
 
-def build_washing_kpi_bar(repo: Repository, project: str):
+def build_washing_kpi_bar(repo: Repository, project: str, pit_ids: list[str] | None = None):
     """Team KPI: total washed volume (sum of Box Volume, m³) per
     logger -- a single-series magnitude bar, sorted descending so the
     highest-output logger reads first."""
     import plotly.graph_objects as go
 
-    metrics = sorted(_team_metrics(repo, project), key=lambda m: -m.total_volume_m3)
+    metrics = sorted(_team_metrics(repo, project, pit_ids), key=lambda m: -m.total_volume_m3)
     fig = go.Figure(
         go.Bar(
             x=[m.logger for m in metrics], y=[m.total_volume_m3 for m in metrics],
@@ -230,7 +238,7 @@ def build_washing_kpi_bar(repo: Repository, project: str):
     return fig
 
 
-def build_zone_donut(repo: Repository, project: str):
+def build_zone_donut(repo: Repository, project: str, pit_ids: list[str] | None = None):
     """Identity/parts-of-whole, by ZONE rather than lithology --
     overburden vs ore vs saprock/saprolite share of logged metres,
     answering "how much of what we logged was actually ore-bearing"
@@ -239,7 +247,7 @@ def build_zone_donut(repo: Repository, project: str):
     import plotly.graph_objects as go
 
     counts: Counter[str] = Counter()
-    for pit in _project_pits(repo, project):
+    for pit in _project_pits(repo, project, pit_ids):
         for interval in repo.get_intervals(pit.pit_id):
             counts[interval.zone] += interval.to_m - interval.from_m
 
@@ -264,7 +272,7 @@ def build_zone_donut(repo: Repository, project: str):
     return fig
 
 
-def build_recovery_significance_donut(repo: Repository, project: str):
+def build_recovery_significance_donut(repo: Repository, project: str, pit_ids: list[str] | None = None):
     """Identity/parts-of-whole over Module 1's own Recovery Remarks
     classification -- what share of logged, remarked intervals fall
     into each significance bucket (Nil, Traces, Recovered, etc). Each
@@ -278,7 +286,7 @@ def build_recovery_significance_donut(repo: Repository, project: str):
     import plotly.graph_objects as go
 
     counts: Counter[str] = Counter()
-    for pit in _project_pits(repo, project):
+    for pit in _project_pits(repo, project, pit_ids):
         for interval in repo.get_intervals(pit.pit_id):
             if interval.recovery_remarks:
                 counts[interval.recovery_remarks.split("|")[0]] += 1
@@ -298,7 +306,7 @@ def build_recovery_significance_donut(repo: Repository, project: str):
     return fig
 
 
-def build_grade_histogram(repo: Repository, project: str, n_bins: int = 10):
+def build_grade_histogram(repo: Repository, project: str, n_bins: int = 10, pit_ids: list[str] | None = None):
     """Distribution, not just a mean: every Module-3 significant
     intercept's own volume-weighted average grade, binned -- a project
     whose grade trend line (`build_grade_trend`) looks flat can still
@@ -307,7 +315,7 @@ def build_grade_histogram(repo: Repository, project: str, n_bins: int = 10):
 
     grades = [
         ic.average_grade_g_m3
-        for pit in _project_pits(repo, project)
+        for pit in _project_pits(repo, project, pit_ids)
         for ic in repo.get_intercepts(pit.pit_id)
     ]
     fig = go.Figure(
@@ -325,14 +333,14 @@ def build_grade_histogram(repo: Repository, project: str, n_bins: int = 10):
     return fig
 
 
-def build_pit_status_bar(repo: Repository, project: str):
+def build_pit_status_bar(repo: Repository, project: str, pit_ids: list[str] | None = None):
     """A real-time snapshot, not a time series: how many of this
     project's own pits are open/complete/locked right now -- the one
     number a field supervisor wants at a glance that none of the other
     charts here show (they all look at logged DATA, not pit STATE)."""
     import plotly.graph_objects as go
 
-    counts = Counter(p.status for p in _project_pits(repo, project))
+    counts = Counter(p.status for p in _project_pits(repo, project, pit_ids))
     order = ["open", "complete", "locked"]
     labels = [s.capitalize() for s in order if counts.get(s, 0) > 0] or ["Open"]
     values = [counts.get(s, 0) for s in order if counts.get(s, 0) > 0] or [0]
@@ -351,7 +359,7 @@ def build_pit_status_bar(repo: Repository, project: str):
     return fig
 
 
-def build_cumulative_pits_trend(repo: Repository, project: str):
+def build_cumulative_pits_trend(repo: Repository, project: str, pit_ids: list[str] | None = None):
     """Complementary to `build_grade_trend`'s per-week view: a running
     TOTAL of pits logged over time, by week -- the project's own
     cumulative progress curve, the shape a field supervisor tracking
@@ -361,7 +369,7 @@ def build_cumulative_pits_trend(repo: Repository, project: str):
     import plotly.graph_objects as go
 
     by_week: Counter[tuple[int, int]] = Counter()
-    for pit in _project_pits(repo, project):
+    for pit in _project_pits(repo, project, pit_ids):
         by_week[pit.date.isocalendar()[0], pit.date.isocalendar()[1]] += 1
 
     weeks = sorted(by_week)
@@ -388,7 +396,7 @@ def build_cumulative_pits_trend(repo: Repository, project: str):
     return fig
 
 
-def build_significant_intercepts_3d(repo: Repository, project: str):
+def build_significant_intercepts_3d(repo: Repository, project: str, pit_ids: list[str] | None = None):
     """Geospatial magnitude in 3D: every significant intercept
     (Module 3's own output, never recomputed here) as a vertical
     segment at the pit's real Easting/Northing, from-depth to to-depth,
@@ -396,20 +404,20 @@ def build_significant_intercepts_3d(repo: Repository, project: str):
     blue ramp -- light = low grade, dark = high, never a rainbow."""
     import plotly.graph_objects as go
 
-    xs, ys, zs_from, zs_to, grades, pit_ids = [], [], [], [], [], []
-    for pit in _project_pits(repo, project):
+    xs, ys, zs_from, zs_to, grades, trace_pit_ids = [], [], [], [], [], []
+    for pit in _project_pits(repo, project, pit_ids):
         for ic in repo.get_intercepts(pit.pit_id):
             xs.append(pit.easting)
             ys.append(pit.northing)
             zs_from.append(-ic.from_m)
             zs_to.append(-ic.to_m)
             grades.append(ic.average_grade_g_m3)
-            pit_ids.append(pit.pit_id)
+            trace_pit_ids.append(pit.pit_id)
 
     fig = go.Figure()
     if grades:
         lo, hi = min(grades), max(grades)
-        for x, y, z0, z1, g, pid in zip(xs, ys, zs_from, zs_to, grades, pit_ids):
+        for x, y, z0, z1, g, pid in zip(xs, ys, zs_from, zs_to, grades, trace_pit_ids):
             t = (g - lo) / (hi - lo) if hi > lo else 0.5
             idx = min(int(t * (len(SEQUENTIAL_BLUE) - 1)), len(SEQUENTIAL_BLUE) - 1)
             fig.add_trace(
@@ -445,27 +453,30 @@ def build_significant_intercepts_3d(repo: Repository, project: str):
     return fig
 
 
-def render_dashboard_fragments(repo: Repository, project: str) -> list[str]:
+def render_dashboard_fragments(repo: Repository, project: str, pit_ids: list[str] | None = None) -> list[str]:
     """One HTML fragment per figure (`<div>` + its own inline script),
     `include_plotlyjs=False` on every one -- the page embedding these
     loads `/static/vendor/plotly.min.js` exactly once (see
     `webapp/templates/dashboard.html`), not re-inlined per chart. That
     vendor file is itself a local copy of the same JS (fetched once
     from the installed `plotly` package, not a CDN), so the whole page
-    renders fully offline."""
+    renders fully offline. `pit_ids`, when given, narrows every one of
+    these ten charts to the same subset (Feature 3's shape/grade
+    filter) -- `None` (the default) renders the whole project exactly
+    as before this parameter existed."""
     import plotly.io as pio
 
     figures = [
-        build_lithology_donut(repo, project),
-        build_zone_donut(repo, project),
-        build_recovery_significance_donut(repo, project),
-        build_grade_trend(repo, project),
-        build_cumulative_pits_trend(repo, project),
-        build_grade_histogram(repo, project),
-        build_pit_status_bar(repo, project),
-        build_team_spider(repo, project),
-        build_washing_kpi_bar(repo, project),
-        build_significant_intercepts_3d(repo, project),
+        build_lithology_donut(repo, project, pit_ids),
+        build_zone_donut(repo, project, pit_ids),
+        build_recovery_significance_donut(repo, project, pit_ids),
+        build_grade_trend(repo, project, pit_ids),
+        build_cumulative_pits_trend(repo, project, pit_ids),
+        build_grade_histogram(repo, project, pit_ids=pit_ids),
+        build_pit_status_bar(repo, project, pit_ids),
+        build_team_spider(repo, project, pit_ids),
+        build_washing_kpi_bar(repo, project, pit_ids),
+        build_significant_intercepts_3d(repo, project, pit_ids),
     ]
     return [
         pio.to_html(fig, include_plotlyjs=False, full_html=False, div_id=f"chart-{i}")

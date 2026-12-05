@@ -55,7 +55,8 @@ from typing import TYPE_CHECKING
 
 from core.computations import compute_interval
 from core.gis import GisError
-from core.models import GisLayer, MreTargetBlock, PitHeader
+from core.metal_equivalent import MetalEquivalentFactor, compute_au_eq_grade
+from core.models import GisLayer, MreTargetBlock, MreTargetShell, PitHeader
 
 if TYPE_CHECKING:
     # core.geostatistics itself eagerly `import numpy as np` (a real,
@@ -75,6 +76,7 @@ if TYPE_CHECKING:
     # keeps every annotation a plain string at runtime regardless).
     from core.geostatistics import GAFitConfig, Sample3D, VariogramModel
     from core.geomodel_3d import OreZoneWireframe
+    from shapely.geometry.base import BaseGeometry
 
 # The user's own explicit ranges, both validated at target creation and
 # relied upon (never re-checked) here.
@@ -309,6 +311,31 @@ def pit_intercept_thicknesses(repo, pits: list[PitHeader]) -> list[tuple[float, 
     return out
 
 
+def pit_intercept_secondary_grades(repo, pits: list[PitHeader], analyte: str) -> list[tuple[float, float, float]]:
+    """(easting, northing, length-weighted secondary-analyte grade) per
+    qualifying pit -- the Feature 1 counterpart to
+    `pit_intercept_thicknesses` above, feeding a block's own IDW-
+    averaged secondary grade (see `estimate_target`'s own docstring on
+    why this is a documented simplification, not an independent
+    kriging run per analyte). A pit with no logged value for this
+    analyte in any of its own significant intercepts contributes no
+    point at all, rather than a fabricated zero."""
+    out: list[tuple[float, float, float]] = []
+    for pit in pits:
+        intercepts = repo.get_intercepts(pit.pit_id)
+        secondary = repo.get_secondary_intercepts(pit.pit_id).get(analyte, [])
+        pairs: list[tuple[float, float]] = []
+        for i, ic in enumerate(intercepts):
+            grade = secondary[i] if i < len(secondary) else None
+            if grade is None:
+                continue
+            pairs.append((ic.total_thickness_m, grade))
+        total_len = sum(l for l, _ in pairs)
+        if pairs and total_len:
+            out.append((pit.easting, pit.northing, sum(l * g for l, g in pairs) / total_len))
+    return out
+
+
 def _idw_thickness(thickness_points: list[tuple[float, float, float]], x: float, y: float, max_radius_m: float, power: float = 2.0) -> float | None:
     weighted, weight_sum = 0.0, 0.0
     for px, py, thickness in thickness_points:
@@ -441,6 +468,8 @@ def estimate_target(
     block_size_m: float | None = None,
     max_radius_m: float | None = None,
     ga_config: GAFitConfig | None = None,
+    secondary_analytes: list[str] | None = None,
+    factors: list[MetalEquivalentFactor] | None = None,
 ) -> TargetEstimationResult:
     """Runs the full geospatially-constrained estimation for one
     target: point-in-polygon pit filtering -> enriched interval samples
@@ -476,7 +505,18 @@ def estimate_target(
     with neither a wireframe sample nor any pit collar within
     `max_radius_m` gets no honest elevation at all and is skipped, the
     same as a block with no kriging estimate or no IDW thickness just
-    below."""
+    below.
+
+    `secondary_analytes`/`factors` (Feature 1, additive/optional): each
+    named analyte's secondary grade is distance-weighted (IDW, same
+    `max_radius_m`/power as the thickness/collar-RL IDW just above)
+    from the SAME samples used for Au's own kriging here -- not
+    independently kriged per analyte, a real, documented simplification
+    (an independent GA-fit + kriging run per analyte would multiply
+    this already-slow estimation's runtime and failure modes). With
+    neither supplied (every existing call site), every block's own
+    `secondary_grades_g_m3` is `{}` and `au_eq_grade_g_m3` is `None`,
+    exactly as before these fields existed."""
     from core.geostatistics import GAFitConfig, experimental_variogram, fit_variogram_ga, ordinary_krige_point
 
     model_name = model_name or target.variogram_model_choice
@@ -524,6 +564,9 @@ def estimate_target(
         sample_wireframe_top_rl = None
     block_centers = _expand_block_centers_with_subblocking(centers, wireframe)
     collar_points = pit_collar_points(pits)
+    secondary_points_by_analyte = {
+        analyte: pit_intercept_secondary_grades(repo, pits, analyte) for analyte in (secondary_analytes or [])
+    }
 
     dilution_fraction = target.dilution_pct / 100.0
     blocks: list[MreTargetBlock] = []
@@ -560,6 +603,16 @@ def estimate_target(
         resource_oz = (diluted_volume_m3 * diluted_grade_g_m3) / GRAMS_PER_TROY_OZ
 
         classification = classify_block(kriged.n_samples_used, kriged.variance, variogram.sill)
+
+        secondary_grades_g_m3: dict[str, float] = {}
+        for analyte, points in secondary_points_by_analyte.items():
+            if not points:
+                continue
+            grade = _idw_thickness(points, bx, by, max_radius_m)
+            if grade is not None:
+                secondary_grades_g_m3[analyte] = grade
+        au_eq_grade_g_m3 = compute_au_eq_grade(diluted_grade_g_m3, secondary_grades_g_m3, factors or [])
+
         blocks.append(
             MreTargetBlock(
                 target_id=target.target_id, block_x=bx, block_y=by,
@@ -568,6 +621,7 @@ def estimate_target(
                 thickness_m=thickness_m, volume_m3=diluted_volume_m3, tonnage_t=tonnage_t,
                 resource_oz=resource_oz, classification=classification, block_size_m=block_size_m,
                 block_top_rl=block_top_rl,
+                secondary_grades_g_m3=secondary_grades_g_m3, au_eq_grade_g_m3=au_eq_grade_g_m3,
             )
         )
 
@@ -627,6 +681,126 @@ def export_target_blocks_shapefile(repo, target, layers_dir, out_dir) -> "Path":
     gdf.to_file(shp_path, driver="ESRI Shapefile")
 
     zip_path = out_dir / f"{target.target_id}_blocks.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        for f in shp_dir.iterdir():
+            zf.write(f, f.name)
+    return zip_path
+
+
+@dataclass(frozen=True)
+class ShellResult:
+    """Feature 2 -- one nested-floor "pit shell": every stored block at
+    or above this cutoff's own diluted grade, dissolved into one
+    (possibly multi-part) polygon. A LIVE view, computed fresh by
+    `build_target_shells` every time -- never stored, so it can never
+    go stale relative to the target's current block model."""
+
+    cutoff_g_m3: float
+    label: str
+    colour_hex: str
+    geometry: "BaseGeometry"
+    floor_rl: float
+    n_blocks: int
+    tonnage_t: float
+    avg_grade_g_m3: float
+
+
+def build_target_shells(repo, target, shells_config: list[MreTargetShell]) -> list[ShellResult]:
+    """One `ShellResult` per configured cutoff, smallest cutoff (the
+    outermost, most inclusive shell) first. For each cutoff, every
+    stored `MreTargetBlock` whose own `diluted_grade_g_m3` clears it is
+    reconstructed as its own real square (using THAT block's own
+    `block_size_m` -- correct even where sub-blocking, see
+    `estimate_target`, has given different blocks different sizes) and
+    dissolved into one polygon via `unary_union`, the same box
+    reconstruction `export_target_blocks_shapefile` already uses.
+
+    `floor_rl` is the DEEPEST qualifying block's own bottom face
+    (`block_top_rl - thickness_m`), not an average -- a documented,
+    conservative "dig down to at least this depth" number: an average
+    could understate how much deeper the real floor goes in its
+    deepest corner, which is the one place a "shallower than reality"
+    number would actually matter underground.
+
+    A cutoff with zero qualifying blocks is omitted entirely from the
+    result -- never a fabricated empty polygon standing in for "no
+    material at this grade"."""
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    blocks = repo.get_mre_target_blocks(target.target_id)
+    results: list[ShellResult] = []
+    for shell in sorted(shells_config, key=lambda s: s.cutoff_g_m3):
+        qualifying = [b for b in blocks if b.diluted_grade_g_m3 >= shell.cutoff_g_m3]
+        if not qualifying:
+            continue
+
+        half_sizes = [b.block_size_m / 2 for b in qualifying]
+        boxes = [
+            box(b.block_x - h, b.block_y - h, b.block_x + h, b.block_y + h)
+            for b, h in zip(qualifying, half_sizes)
+        ]
+        geometry = unary_union(boxes)
+
+        floor_rl = min(b.block_top_rl - b.thickness_m for b in qualifying)
+        tonnage_t = sum(b.tonnage_t for b in qualifying)
+        total_volume_m3 = sum(b.volume_m3 for b in qualifying)
+        avg_grade_g_m3 = (
+            sum(b.diluted_grade_g_m3 * b.volume_m3 for b in qualifying) / total_volume_m3
+            if total_volume_m3
+            else qualifying[0].diluted_grade_g_m3
+        )
+        results.append(
+            ShellResult(
+                cutoff_g_m3=shell.cutoff_g_m3, label=shell.label, colour_hex=shell.colour_hex,
+                geometry=geometry, floor_rl=floor_rl, n_blocks=len(qualifying),
+                tonnage_t=tonnage_t, avg_grade_g_m3=avg_grade_g_m3,
+            )
+        )
+    return results
+
+
+def export_target_shells_shapefile(repo, target, shells: list[ShellResult], layers_dir, out_dir) -> "Path":
+    """One polygon feature per shell (already-built `ShellResult`s, so
+    this never recomputes them with different inputs than what the
+    caller rendered) -- same zip-the-`.shp`-set pattern as
+    `export_target_blocks_shapefile`. Raises GisError if `shells` is
+    empty (never writes an empty/fabricated shapefile)."""
+    import zipfile
+    from pathlib import Path
+
+    import geopandas as gpd
+
+    if not shells:
+        raise GisError(f"target {target.target_id!r} has no shells to export -- configure at least one cutoff first")
+
+    target_epsg = repo.get_project_epsg_code(target.project)
+    if target_epsg is None:
+        raise GisError(f"project {target.project!r} has no epsg_code set -- cannot export a georeferenced shapefile")
+
+    gdf = gpd.GeoDataFrame(
+        {
+            "target_id": [target.target_id for _ in shells],
+            "cutoff_gm3": [s.cutoff_g_m3 for s in shells],
+            "label": [s.label for s in shells],
+            "colour": [s.colour_hex for s in shells],
+            "floor_rl": [s.floor_rl for s in shells],
+            "n_blocks": [s.n_blocks for s in shells],
+            "tonnage_t": [s.tonnage_t for s in shells],
+            "avg_grade": [s.avg_grade_g_m3 for s in shells],
+        },
+        geometry=[s.geometry for s in shells],
+        crs=f"EPSG:{target_epsg}",
+    )
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    shp_dir = out_dir / f"{target.target_id}_shells_shp"
+    shp_dir.mkdir(exist_ok=True)
+    shp_path = shp_dir / f"{target.target_id}_shells.shp"
+    gdf.to_file(shp_path, driver="ESRI Shapefile")
+
+    zip_path = out_dir / f"{target.target_id}_shells.zip"
     with zipfile.ZipFile(zip_path, "w") as zf:
         for f in shp_dir.iterdir():
             zf.write(f, f.name)

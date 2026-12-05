@@ -11,6 +11,7 @@ pit's significant intercept changes (the reactive cascade lives in
 """
 from __future__ import annotations
 
+from core.metal_equivalent import MetalEquivalentFactor, compute_au_eq_grade
 from core.models import Block, BlockEstimate, SignificantIntercept
 
 # The correct gram-per-troy-ounce constant. The source workbook uses two
@@ -21,11 +22,23 @@ RECOVERY_FACTOR = 0.9  # "90% Recoverable (Oz)"
 
 
 def compute_block_estimate(
-    block: Block, pit_intercepts: dict[str, list[SignificantIntercept]]
+    block: Block,
+    pit_intercepts: dict[str, list[SignificantIntercept]],
+    pit_secondary_intercepts: dict[str, dict[str, list[float | None]]] | None = None,
+    factors: list[MetalEquivalentFactor] | None = None,
 ) -> BlockEstimate | None:
     """`None` means the block has no qualifying intercepts yet from any of
     its assigned pits -- not an error, just "nothing to estimate yet".
-    Area and Density are read straight off `block`, never recomputed."""
+    Area and Density are read straight off `block`, never recomputed.
+
+    `pit_secondary_intercepts` (Feature 1, additive/optional) is keyed by
+    pit_id, then analyte, to a list positionally aligned with that pit's
+    own `pit_intercepts[pit_id]` -- the exact shape
+    `core.intercepts.compute_secondary_intercept_grades` returns for one
+    pit. `factors` is this project's metal-equivalent configuration, if
+    any. With neither supplied, every existing call site/test is
+    unaffected: `secondary_grades_g_m3` is `{}` and `au_eq_grade_g_m3` is
+    `None`, same as before this field existed."""
     member_intercepts: list[SignificantIntercept] = []
     for pit_id in block.pit_ids:
         member_intercepts.extend(pit_intercepts.get(pit_id, []))
@@ -61,6 +74,33 @@ def compute_block_estimate(
     resource_oz = (volume_m3 * average_grade_g_m3) / GRAMS_PER_TROY_OZ
     recoverable_90pct_oz = resource_oz * RECOVERY_FACTOR
 
+    # Feature 1: each secondary analyte length-weighted the same way Au's
+    # own average_grade_g_m3 is above, over the same member intercepts --
+    # a pit with no entry for a given analyte (never logged, or dropped
+    # for this exact window by compute_secondary_intercept_grades)
+    # contributes nothing to that analyte's average, rather than being
+    # treated as a zero grade.
+    secondary_grades_g_m3: dict[str, float] = {}
+    if pit_secondary_intercepts:
+        analytes: set[str] = set()
+        for weights in pit_secondary_intercepts.values():
+            analytes.update(weights.keys())
+        for analyte in analytes:
+            pairs: list[tuple[float, float]] = []
+            for pit_id in block.pit_ids:
+                pit_ics = pit_intercepts.get(pit_id, [])
+                pit_grades = pit_secondary_intercepts.get(pit_id, {}).get(analyte, [])
+                for i, ic in enumerate(pit_ics):
+                    grade = pit_grades[i] if i < len(pit_grades) else None
+                    if grade is None:
+                        continue
+                    pairs.append((ic.total_thickness_m, grade))
+            total_len = sum(l for l, _ in pairs)
+            if pairs and total_len:
+                secondary_grades_g_m3[analyte] = sum(l * g for l, g in pairs) / total_len
+
+    au_eq_grade_g_m3 = compute_au_eq_grade(average_grade_g_m3, secondary_grades_g_m3, factors or [])
+
     return BlockEstimate(
         block_id=block.block_id,
         average_grade_g_m3=average_grade_g_m3,
@@ -69,6 +109,8 @@ def compute_block_estimate(
         tonnage_t=tonnage_t,
         resource_oz=resource_oz,
         recoverable_90pct_oz=recoverable_90pct_oz,
+        secondary_grades_g_m3=secondary_grades_g_m3,
+        au_eq_grade_g_m3=au_eq_grade_g_m3,
     )
 
 

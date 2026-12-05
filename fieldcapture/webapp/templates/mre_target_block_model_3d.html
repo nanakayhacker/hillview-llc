@@ -15,7 +15,9 @@
   <select name="color_by" id="color_by" onchange="this.form.submit()">
     {% for choice in color_by_choices %}
       <option value="{{ choice }}" {% if choice == color_by %}selected{% endif %}>
-        {{ "Diluted grade (g/m³)" if choice == "grade" else "Classification (Measured/Indicated/Inferred)" }}
+        {% if choice == "grade" %}Diluted grade (g/m³)
+        {% elif choice == "classification" %}Classification (Measured/Indicated/Inferred)
+        {% else %}Pit shell{% endif %}
       </option>
     {% endfor %}
   </select>

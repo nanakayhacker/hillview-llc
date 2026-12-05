@@ -70,16 +70,28 @@
     <a class="btn-small" href="{{ url_for('mre_target_report', target_id=target.target_id, fmt='xlsx') }}">Excel</a>
     <a class="btn-small" href="{{ url_for('mre_target_report', target_id=target.target_id, fmt='docx') }}">Word</a>
     <a class="btn-small" href="{{ url_for('mre_target_blocks_shapefile', target_id=target.target_id) }}">Block shapefile (ZIP)</a>
+    <a class="btn-small" href="{{ url_for('mre_target_shells', target_id=target.target_id) }}">Pit shells</a>
   </p>
 
   <div class="table-wrap">
   <table>
-    <tr><th>X</th><th>Y</th><th>Size (m)</th><th>Grade (g/m³)</th><th>Diluted</th><th>Samples</th><th>Tonnage (t)</th><th>Oz</th><th>Class</th></tr>
+    <tr>
+      <th>X</th><th>Y</th><th>Size (m)</th><th>Grade (g/m³)</th><th>Diluted</th>
+      {% for analyte in secondary_analytes %}<th>{{ analyte }} (g/m³)</th>{% endfor %}
+      {% if secondary_analytes %}<th>AuEq (g/m³)</th>{% endif %}
+      <th>Samples</th><th>Tonnage (t)</th><th>Oz</th><th>Class</th>
+    </tr>
     {% for b in blocks %}
     <tr>
       <td>{{ "%.1f"|format(b.block_x) }}</td><td>{{ "%.1f"|format(b.block_y) }}</td>
       <td>{{ "%.1f"|format(b.block_size_m) }}</td>
       <td>{{ "%.4f"|format(b.grade_g_m3) }}</td><td>{{ "%.4f"|format(b.diluted_grade_g_m3) }}</td>
+      {% for analyte in secondary_analytes %}
+      <td>{{ "%.4f"|format(b.secondary_grades_g_m3[analyte]) if analyte in b.secondary_grades_g_m3 else "-" }}</td>
+      {% endfor %}
+      {% if secondary_analytes %}
+      <td>{{ "%.4f"|format(b.au_eq_grade_g_m3) if b.au_eq_grade_g_m3 is not none else "-" }}</td>
+      {% endif %}
       <td>{{ b.n_samples_used }}</td><td>{{ "%.1f"|format(b.tonnage_t) }}</td>
       <td>{{ "%.3f"|format(b.resource_oz) }}</td><td>{{ b.classification }}</td>
     </tr>

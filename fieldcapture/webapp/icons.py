@@ -16,7 +16,7 @@ from markupsafe import Markup
 ICON_NAMES: frozenset[str] = frozenset({
     "pit", "pit-new", "clipboard", "upload", "folder", "layers", "cube",
     "target", "download", "map", "strata", "compass", "bar-chart",
-    "drill", "alert", "edit", "ruler", "flask",
+    "drill", "alert", "edit", "ruler", "flask", "assistant",
 })
 
 

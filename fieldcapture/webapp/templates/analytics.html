@@ -26,17 +26,45 @@
     <option value="pits_logged" {% if pivot_value == "pits_logged" %}selected{% endif %}>Pits logged</option>
     <option value="washed_volume_m3" {% if pivot_value == "washed_volume_m3" %}selected{% endif %}>Volume washed (m³)</option>
   </select>
+  <br>
+  <label for="shape">Scope to shape</label>
+  <select name="shape" id="shape" onchange="this.form.submit()">
+    <option value="none:" {% if shape_value == "none:" %}selected{% endif %}>Whole project</option>
+    {% if project_blocks %}
+      <optgroup label="Blocks">
+        {% for b in project_blocks %}
+          <option value="block:{{ b.block_id }}" {% if shape_value == "block:" + b.block_id %}selected{% endif %}>
+            Block: {{ b.block_id }}
+          </option>
+        {% endfor %}
+      </optgroup>
+    {% endif %}
+    {% if project_polygon_layers %}
+      <optgroup label="Uploaded GIS layers">
+        {% for l in project_polygon_layers %}
+          <option value="gis_layer:{{ l.id }}" {% if shape_value == "gis_layer:" + (l.id | string) %}selected{% endif %}>
+            Layer: {{ l.display_name }}
+          </option>
+        {% endfor %}
+      </optgroup>
+    {% endif %}
+  </select>
+  <span class="muted">(only pits inside the chosen block/layer feed every chart, table, and the pivot below)</span>
+  <br>
+  <label for="grade_min">Grade min (g/m³)</label>
+  <input type="number" step="0.01" name="grade_min" id="grade_min" value="{{ grade_min if grade_min is not none else '' }}"
+         onchange="this.form.submit()" style="width:110px;display:inline-block;">
+  <label for="grade_max">Grade max (g/m³)</label>
+  <input type="number" step="0.01" name="grade_max" id="grade_max" value="{{ grade_max if grade_max is not none else '' }}"
+         onchange="this.form.submit()" style="width:110px;display:inline-block;">
+  <button type="submit" class="btn-small">Apply filter</button>
 </form>
-{% if request.args.get('from') %}
-<p><a href="{{ url_for('analytics_export_csv', project=project, granularity=granularity, pivot_value=pivot_value, **{'from': request.args.get('from'), 'to': request.args.get('to')}) }}" class="btn-small">Export period + pivot tables as CSV</a></p>
-{% else %}
-<p><a href="{{ url_for('analytics_export_csv', project=project, granularity=granularity, pivot_value=pivot_value) }}" class="btn-small">Export period + pivot tables as CSV</a></p>
-{% endif %}
+<p><a href="{{ url_for('analytics_export_csv', project=project, granularity=granularity, pivot_value=pivot_value, **csv_link_args) }}" class="btn-small">Export period + pivot tables as CSV</a></p>
 
 {% if drill_label %}
 <div class="flash" style="margin-bottom:12px;">
   Drilled down to <strong>{{ drill_label }}</strong> ({{ granularity_labels[granularity] }}).
-  <a href="{{ url_for('analytics_page', project=project, granularity=granularity) }}">&larr; View full history</a>
+  <a href="{{ url_for('analytics_page', project=project, granularity=granularity, **filter_query_args) }}">&larr; View full history</a>
 </div>
 {% endif %}
 

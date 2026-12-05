@@ -139,7 +139,13 @@ CREATE TABLE IF NOT EXISTS block_estimates (
     tonnage_t             REAL NOT NULL,
     resource_oz           REAL NOT NULL,
     recoverable_90pct_oz  REAL NOT NULL,
-    updated_at            TEXT NOT NULL
+    updated_at            TEXT NOT NULL,
+    -- Feature 1: length-weighted secondary-analyte grades (JSON object,
+    -- e.g. {"Ag": 12.4}) and the resulting Au-equivalent grade. NULL/'{}'
+    -- for a block with no secondary analytes logged or no factors
+    -- configured -- never a fabricated AuEq.
+    secondary_grades_json TEXT,
+    au_eq_grade_g_m3      REAL
 );
 
 -- Module 6 (GIS mapping): a geologist-uploaded vector or raster layer --
@@ -241,7 +247,111 @@ CREATE TABLE IF NOT EXISTS mre_target_blocks (
     -- core/mre_geospatial.py's `estimate_target` and core/models.py's
     -- MreTargetBlock docstring. Default 0.0 is a migration placeholder
     -- for rows from before this column existed, never a real elevation.
-    block_top_rl     REAL NOT NULL DEFAULT 0.0
+    block_top_rl     REAL NOT NULL DEFAULT 0.0,
+    -- Feature 1: same meaning as block_estimates' own pair above.
+    secondary_grades_json TEXT,
+    au_eq_grade_g_m3      REAL
+);
+
+-- Feature 1 (multi-grade blocks + metal equivalents): a secondary analyte
+-- (e.g. Ag, or a base metal) logged alongside Au on the same interval.
+-- Additive -- Au's own `intervals.au_weight_g` column and every Au-only
+-- computation downstream of it are untouched.
+CREATE TABLE IF NOT EXISTS interval_secondary_grades (
+    pit_id    TEXT NOT NULL,
+    seq       INTEGER NOT NULL,
+    analyte   TEXT NOT NULL,
+    weight_g  REAL NOT NULL,
+    PRIMARY KEY (pit_id, seq, analyte),
+    FOREIGN KEY (pit_id, seq) REFERENCES intervals(pit_id, seq)
+);
+
+-- One row per secondary analyte per significant intercept -- the
+-- secondary-analyte counterpart to `significant_intercepts.average_grade_g_m3`,
+-- volume-weighted over that same intercept's own Au-qualified window (see
+-- core/intercepts.py's `compute_secondary_intercept_grades`). Replaced
+-- wholesale alongside `significant_intercepts` on every recompute.
+CREATE TABLE IF NOT EXISTS significant_intercepts_secondary (
+    pit_id              TEXT NOT NULL,
+    idx                 INTEGER NOT NULL,
+    analyte             TEXT NOT NULL,
+    average_grade_g_m3  REAL NOT NULL,
+    PRIMARY KEY (pit_id, idx, analyte),
+    FOREIGN KEY (pit_id, idx) REFERENCES significant_intercepts(pit_id, idx)
+);
+
+-- A project's own price/recovery ratios for converting a secondary
+-- analyte's grade onto Au's scale (see core/metal_equivalent.py). No row
+-- for an analyte = not configured -- AuEq is never computed for it.
+CREATE TABLE IF NOT EXISTS project_metal_equivalent_config (
+    project               TEXT NOT NULL REFERENCES projects(name),
+    analyte               TEXT NOT NULL,
+    price_ratio_to_au     REAL NOT NULL,
+    recovery_ratio_to_au  REAL NOT NULL,
+    PRIMARY KEY (project, analyte)
+);
+
+-- Feature 2: one row per configured nested-floor "pit shell" for a
+-- Module 4B target -- a grade cutoff plus its display label/colour. The
+-- shell's own geometry/floor/tonnage are a LIVE view, never stored here
+-- (see core/mre_geospatial.py's `build_target_shells`).
+CREATE TABLE IF NOT EXISTS mre_target_shells (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    target_id    TEXT NOT NULL REFERENCES mre_targets(target_id),
+    cutoff_g_m3  REAL NOT NULL,
+    colour_hex   TEXT NOT NULL,
+    label        TEXT NOT NULL,
+    UNIQUE(target_id, cutoff_g_m3)
+);
+
+-- Feature 4: AI assistant, inert by default (see core/ai_assistant.py).
+-- One row per project; NULL anthropic_api_key/enabled_at (the default --
+-- no row at all also counts as disabled) means the assistant makes zero
+-- outbound calls for that project. Kept in its own table, never a column
+-- on `projects`, so a secret-shaped value never appears in a table every
+-- other feature already reads/dumps.
+CREATE TABLE IF NOT EXISTS project_ai_settings (
+    project            TEXT PRIMARY KEY REFERENCES projects(name),
+    anthropic_api_key  TEXT,
+    model              TEXT NOT NULL,
+    enabled_at         TEXT
+);
+
+-- One chat thread per row; `ai_messages` below holds its turns.
+CREATE TABLE IF NOT EXISTS ai_conversations (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    project     TEXT NOT NULL REFERENCES projects(name),
+    title       TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_messages (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id  INTEGER NOT NULL REFERENCES ai_conversations(id),
+    role             TEXT NOT NULL,
+    content          TEXT NOT NULL,
+    created_at       TEXT NOT NULL
+);
+
+-- A note the assistant proposed and the user explicitly approved --
+-- never written on the assistant's own say-so.
+CREATE TABLE IF NOT EXISTS ai_project_notes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    project     TEXT NOT NULL REFERENCES projects(name),
+    note        TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+
+-- A mutating tool call the assistant has proposed but not yet run --
+-- queued here until the user clicks "Run" (status: pending/approved/
+-- changed/cancelled/executed); never executed against the real
+-- Repository on the assistant's own say-so.
+CREATE TABLE IF NOT EXISTS ai_pending_plans (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id  INTEGER NOT NULL REFERENCES ai_conversations(id),
+    plan_json        TEXT NOT NULL,
+    status           TEXT NOT NULL DEFAULT 'pending',
+    created_at       TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS audit_log (

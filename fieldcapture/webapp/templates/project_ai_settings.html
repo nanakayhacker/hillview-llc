@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}{{ project_name }} -- AI Assistant{% endblock %}
+{% block content %}
+<h1>{{ icon('assistant', size=28) }} {{ project_name }} -- AI assistant</h1>
+<p class="muted">Inert by default: with no key saved below, this project makes zero outbound network calls for this
+  feature -- the rest of FieldCapture stays fully offline no matter what. Pasting your own Anthropic API key here is
+  the only way to opt this one project in.</p>
+
+<div class="card">
+  {% if enabled %}
+  <p>AI assistant is <strong>enabled</strong> for this project, using <code>{{ configured_model }}</code>.
+    The key itself is never shown again once saved.</p>
+  <p><a class="btn-small" href="{{ url_for('project_assistant', project_name=project_name) }}">Open assistant</a></p>
+  <form method="post" action="{{ url_for('project_ai_settings', project_name=project_name) }}">
+    <input type="hidden" name="action" value="clear">
+    <button type="submit" class="btn-small btn-secondary">Disable &amp; remove key</button>
+  </form>
+  {% else %}
+  <p class="muted">AI assistant is <strong>disabled</strong> for this project -- no key configured.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h3>{{ "Replace" if enabled else "Enable" }} the AI assistant</h3>
+  <form method="post" action="{{ url_for('project_ai_settings', project_name=project_name) }}">
+    <input type="hidden" name="action" value="save">
+    <div class="field"><label for="anthropic_api_key">Anthropic API key</label>
+      <input type="password" name="anthropic_api_key" id="anthropic_api_key" autocomplete="off" required></div>
+    <div class="field"><label for="model">Model</label>
+      <select name="model" id="model">
+        {% for m in model_choices %}
+        <option value="{{ m }}" {% if m == configured_model %}selected{% endif %}>{{ m }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button type="submit">Save key</button>
+  </form>
+</div>
+
+<a href="{{ url_for('projects_page') }}">&larr; back to Projects</a>
+{% endblock %}
