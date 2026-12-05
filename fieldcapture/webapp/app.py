@@ -34,6 +34,7 @@ from core.ai_assistant import (
     run_conversation_turn,
 )
 from core.bulk_import import parse_and_import_workbook
+from core.data_health import compute_project_data_health
 from core.dashboard import render_dashboard_fragments
 from core.drillhole_3d import COLOR_BY_CHOICES as DRILLHOLE_3D_COLOR_BY_CHOICES
 from core.drillhole_3d import build_drillhole_3d
@@ -819,6 +820,21 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         repo.set_ai_pending_plan_status(plan_id, "cancelled")
         flash("Action cancelled.", "success")
         return redirect(url_for("project_assistant", project_name=conversation["project"], conversation=plan["conversation_id"]))
+
+    @app.route("/projects/<project_name>/data-health")
+    def project_data_health(project_name: str):
+        """Feature 7: a consolidated field-QA summary -- no new schema,
+        no new write path, purely a read over data `save_interval`'s own
+        cascade already keeps internally consistent. See
+        core/data_health.py's own module docstring for why this is
+        deliberately not a re-check of what that cascade already
+        guarantees (interval chaining, Total Depth, negative values)."""
+        if project_name not in [r["name"] for r in repo.list_projects()]:
+            flash(f"No such project {project_name!r}.", "error")
+            return redirect(url_for("projects_page"))
+
+        health = compute_project_data_health(repo, project_name)
+        return render_template("project_data_health.html", project_name=project_name, health=health)
 
     @app.route("/projects")
     def projects_page():
@@ -1833,6 +1849,20 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             if layer.geometry_type in ("Polygon", "MultiPolygon")
         ]
 
+    def _project_shells(project: str) -> list[dict]:
+        """Feature 6: every configured pit shell across this project's
+        own Module 4B targets, offered in the Analytics shape filter's
+        dropdown alongside Blocks and GIS boundary layers. Returns
+        plain dicts (not `MreTargetShell`s) since the template also
+        needs each shell's own `target_id` for a readable label, which
+        the dataclass itself does carry but a flatter shape is simpler
+        to render."""
+        shells = []
+        for target in repo.list_mre_targets(project):
+            for shell in repo.list_mre_target_shells(target.target_id):
+                shells.append({"id": shell.id, "target_id": target.target_id, "label": shell.label, "cutoff_g_m3": shell.cutoff_g_m3})
+        return shells
+
     def _suggested_epsg(project: str) -> int | None:
         """Module 6's CRS-detection agent: KNOWN_PROJECT_EPSG by name
         first (the two real, hand-confirmed projects), else
@@ -2270,6 +2300,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             grade_min=analytics_filter.grade_min, grade_max=analytics_filter.grade_max,
             project_blocks=_project_blocks(project) if project else [],
             project_polygon_layers=_project_polygon_layers(project) if project else [],
+            project_shells=_project_shells(project) if project else [],
             filter_query_args=filter_query_args, csv_link_args=csv_link_args,
         )
 

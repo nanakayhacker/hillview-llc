@@ -48,6 +48,15 @@
         {% endfor %}
       </optgroup>
     {% endif %}
+    {% if project_shells %}
+      <optgroup label="Pit shells">
+        {% for s in project_shells %}
+          <option value="shell:{{ s.id }}" {% if shape_value == "shell:" + (s.id | string) %}selected{% endif %}>
+            {{ s.target_id }}: {{ s.label }} ({{ s.cutoff_g_m3 }} g/m³)
+          </option>
+        {% endfor %}
+      </optgroup>
+    {% endif %}
   </select>
   <span class="muted">(only pits inside the chosen block/layer feed every chart, table, and the pivot below)</span>
   <br>

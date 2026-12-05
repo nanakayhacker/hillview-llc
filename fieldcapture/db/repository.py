@@ -1198,6 +1198,16 @@ class Repository:
         self.conn.commit()
 
     @_locked
+    def get_mre_target_shell(self, shell_id: int) -> MreTargetShell | None:
+        row = self.conn.execute("SELECT * FROM mre_target_shells WHERE id = ?", (shell_id,)).fetchone()
+        if row is None:
+            return None
+        return MreTargetShell(
+            id=row["id"], target_id=row["target_id"], cutoff_g_m3=row["cutoff_g_m3"],
+            colour_hex=row["colour_hex"], label=row["label"],
+        )
+
+    @_locked
     def list_mre_target_shells(self, target_id: str) -> list[MreTargetShell]:
         rows = self.conn.execute(
             "SELECT * FROM mre_target_shells WHERE target_id = ? ORDER BY cutoff_g_m3", (target_id,)
