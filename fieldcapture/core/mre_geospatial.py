@@ -55,6 +55,7 @@ from typing import TYPE_CHECKING
 
 from core.computations import compute_interval
 from core.gis import GisError
+from core.metal_equivalent import MetalEquivalentFactor, compute_au_eq_grade
 from core.models import GisLayer, MreTargetBlock, PitHeader
 
 if TYPE_CHECKING:
@@ -309,6 +310,31 @@ def pit_intercept_thicknesses(repo, pits: list[PitHeader]) -> list[tuple[float, 
     return out
 
 
+def pit_intercept_secondary_grades(repo, pits: list[PitHeader], analyte: str) -> list[tuple[float, float, float]]:
+    """(easting, northing, length-weighted secondary-analyte grade) per
+    qualifying pit -- the Feature 1 counterpart to
+    `pit_intercept_thicknesses` above, feeding a block's own IDW-
+    averaged secondary grade (see `estimate_target`'s own docstring on
+    why this is a documented simplification, not an independent
+    kriging run per analyte). A pit with no logged value for this
+    analyte in any of its own significant intercepts contributes no
+    point at all, rather than a fabricated zero."""
+    out: list[tuple[float, float, float]] = []
+    for pit in pits:
+        intercepts = repo.get_intercepts(pit.pit_id)
+        secondary = repo.get_secondary_intercepts(pit.pit_id).get(analyte, [])
+        pairs: list[tuple[float, float]] = []
+        for i, ic in enumerate(intercepts):
+            grade = secondary[i] if i < len(secondary) else None
+            if grade is None:
+                continue
+            pairs.append((ic.total_thickness_m, grade))
+        total_len = sum(l for l, _ in pairs)
+        if pairs and total_len:
+            out.append((pit.easting, pit.northing, sum(l * g for l, g in pairs) / total_len))
+    return out
+
+
 def _idw_thickness(thickness_points: list[tuple[float, float, float]], x: float, y: float, max_radius_m: float, power: float = 2.0) -> float | None:
     weighted, weight_sum = 0.0, 0.0
     for px, py, thickness in thickness_points:
@@ -441,6 +467,8 @@ def estimate_target(
     block_size_m: float | None = None,
     max_radius_m: float | None = None,
     ga_config: GAFitConfig | None = None,
+    secondary_analytes: list[str] | None = None,
+    factors: list[MetalEquivalentFactor] | None = None,
 ) -> TargetEstimationResult:
     """Runs the full geospatially-constrained estimation for one
     target: point-in-polygon pit filtering -> enriched interval samples
@@ -476,7 +504,18 @@ def estimate_target(
     with neither a wireframe sample nor any pit collar within
     `max_radius_m` gets no honest elevation at all and is skipped, the
     same as a block with no kriging estimate or no IDW thickness just
-    below."""
+    below.
+
+    `secondary_analytes`/`factors` (Feature 1, additive/optional): each
+    named analyte's secondary grade is distance-weighted (IDW, same
+    `max_radius_m`/power as the thickness/collar-RL IDW just above)
+    from the SAME samples used for Au's own kriging here -- not
+    independently kriged per analyte, a real, documented simplification
+    (an independent GA-fit + kriging run per analyte would multiply
+    this already-slow estimation's runtime and failure modes). With
+    neither supplied (every existing call site), every block's own
+    `secondary_grades_g_m3` is `{}` and `au_eq_grade_g_m3` is `None`,
+    exactly as before these fields existed."""
     from core.geostatistics import GAFitConfig, experimental_variogram, fit_variogram_ga, ordinary_krige_point
 
     model_name = model_name or target.variogram_model_choice
@@ -524,6 +563,9 @@ def estimate_target(
         sample_wireframe_top_rl = None
     block_centers = _expand_block_centers_with_subblocking(centers, wireframe)
     collar_points = pit_collar_points(pits)
+    secondary_points_by_analyte = {
+        analyte: pit_intercept_secondary_grades(repo, pits, analyte) for analyte in (secondary_analytes or [])
+    }
 
     dilution_fraction = target.dilution_pct / 100.0
     blocks: list[MreTargetBlock] = []
@@ -560,6 +602,16 @@ def estimate_target(
         resource_oz = (diluted_volume_m3 * diluted_grade_g_m3) / GRAMS_PER_TROY_OZ
 
         classification = classify_block(kriged.n_samples_used, kriged.variance, variogram.sill)
+
+        secondary_grades_g_m3: dict[str, float] = {}
+        for analyte, points in secondary_points_by_analyte.items():
+            if not points:
+                continue
+            grade = _idw_thickness(points, bx, by, max_radius_m)
+            if grade is not None:
+                secondary_grades_g_m3[analyte] = grade
+        au_eq_grade_g_m3 = compute_au_eq_grade(diluted_grade_g_m3, secondary_grades_g_m3, factors or [])
+
         blocks.append(
             MreTargetBlock(
                 target_id=target.target_id, block_x=bx, block_y=by,
@@ -568,6 +620,7 @@ def estimate_target(
                 thickness_m=thickness_m, volume_m3=diluted_volume_m3, tonnage_t=tonnage_t,
                 resource_oz=resource_oz, classification=classification, block_size_m=block_size_m,
                 block_top_rl=block_top_rl,
+                secondary_grades_g_m3=secondary_grades_g_m3, au_eq_grade_g_m3=au_eq_grade_g_m3,
             )
         )
 

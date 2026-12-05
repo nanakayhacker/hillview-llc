@@ -7,7 +7,7 @@ these without a mapping layer.
 from __future__ import annotations
 
 import datetime as _dt
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 Zone = Literal["OVERBURDEN", "ORE", "CLAY", "SAPROLITE", "SAPROCK"]
@@ -139,6 +139,17 @@ class BlockEstimate:
     tonnage_t: float
     resource_oz: float
     recoverable_90pct_oz: float
+    # Feature 1 -- multi-grade blocks + metal equivalents. Additive,
+    # default-valued: a block with no secondary analytes logged, or a
+    # project with no metal-equivalent config, keeps exactly today's
+    # single-analyte (Au) behaviour. Keyed by analyte name (e.g. "Ag"),
+    # length-weighted over the SAME Au-qualified intercept windows
+    # (core/intercepts.py) -- never a second, independently-cut window.
+    secondary_grades_g_m3: dict[str, float] = field(default_factory=dict)
+    # None when the project has no metal-equivalent factors configured
+    # (core/metal_equivalent.py's own "never fabricate" rule) -- never a
+    # value that silently equals average_grade_g_m3.
+    au_eq_grade_g_m3: float | None = None
 
 
 GisPurpose = Literal["boundary", "geology", "contour", "block", "imagery", "other"]
@@ -259,3 +270,11 @@ class MreTargetBlock:
     # db/repository.py's `_migrate_existing_tables`) -- never a real
     # elevation; such rows should be re-estimated.
     block_top_rl: float = 0.0
+    # Feature 1 -- see BlockEstimate's own fields above for the exact
+    # same rule: additive, default-valued, never fabricated. Here the
+    # secondary grade is a distance-weighted average over the SAME
+    # samples used for this block's own Au kriging run, NOT an
+    # independent krige per analyte -- a documented simplification, see
+    # core/mre_geospatial.py's own docstring on why.
+    secondary_grades_g_m3: dict[str, float] = field(default_factory=dict)
+    au_eq_grade_g_m3: float | None = None

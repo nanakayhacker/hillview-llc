@@ -68,7 +68,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from core.computations import compute_interval
+from core.computations import compute_interval, compute_secondary_grade_g_m3
 from core.models import IntervalInput, SignificantIntercept
 
 DEFAULT_CUTOFF_G_M3 = 0.09
@@ -189,15 +189,24 @@ def _merge_overlapping(windows: list[set[int]]) -> list[set[int]]:
     return merged
 
 
-def compute_pit_intercepts(
+def _pit_windows(
     pit_id: str,
     intervals: list[IntervalInput],
     cutoff_g_m3: float = DEFAULT_CUTOFF_G_M3,
     max_bridge_horizons: int = DEFAULT_MAX_BRIDGE_HORIZONS,
-) -> list[SignificantIntercept]:
-    """One pit can, in principle, yield more than one disjoint significant
-    intersection (two separate ore-grade zones with a long barren gap
-    between them) -- hence a list, not a single record."""
+) -> list[tuple[set[int], list[_Row]]]:
+    """The window-selection half of `compute_pit_intercepts`, extracted
+    as its own pure function (Feature 1) so Au's own qualifying windows
+    -- seeded, grown, bridged, merged, exactly as before -- can be
+    reused by `compute_secondary_intercept_grades` below without a
+    second, independently-cut window for a secondary analyte. Same
+    logic, same behaviour as before this function existed;
+    `compute_pit_intercepts` itself still has the exact signature/
+    output it always did, covered by this module's own golden tests.
+    Each returned tuple pairs one window (its row indices) with the
+    SAME shared `rows` list -- not a per-window copy, just the
+    convenient shape a caller needs without a second call into this
+    module's own private `_rows_for_pit`."""
     rows = _rows_for_pit(intervals)
     seeds = [i for i, r in enumerate(rows) if _rounded_ge(r.grade_g_m3, cutoff_g_m3)]
     if not seeds:
@@ -210,8 +219,20 @@ def compute_pit_intercepts(
         window = _grow(window, rows, -1, cutoff_g_m3, max_bridge_horizons)
         windows.append(window)
 
+    return [(w, rows) for w in _merge_overlapping(windows)]
+
+
+def compute_pit_intercepts(
+    pit_id: str,
+    intervals: list[IntervalInput],
+    cutoff_g_m3: float = DEFAULT_CUTOFF_G_M3,
+    max_bridge_horizons: int = DEFAULT_MAX_BRIDGE_HORIZONS,
+) -> list[SignificantIntercept]:
+    """One pit can, in principle, yield more than one disjoint significant
+    intersection (two separate ore-grade zones with a long barren gap
+    between them) -- hence a list, not a single record."""
     results: list[SignificantIntercept] = []
-    for window in _merge_overlapping(windows):
+    for window, rows in _pit_windows(pit_id, intervals, cutoff_g_m3, max_bridge_horizons):
         lo, hi = min(window), max(window)
         total_thickness = sum(rows[i].thickness_m for i in window)
         avg_grade = _volume_weighted_avg(rows, window)
@@ -227,3 +248,57 @@ def compute_pit_intercepts(
             )
         )
     return results
+
+
+def compute_secondary_intercept_grades(
+    pit_id: str,
+    intervals: list[IntervalInput],
+    windows: list[tuple[set[int], list[_Row]]],
+    secondary_weights: dict[int, dict[str, float]],
+) -> dict[str, list[float | None]]:
+    """One value per analyte per ACTUAL significant intercept this pit
+    reports -- aligned 1:1, in order, with `compute_pit_intercepts`'s
+    own filtered result for the same `pit_id`/`intervals`/`windows`. A
+    window `compute_pit_intercepts` itself drops (its own Au volume-
+    weighted average is `None`) is dropped here identically, never
+    independently -- so a secondary grade can never exist for an
+    intercept Au itself doesn't report.
+
+    `secondary_weights` is keyed by interval SEQ (not row index -- the
+    real identifier `db/repository.py`'s own `interval_secondary_grades`
+    rows carry) -> {analyte: weight_g}, exactly what Module 1 already
+    stores per analyte per interval.
+
+    Secondary analytes are never independently seeded/grown/bridged --
+    they ride Au's own qualifying `windows` exactly, a documented
+    simplification (this keeps "one geological intersection, multiple
+    co-located grades" coherent, rather than, e.g., an Ag-only window
+    that disagrees with Au's own window boundaries for the same ground).
+    An analyte with no logged weight anywhere inside a kept window is
+    simply absent from that one entry (`None`), never a fabricated 0 --
+    this keeps every analyte's own list the same length and order as
+    the others and as `compute_pit_intercepts`' own result, so a
+    position can always be read back by intercept index."""
+    analytes: set[str] = set()
+    for weights in secondary_weights.values():
+        analytes.update(weights.keys())
+
+    out: dict[str, list[float | None]] = {a: [] for a in analytes}
+    for window, rows in windows:
+        if _volume_weighted_avg(rows, window) is None:
+            continue  # compute_pit_intercepts drops this exact window too
+        for analyte in analytes:
+            pairs: list[tuple[float, float]] = []
+            for i in window:
+                weight_g = secondary_weights.get(rows[i].seq, {}).get(analyte)
+                vol = rows[i].volume_m3
+                grade = compute_secondary_grade_g_m3(weight_g, vol)
+                if grade is None:
+                    continue
+                pairs.append((vol, grade))
+            if not pairs:
+                out[analyte].append(None)
+                continue
+            total_v = sum(v for v, _ in pairs)
+            out[analyte].append(sum(v * g for v, g in pairs) / total_v if total_v else None)
+    return out

@@ -108,6 +108,26 @@ def compute_pit_aggregates(
     )
 
 
+def compute_secondary_grade_g_m3(weight_g: float | None, box_volume_m3: float | None) -> float | None:
+    """Feature 1 -- a secondary analyte's (Ag, base metals, ...) own
+    interval-level grade, from the geologist's OWN logged weight for
+    that analyte and the SAME `box_volume_m3` this interval's own
+    `compute_interval` already produced -- never recomputed
+    independently, so a secondary grade can never silently use a
+    different volume than Au's own for the identical physical sample.
+
+    Deliberately the plain `weight / box_volume` formula (matching
+    `IntervalComputed.washed_sect_grade_g_m3`), not the bank-volume-
+    swell-adjusted `section_grade_adj_g_m3` -- this is also the exact
+    formula `core/intercepts.py` itself volume-weights into a pit's own
+    reported `average_grade_g_m3` for Au, so a secondary analyte is
+    computed the same way Au already is at the point it enters a
+    significant intercept."""
+    if weight_g is None or box_volume_m3 is None or not box_volume_m3:
+        return None
+    return weight_g / box_volume_m3
+
+
 def is_fully_assayed(intervals: list[IntervalInput]) -> bool:
     """True once every interval in the pit has an Au Weight resolved
     (0.0000 counts as resolved; `None` does not) -- the trigger condition

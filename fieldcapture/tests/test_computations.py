@@ -7,7 +7,7 @@ already holds itself to.
 """
 import pytest
 
-from core.computations import compute_interval, compute_pit_aggregates, is_fully_assayed
+from core.computations import compute_interval, compute_pit_aggregates, compute_secondary_grade_g_m3, is_fully_assayed
 from core.models import IntervalInput
 
 
@@ -82,6 +82,18 @@ def test_is_fully_assayed(pits_data_for_pit):
         for i in range(1, 4)
     ]
     assert is_fully_assayed(fully) is True
+
+
+def test_compute_secondary_grade_g_m3_matches_au_s_own_washed_grade_formula():
+    # 2.0 g over 1.25 m3 -- the exact weight/box_volume formula
+    # washed_sect_grade_g_m3 already uses for Au.
+    assert compute_secondary_grade_g_m3(2.0, 1.25) == pytest.approx(1.6)
+
+
+def test_compute_secondary_grade_g_m3_is_none_without_a_weight_or_a_volume():
+    assert compute_secondary_grade_g_m3(None, 1.25) is None
+    assert compute_secondary_grade_g_m3(2.0, None) is None
+    assert compute_secondary_grade_g_m3(2.0, 0.0) is None
 
 
 @pytest.mark.parametrize("pit_id", ["PRN001", "PRN002", "PRN003"])
