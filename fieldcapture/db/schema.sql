@@ -291,6 +291,19 @@ CREATE TABLE IF NOT EXISTS project_metal_equivalent_config (
     PRIMARY KEY (project, analyte)
 );
 
+-- Feature 2: one row per configured nested-floor "pit shell" for a
+-- Module 4B target -- a grade cutoff plus its display label/colour. The
+-- shell's own geometry/floor/tonnage are a LIVE view, never stored here
+-- (see core/mre_geospatial.py's `build_target_shells`).
+CREATE TABLE IF NOT EXISTS mre_target_shells (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    target_id    TEXT NOT NULL REFERENCES mre_targets(target_id),
+    cutoff_g_m3  REAL NOT NULL,
+    colour_hex   TEXT NOT NULL,
+    label        TEXT NOT NULL,
+    UNIQUE(target_id, cutoff_g_m3)
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     pit_id     TEXT NOT NULL,

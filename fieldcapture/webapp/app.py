@@ -64,8 +64,10 @@ from core.mre_geospatial import (
     MAX_SEARCH_RADIUS_M_RANGE,
     SPECIFIC_GRAVITY_RANGE,
     VARIOGRAM_MODEL_CHOICES,
+    build_target_shells,
     estimate_target,
     export_target_blocks_shapefile,
+    export_target_shells_shapefile,
     pits_in_boundary,
     validate_block_size_m,
     validate_dilution_pct,
@@ -1474,6 +1476,73 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         except (GisError, ImportError) as exc:
             flash(f"Could not export the block shapefile: {exc}", "error")
             return redirect(url_for("mre_target_detail", target_id=target_id))
+        return send_from_directory(reports_dir, zip_path.name, as_attachment=True)
+
+    # ------------------------------------------------------------------
+    # Feature 2 -- pit-shell nested-floor export. A shell's own
+    # geometry/floor/tonnage is a LIVE view (core.mre_geospatial.
+    # build_target_shells) over this target's current block model --
+    # never stored, so configuring/removing one needs no recompute
+    # cascade of its own.
+    # ------------------------------------------------------------------
+
+    @app.route("/mre-targets/<target_id>/shells", methods=["GET", "POST"])
+    def mre_target_shells(target_id: str):
+        target = repo.get_mre_target(target_id)
+        if target is None:
+            flash(f"No such target {target_id!r}.", "error")
+            return redirect(url_for("mre_targets_list"))
+
+        if request.method == "POST":
+            label = request.form.get("label", "").strip()
+            colour_hex = request.form.get("colour_hex", "").strip()
+            try:
+                cutoff_g_m3 = float(request.form.get("cutoff_g_m3", ""))
+            except ValueError:
+                flash("Cutoff grade must be a number.", "error")
+                return redirect(url_for("mre_target_shells", target_id=target_id))
+            if not label or not colour_hex:
+                flash("A label and a colour are required.", "error")
+                return redirect(url_for("mre_target_shells", target_id=target_id))
+            try:
+                repo.add_mre_target_shell(target_id, cutoff_g_m3, colour_hex, label)
+            except Exception as exc:  # sqlite IntegrityError on a duplicate cutoff
+                flash(f"Could not add shell: {exc}", "error")
+            else:
+                flash(f"Shell {label!r} ({cutoff_g_m3:g} g/m³) added.", "success")
+            return redirect(url_for("mre_target_shells", target_id=target_id))
+
+        shells_config = repo.list_mre_target_shells(target_id)
+        shells = []
+        if target.estimated_at is not None and shells_config:
+            try:
+                shells = build_target_shells(repo, target, shells_config)
+            except ImportError as exc:
+                flash(_import_error_message("Pit shells", exc), "error")
+        return render_template(
+            "mre_target_shells.html", target=target, shells_config=shells_config, shells=shells,
+        )
+
+    @app.route("/mre-targets/<target_id>/shells/<int:shell_id>/delete", methods=["POST"])
+    def mre_target_shell_delete(target_id: str, shell_id: int):
+        repo.delete_mre_target_shell(shell_id)
+        flash("Shell removed.", "success")
+        return redirect(url_for("mre_target_shells", target_id=target_id))
+
+    @app.route("/mre-targets/<target_id>/shells.zip")
+    def mre_target_shells_shapefile(target_id: str):
+        target = repo.get_mre_target(target_id)
+        if target is None:
+            flash(f"No such target {target_id!r}.", "error")
+            return redirect(url_for("mre_targets_list"))
+        shells_config = repo.list_mre_target_shells(target_id)
+        reports_dir = app.layers_dir / target.project / "mre_reports"
+        try:
+            shells = build_target_shells(repo, target, shells_config)
+            zip_path = export_target_shells_shapefile(repo, target, shells, app.layers_dir, reports_dir)
+        except (GisError, ImportError) as exc:
+            flash(f"Could not export the shell shapefile: {exc}", "error")
+            return redirect(url_for("mre_target_shells", target_id=target_id))
         return send_from_directory(reports_dir, zip_path.name, as_attachment=True)
 
     @app.route("/mre-targets/<target_id>/block-model-3d")

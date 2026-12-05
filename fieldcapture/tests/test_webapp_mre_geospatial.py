@@ -303,3 +303,57 @@ def test_mre_target_block_model_3d_caps_the_default_render_instead_of_plotting_e
     text = resp.get_data(as_text=True)
     assert "showing the first 5" in text
     assert f"{n_blocks} blocks" in text
+
+
+def test_mre_target_shells_add_list_and_remove_through_http(app_and_client, tmp_path):
+    """Feature 2a: pit-shell nested-floor export, end to end through
+    real HTTP routes -- add a cutoff, see its live-computed geometry
+    stats on the page, download its shapefile, then remove it."""
+    app, client = app_and_client
+    _create_target_and_boundary(app, client, tmp_path)
+    client.post("/mre-targets/TGT1/estimate")
+    blocks = app.repo.get_mre_target_blocks("TGT1")
+    assert blocks
+    cutoff = sorted(b.diluted_grade_g_m3 for b in blocks)[0]
+
+    resp = client.get("/mre-targets/TGT1/shells")
+    assert resp.status_code == 200
+    assert b"No shells configured yet" in resp.data
+
+    resp = client.post(
+        "/mre-targets/TGT1/shells",
+        data={"label": "Low grade", "cutoff_g_m3": str(cutoff), "colour_hex": "#ffcc00"},
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+    assert b"Low grade" in resp.data
+    assert b"ffcc00" in resp.data
+
+    shells = app.repo.list_mre_target_shells("TGT1")
+    assert len(shells) == 1
+
+    resp = client.get("/mre-targets/TGT1/shells.zip")
+    assert resp.status_code == 200
+    assert resp.data[:2] == b"PK"
+
+    resp = client.post(
+        f"/mre-targets/TGT1/shells/{shells[0].id}/delete", follow_redirects=True
+    )
+    assert resp.status_code == 200
+    assert app.repo.list_mre_target_shells("TGT1") == []
+
+
+def test_mre_target_shells_page_before_estimation_shows_no_geometry_yet(app_and_client, tmp_path):
+    app, client = app_and_client
+    _create_target_and_boundary(app, client, tmp_path)
+    resp = client.get("/mre-targets/TGT1/shells")
+    assert resp.status_code == 200
+    assert b"has not been estimated yet" in resp.data
+
+    client.post(
+        "/mre-targets/TGT1/shells",
+        data={"label": "Any", "cutoff_g_m3": "0.1", "colour_hex": "#ffcc00"},
+        follow_redirects=True,
+    )
+    resp = client.get("/mre-targets/TGT1/shells")
+    assert b"no qualifying blocks" in resp.data  # configured, but nothing built from yet

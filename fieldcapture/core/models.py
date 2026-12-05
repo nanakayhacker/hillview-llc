@@ -278,3 +278,21 @@ class MreTargetBlock:
     # core/mre_geospatial.py's own docstring on why.
     secondary_grades_g_m3: dict[str, float] = field(default_factory=dict)
     au_eq_grade_g_m3: float | None = None
+
+
+@dataclass(frozen=True)
+class MreTargetShell:
+    """Feature 2 -- the geologist's own config for one nested-floor pit
+    shell (a GeoChem-Explorer-inspired "dig down to this grade cutoff"
+    boundary): a grade cutoff plus its display label/colour. The shell's
+    own geometry/floor/tonnage are never stored here or anywhere else --
+    see core/mre_geospatial.py's `build_target_shells`, a live view
+    recomputed from the target's CURRENT block model every time it is
+    rendered or exported, the same "no stale cache" principle already
+    governing `BlockEstimate`/`MreTargetBlock`."""
+
+    id: int | None
+    target_id: str
+    cutoff_g_m3: float
+    colour_hex: str
+    label: str

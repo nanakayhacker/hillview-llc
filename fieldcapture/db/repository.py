@@ -39,6 +39,7 @@ from core.models import (
     IntervalInput,
     MreTarget,
     MreTargetBlock,
+    MreTargetShell,
     PitHeader,
     SignificantIntercept,
 )
@@ -1180,6 +1181,39 @@ class Repository:
             "SELECT * FROM mre_target_blocks WHERE target_id = ? ORDER BY block_x, block_y", (target_id,)
         ).fetchall()
         return [_row_to_mre_target_block(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Feature 2 -- pit-shell nested-floor config. Plain CRUD, no cascade
+    # participation: a shell has no stored output of its own to go
+    # stale (core/mre_geospatial.py's `build_target_shells` recomputes
+    # it live, every time, from the target's current block model).
+    # ------------------------------------------------------------------
+
+    @_locked
+    def add_mre_target_shell(self, target_id: str, cutoff_g_m3: float, colour_hex: str, label: str) -> None:
+        self.conn.execute(
+            "INSERT INTO mre_target_shells (target_id, cutoff_g_m3, colour_hex, label) VALUES (?,?,?,?)",
+            (target_id, cutoff_g_m3, colour_hex, label),
+        )
+        self.conn.commit()
+
+    @_locked
+    def list_mre_target_shells(self, target_id: str) -> list[MreTargetShell]:
+        rows = self.conn.execute(
+            "SELECT * FROM mre_target_shells WHERE target_id = ? ORDER BY cutoff_g_m3", (target_id,)
+        ).fetchall()
+        return [
+            MreTargetShell(
+                id=r["id"], target_id=r["target_id"], cutoff_g_m3=r["cutoff_g_m3"],
+                colour_hex=r["colour_hex"], label=r["label"],
+            )
+            for r in rows
+        ]
+
+    @_locked
+    def delete_mre_target_shell(self, shell_id: int) -> None:
+        self.conn.execute("DELETE FROM mre_target_shells WHERE id = ?", (shell_id,))
+        self.conn.commit()
 
 
 def _row_to_gis_layer(row: sqlite3.Row) -> GisLayer:
