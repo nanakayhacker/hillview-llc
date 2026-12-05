@@ -6,10 +6,12 @@
 <p class="muted">Every pit point here is read straight from the database, reprojected on the fly -- there is no
   "regenerate" step, the same reactive rule as the rest of this app. Each project's coordinate reference system is
   used if set, or auto-detected from the project's own country and coordinates otherwise (confirm it on the
-  <a href="{{ url_for('gis_page') }}">GIS Maps</a> page if it looks wrong). The satellite imagery is Google's own
+  <a href="{{ url_for('gis_page') }}">GIS Maps</a> page if it looks wrong). Satellite imagery is Google's own
   tiles, fetched live: that part needs internet (satellite imagery can't be bundled offline at any size, on either
   platform), and each tile request leaves this device and reaches Google, the same as opening Google Maps in a
-  browser. With no signal, pit points and any uploaded boundary still render -- just without the photo basemap.</p>
+  browser. Untick "Satellite imagery" below for a plain, lighter basemap instead (OpenStreetMap/CARTO, still a live
+  fetch, but far less data per tile) -- useful for a cleaner screenshot, or when signal is thin. With no signal at
+  all, pit points and any uploaded boundary still render -- just without either photo basemap.</p>
 
 {% if projects %}
 <div class="card" style="margin-bottom:12px;">
@@ -29,6 +31,9 @@
 <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:8px;">
   <label for="layer-opacity" style="font-weight:600;font-size:0.9rem;">Layer opacity</label>
   <input type="range" id="layer-opacity" min="0" max="1" step="0.05" value="1" style="width:160px;">
+  <label for="basemap-toggle" style="font-weight:600;font-size:0.9rem;">
+    <input type="checkbox" id="basemap-toggle" checked> Satellite imagery
+  </label>
   <button type="button" id="download-geojson-btn" class="btn btn-small btn-secondary" disabled>Download GeoJSON</button>
 </div>
 <div id="live-map" style="height:65vh;border:1px solid var(--border);border-radius:8px;"></div>
@@ -83,9 +88,36 @@
     notAssayedColor + ';border:1px solid #191919;margin-right:4px;"></span>Not yet fully assayed</span>';
 
   var map = L.map('live-map').setView([0, 0], 2);
-  L.tileLayer('https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {
+
+  // Feature 9: a satellite/plain basemap toggle -- previously satellite
+  // imagery was the only option, always on. GeoChem Explorer's own user
+  // guide describes exactly this as a toggle ("The satellite toggle
+  // draws Esri World Imagery beneath all other Plan content"), not an
+  // always-on layer -- a plain basemap loads far less data per tile and
+  // reads better under heavy pit/layer colouring or for a clean
+  // screenshot. Both are free, live tile fetches (OpenStreetMap/CARTO
+  // needs no API key); neither is the raster-tile-serving gap
+  // docs/GIS_REVIEW_NOTES.md already names (that gap is about rendering
+  // THIS APP'S OWN uploaded GeoTIFFs as tiles, which would need a real
+  // embedded tile server -- a public basemap tile service needs none,
+  // since Leaflet consumes XYZ tiles natively).
+  var satelliteLayer = L.tileLayer('https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {
     maxZoom: 20, attribution: 'Imagery (c) Google'
-  }).addTo(map);
+  });
+  var plainLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+    maxZoom: 20, subdomains: 'abcd', attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
+  });
+  satelliteLayer.addTo(map);  // satellite stays the default -- same look as before this toggle existed
+
+  document.getElementById('basemap-toggle').addEventListener('change', function (e) {
+    if (e.target.checked) {
+      map.removeLayer(plainLayer);
+      satelliteLayer.addTo(map);
+    } else {
+      map.removeLayer(satelliteLayer);
+      plainLayer.addTo(map);
+    }
+  });
 
   // A point marker (a small colored square, never a circle -- per the
   // user's own instruction), with the pit's own ID shown as a permanent
