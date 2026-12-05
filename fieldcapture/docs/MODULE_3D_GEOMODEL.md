@@ -216,6 +216,116 @@ tested core function. It is **not yet wired into**
 `p10_g_m3`/`p50_g_m3`/`p90_g_m3` columns on `MreTargetBlock` or the
 block-model report) -- see "What was deferred and why" below.
 
+## 8. The real 3D block-model "buildup" view (closing the actual reported gap)
+
+Everything above was genuinely built, but it left a real gap the user
+went on to report directly: *"the 3d block modelling is not been
+implemented at all based on the gempy workings. fix this bugs"*. Until
+this section, a geologist could see exactly two things for a
+Geospatial MRE target -- a flat, top-down 2D block map
+(`core.mapping`'s own block render) and a 3D wireframe+drillhole view
+with **no blocks in it at all** (section 5, above). Those two views had
+never been combined, and `MreTargetBlock` had no vertical position at
+all (`block_x`/`block_y` only) to combine them with. This section adds
+the real missing piece: a true 3D "buildup" of the kriged block model
+itself, the way Leapfrog/Datamine call a block model view, reusing the
+real gempy wireframe for vertical context wherever one is fittable.
+
+**`MreTargetBlock.block_top_rl`** (`core/models.py`, schema migration
+in `db/repository.py`/`db/schema.sql`): the real RL (metres) of each
+block's own top face, computed once in `core.mre_geospatial.
+estimate_target`, from one of two honest sources, in order:
+
+1. **The real gempy top-of-ore wireframe**, sampled at the block's own
+   (x, y) via `core.geomodel_3d.sample_wireframe_top_rl` -- real
+   barycentric interpolation over the wireframe's own triangulated
+   surface (`sample_mesh_z`), returning `None`, never extrapolated,
+   wherever the block's footprint falls outside the wireframe's own
+   real triangulated extent. This is the actual "buildup like in
+   leapfrog" case: a block's own top face sits exactly on the
+   wireframe's own modelled ore envelope.
+2. **Fallback -- the block's own nearby pit collars' real RL**, IDW-
+   weighted exactly the way `thickness_m` already is
+   (`core.mre_geospatial.pit_collar_points` + the existing `_idw_thickness`
+   helper, reused rather than duplicated). This is used whenever no
+   wireframe was fittable at all (too little real top-of-ore/base-of-ore
+   contact data, or gempy unavailable) or the specific block's own
+   footprint falls outside the wireframe's own real coverage.
+
+   **Why this fallback, and not an assumed overburden depth
+   subtracted from the collar RL:** this project's own real field logs
+   show overburden thickness varying pit to pit by enough that one
+   single assumed figure applied app-wide would be a real invented
+   number, not a documented simplification. A pit's own collar RL, by
+   contrast, is never invented -- every real pit on file already has
+   one. The honest trade-off, stated plainly: a wireframe-uncovered
+   block renders at real GROUND level, not real ore-top level. A block
+   covered by neither a wireframe sample nor any pit collar within the
+   target's own `max_search_radius_m` gets no honest elevation and is
+   skipped, the same treatment a block with no kriging estimate or no
+   IDW thickness already gets.
+
+   The block's own bottom face is `block_top_rl - thickness_m`,
+   computed at render time rather than stored a second time --
+   `thickness_m` (IDW-averaged from nearby significant-intercept
+   thicknesses) was already the real, existing source of a block's
+   vertical extent; duplicating it into a second stored "bottom RL"
+   column would risk the two ever silently disagreeing.
+
+**`core.geomodel_3d.build_block_model_figure(blocks, wireframe=None,
+color_by="grade")`**: the real 3D render. Every `MreTargetBlock` is
+drawn as a real axis-aligned cuboid (`_cuboid_mesh` -- 8 real vertices,
+12 real triangular faces, at the block's own real `block_x`/`block_y`/
+`block_top_rl`/`thickness_m`/`block_size_m`), all of them batched into
+as few `go.Mesh3d` traces as possible (one trace for `color_by="grade"`,
+using `intensitymode="cell"` so each block is one solid colour rather
+than smoothly blended into its neighbours; up to three traces --
+Measured/Indicated/Inferred -- for `color_by="classification"`) rather
+than one WebGL trace per block, since a real target can have hundreds
+of blocks. Given a real wireframe, it is overlaid via the existing
+`add_wireframe_to_figure` so the blocks are visibly sitting against the
+real modelled ore envelope -- the actual "Leapfrog-style buildup" the
+user asked for. An empty block list renders a real, correctly-labelled
+empty 3D scene, not an error.
+
+**Wired into `webapp/app.py`** as `/mre-targets/<target_id>/
+block-model-3d` (`mre_target_block_model_3d`), linked from the
+"Reports" section of `mre_target_detail.html` right next to the
+existing map/report/shapefile links. Same safe-exit care as
+`drillhole_3d_page`'s own `DRILLHOLE_3D_DEFAULT_PIT_LIMIT`: a new
+`BLOCK_MODEL_3D_DEFAULT_BLOCK_LIMIT` (600) caps how many blocks are
+ever rendered into one page load, with the same honest truncation
+banner `drillhole_3d.html` already uses (reused directly, not
+reinvented) when a target's own real block count exceeds it; the full
+block table and shapefile export on the detail page are never capped,
+only this 3D render.
+
+Verified in `tests/test_geomodel_3d.py` (barycentric sampling against a
+hand-worked tilted-plane mesh; `build_block_model_figure`'s own trace/
+vertex/face counts for a known small block set, with and without a
+wireframe, in both colour modes, and the real empty-scene case),
+`tests/test_mre_geospatial.py` (`block_top_rl` sampled correctly from a
+real gempy wireframe on a known-geology pit grid; the pit-collar
+fallback when no wireframe fits; the `mre_target_blocks` schema
+migration adding the column cleanly to an old on-disk database with an
+existing row), and `tests/test_webapp_mre_geospatial.py` (the route
+rendering end-to-end for a real estimated target, both colour modes,
+the link appearing on the detail page, and the render-cap banner).
+
+**What was deferred and why (this section):** `build_block_model_figure`
+samples the wireframe's **top-of-ore** surface only for a block's own
+top RL; `sample_wireframe_base_rl` (the base-of-ore/unconformity
+surface) is implemented and tested but not called from
+`estimate_target` -- a block's own bottom face uses
+`block_top_rl - thickness_m` instead (see above), since storing a
+second, independently-sampled bottom RL risked it ever silently
+disagreeing with the real, already-existing `thickness_m` the rest of
+this module's own tonnage/resource-ounce math already depends on.
+`sample_wireframe_base_rl` remains available, tested, and genuinely
+useful for a future, separate visualization that wants to show the
+unconformity surface's own real relief directly beneath each block,
+rather than a block-by-block flat offset.
+
 ## What was deferred and why
 
 Two integration points were deliberately left as standalone, tested
