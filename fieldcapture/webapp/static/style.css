@@ -63,6 +63,52 @@ body {
 .topbar nav a .icon,
 .topbar .brand .icon { opacity: 0.9; }
 
+/* Grouped nav: the 15 module links are clustered into a handful of
+   <details> dropdowns (Capture / Projects / Resource Estimation /
+   GIS & Geology / Insights) plus one standalone Export link, so the
+   topbar reads as a few categories instead of one long wrapping list
+   of 15 items -- especially needed on a phone-width Android WebView,
+   where 15 full-text links wrapped across many lines. Plain <details>/
+   <summary>, no JS: works by tap on touch and by click on desktop,
+   and is keyboard-reachable (Enter/Space toggles a <summary>) with no
+   extra ARIA wiring needed. The shared name="nav-group" attribute
+   makes them mutually exclusive (only one open at a time) on modern
+   Chromium -- both platforms' WebViews are Chromium-based, but on an
+   older one that ignores `name`, multiple panels staying open at once
+   is a harmless visual quirk, not a broken interaction. */
+.nav-group { position: relative; }
+.nav-group summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  cursor: pointer;
+  color: #e4efe9;
+  list-style: none;
+}
+.nav-group summary::-webkit-details-marker { display: none; }
+.nav-group[open] summary { text-decoration: underline; }
+.nav-group .dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 220px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-1);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18);
+}
+.nav-group .dropdown a {
+  color: var(--fg);
+  padding: var(--space-2);
+  border-radius: 4px;
+}
+.nav-group .dropdown a:hover { background: var(--bg); text-decoration: none; }
+
 main { padding: var(--space-3); max-width: 980px; margin: 0 auto; }
 
 h1, h2, h3 { color: var(--accent-dark); }

@@ -66,12 +66,23 @@ def test_no_template_calls_icon_with_an_unregistered_name():
     assert not bad, f"templates reference unknown icon names: {bad}"
 
 
-def test_base_template_gives_every_nav_link_an_icon():
+def test_base_template_gives_every_nav_link_and_group_an_icon():
+    """The nav is grouped into collapsible <details> clusters (Capture,
+    Projects, Resource Estimation, GIS & Geology, Insights) plus one
+    standalone Export link -- each real <a href> link AND each group's
+    own <summary> must carry an icon() call, not just a flat count of
+    the two (which a grouped nav, where summaries also call icon(),
+    would make meaningless)."""
     base = (TEMPLATES_DIR / "base.html").read_text()
     nav_section = base.split("<nav>")[1].split("</nav>")[0]
-    links = re.findall(r"<a\s+href=", nav_section)
-    icon_calls = re.findall(r"icon\(", nav_section)
-    assert len(icon_calls) == len(links), "every nav link should carry exactly one icon() call"
+    links = re.findall(r"<a\s+href=[^>]*>(.*?)</a>", nav_section, re.S)
+    summaries = re.findall(r"<summary>(.*?)</summary>", nav_section, re.S)
+    assert len(links) >= 15, "expected at least the 15 real module links"
+    assert len(summaries) >= 1, "expected at least one nav group"
+    for link_html in links:
+        assert "icon(" in link_html, f"nav link missing an icon: {link_html!r}"
+    for summary_html in summaries:
+        assert "icon(" in summary_html, f"nav group summary missing an icon: {summary_html!r}"
 
 
 def test_favicon_file_exists_and_is_well_formed_svg():
