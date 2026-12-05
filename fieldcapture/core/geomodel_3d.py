@@ -57,9 +57,18 @@ support one.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from core.drillhole_desurvey import Point3D, position_along_straight_hole
 from db.repository import Repository
+
+if TYPE_CHECKING:
+    # Type hint only, under this module's own `from __future__ import
+    # annotations` (every annotation stays a plain string at runtime) --
+    # core/models.py never imports this module, so this never risks a
+    # circular import either way, but there is no real runtime need to
+    # import MreTargetBlock here at all.
+    from core.models import MreTargetBlock
 
 BEDROCK_ZONES = ("SAPROLITE", "SAPROCK")
 MIN_POINTS_PER_SURFACE = 2
@@ -275,3 +284,222 @@ def add_wireframe_to_figure(fig, wireframe: OreZoneWireframe) -> None:
 
     fig.add_trace(_mesh_trace(wireframe.top_ore_vertices, wireframe.top_ore_faces, "Ore zone -- top surface", "#a05a2c"))
     fig.add_trace(_mesh_trace(wireframe.base_ore_vertices, wireframe.base_ore_faces, "Ore zone -- base (unconformity)", "#d4af37"))
+
+
+# ----------------------------------------------------------------------
+# Real 3D block-model "buildup" view -- the actual gap the user reported
+# ("the 3d block modelling is not been implemented at all based on the
+# gempy workings"): until now, core/mapping.py's own block map was a
+# flat 2D top-down render, and this module's own wireframe had no
+# blocks in it at all. `build_block_model_figure` draws
+# `core.mre_geospatial.py`'s own kriged `MreTargetBlock` rows as real 3D
+# cuboids, each sitting at its own real (easting, northing, RL), with
+# the gempy wireframe (where one is available) overlaid for context --
+# the "buildup like in leapfrog" the user asked for.
+# ----------------------------------------------------------------------
+
+
+def sample_mesh_z(vertices: list[tuple[float, float, float]], faces: list[tuple[int, int, int]], x: float, y: float) -> float | None:
+    """Real barycentric z-interpolation of a triangulated surface mesh
+    (one of `OreZoneWireframe`'s own two real surfaces) at a given
+    (x, y) -- for each triangle, tests whether (x, y) falls inside its
+    own 2D (x, y) projection (all three barycentric weights >= 0,
+    allowing a small numerical tolerance), and if so returns the
+    barycentric-weighted z of that triangle's three real vertices.
+
+    Returns `None`, honestly, when (x, y) falls outside every triangle
+    the mesh actually covers -- e.g. a block near the edge of a target
+    boundary that the wireframe's own real drillhole-constrained extent
+    doesn't reach. This is never extrapolated or nearest-vertex guessed
+    past the mesh's own real footprint; a caller with no mesh coverage
+    at a point must fall back to a different, honestly-labelled source
+    (see `core/mre_geospatial.py`'s own pit-collar IDW fallback)."""
+    tolerance = 1e-9
+    for i0, i1, i2 in faces:
+        x0, y0, z0 = vertices[i0]
+        x1, y1, z1 = vertices[i1]
+        x2, y2, z2 = vertices[i2]
+        denom = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+        if abs(denom) < 1e-12:
+            continue  # degenerate (zero-area) triangle in (x, y) -- cannot contain any real point
+        w1 = ((x - x0) * (y2 - y0) - (x2 - x0) * (y - y0)) / denom
+        w2 = ((x1 - x0) * (y - y0) - (x - x0) * (y1 - y0)) / denom
+        w0 = 1.0 - w1 - w2
+        if w0 >= -tolerance and w1 >= -tolerance and w2 >= -tolerance:
+            return w0 * z0 + w1 * z1 + w2 * z2
+    return None
+
+
+def sample_wireframe_top_rl(wireframe: OreZoneWireframe, x: float, y: float) -> float | None:
+    """The real gempy top-of-ore wireframe's own modelled RL at
+    (x, y) -- `None` if that point falls outside the wireframe's own
+    real triangulated footprint (see `sample_mesh_z`)."""
+    return sample_mesh_z(wireframe.top_ore_vertices, wireframe.top_ore_faces, x, y)
+
+
+def sample_wireframe_base_rl(wireframe: OreZoneWireframe, x: float, y: float) -> float | None:
+    """The real gempy base-of-ore (unconformity) wireframe's own
+    modelled RL at (x, y) -- `None` if that point falls outside the
+    wireframe's own real triangulated footprint (see
+    `sample_mesh_z`)."""
+    return sample_mesh_z(wireframe.base_ore_vertices, wireframe.base_ore_faces, x, y)
+
+
+def _cuboid_mesh(cx: float, cy: float, top_z: float, bottom_z: float, half_size: float, index_offset: int):
+    """The 8 real vertices and 12 real triangular faces of one block's
+    own axis-aligned cuboid -- `half_size` x `half_size` footprint,
+    `top_z` down to `bottom_z` (honestly allowed to be above `top_z`,
+    i.e. an inverted/zero-thickness cuboid, if a caller ever passes a
+    non-positive thickness; this function draws exactly the box it is
+    given, it never second-guesses the caller's own geometry).
+    `index_offset` lets many blocks be appended into one shared
+    `go.Mesh3d` call's own flat vertex/face arrays (far fewer WebGL
+    draw calls than one trace per block, which matters once there are
+    hundreds of blocks)."""
+    vertices = [
+        (cx - half_size, cy - half_size, top_z), (cx + half_size, cy - half_size, top_z),
+        (cx + half_size, cy + half_size, top_z), (cx - half_size, cy + half_size, top_z),
+        (cx - half_size, cy - half_size, bottom_z), (cx + half_size, cy - half_size, bottom_z),
+        (cx + half_size, cy + half_size, bottom_z), (cx - half_size, cy + half_size, bottom_z),
+    ]
+    local_faces = [
+        (0, 1, 2), (0, 2, 3),  # top
+        (4, 6, 5), (4, 7, 6),  # bottom
+        (0, 1, 5), (0, 5, 4),  # north side (y - half_size)
+        (1, 2, 6), (1, 6, 5),  # east side (x + half_size)
+        (2, 3, 7), (2, 7, 6),  # south side (y + half_size)
+        (3, 0, 4), (3, 4, 7),  # west side (x - half_size)
+    ]
+    faces = [(index_offset + a, index_offset + b, index_offset + c) for a, b, c in local_faces]
+    return vertices, faces
+
+
+# Categorical colours for the classification colour mode -- the same
+# INDICATIVE Measured/Indicated/Inferred confidence ordering
+# core/mre_geospatial.py's own `classify_block` produces, from most
+# (green) to least (red) confident, matching this app's own existing
+# GRADE_CLASS_COLORS/PURPOSE_OUTLINE_COLORS convention of named colour
+# constants in core/mapping.py rather than buried string literals.
+BLOCK_MODEL_CLASSIFICATION_COLORS: dict[str, str] = {
+    "Measured": "#2e7d32",
+    "Indicated": "#f9a825",
+    "Inferred": "#c62828",
+}
+BLOCK_MODEL_COLOR_BY_CHOICES: tuple[str, ...] = ("grade", "classification")
+
+
+def build_block_model_figure(blocks: list["MreTargetBlock"], wireframe: OreZoneWireframe | None = None, color_by: str = "grade"):
+    """The real 3D "buildup" view of a Geospatial MRE target's own
+    kriged block model -- every stored `MreTargetBlock` drawn as a real
+    3D cuboid at its own real (`block_x`, `block_y`, `block_top_rl`)
+    down to (`block_top_rl - thickness_m`), with its own real
+    `block_size_m` x `block_size_m` footprint. This is the "Leapfrog/
+    Datamine-style block model buildup" the user explicitly asked for
+    and that was never actually built in the earlier gempy overhaul --
+    until now the app only had a flat 2D block map
+    (`core.mapping.plot_target_blocks`) and a 3D wireframe+drillhole
+    view with no blocks in it.
+
+    `color_by="grade"` (the default) colours every block by its own
+    `diluted_grade_g_m3` on a continuous colorscale, via `go.Mesh3d`'s
+    own `intensitymode="cell"` (one intensity value per triangle face,
+    so each block is one solid colour, not smoothly blended into its
+    neighbours). `color_by="classification"` instead groups blocks by
+    their own `classification` into (at most) three traces, each a
+    fixed colour from `BLOCK_MODEL_CLASSIFICATION_COLORS`, so the
+    legend reads the same way the detail page's own classification
+    tally already does.
+
+    All blocks of one colour mode are batched into as few `go.Mesh3d`
+    traces as possible (one for grade; up to three for classification)
+    rather than one trace per block -- there can be hundreds of real
+    blocks, and one WebGL draw call per block is the same kind of
+    "freezes the whole tab" risk `drillhole_3d_page`'s own pit-count cap
+    already guards against for pits (see `webapp/app.py`'s own
+    `BLOCK_MODEL_3D_DEFAULT_BLOCK_LIMIT`, which caps how many blocks
+    this is ever called with).
+
+    When `wireframe` is given (the same real gempy implicit wireframe
+    `core.mre_geospatial.estimate_target` tried to fit for this
+    target's own pits), it is overlaid via `add_wireframe_to_figure` so
+    the blocks are visibly sitting against the real modelled ore
+    envelope -- `None` (gempy unavailable, or not enough real pit data
+    to fit one) simply renders the blocks alone, never blocking on
+    gempy being available.
+
+    An empty `blocks` list renders a real, empty, correctly-labelled
+    3D scene (not an error) -- a target that has not been estimated
+    yet, or whose boundary has no real kriged blocks, has nothing to
+    show, which is itself an honest answer."""
+    import plotly.graph_objects as go
+
+    fig = go.Figure()
+    fig.update_layout(
+        scene=dict(
+            xaxis_title="Easting (m)", yaxis_title="Northing (m)", zaxis_title="RL (m)",
+            aspectmode="data",
+            camera=dict(eye=dict(x=1.5, y=-1.5, z=1.2)),  # a real isometric-ish default, not top-down or side-on
+        ),
+        margin=dict(l=0, r=0, t=30, b=0),
+        title="No blocks yet -- run estimation first." if not blocks else None,
+    )
+    if not blocks:
+        return fig
+
+    if color_by == "classification":
+        for cls, color in BLOCK_MODEL_CLASSIFICATION_COLORS.items():
+            cls_blocks = [b for b in blocks if b.classification == cls]
+            if not cls_blocks:
+                continue
+            xs: list[float] = []
+            ys: list[float] = []
+            zs: list[float] = []
+            i_idx: list[int] = []
+            j_idx: list[int] = []
+            k_idx: list[int] = []
+            for b in cls_blocks:
+                half = b.block_size_m / 2.0
+                vertices, faces = _cuboid_mesh(b.block_x, b.block_y, b.block_top_rl, b.block_top_rl - b.thickness_m, half, len(xs))
+                for vx, vy, vz in vertices:
+                    xs.append(vx)
+                    ys.append(vy)
+                    zs.append(vz)
+                for fi, fj, fk in faces:
+                    i_idx.append(fi)
+                    j_idx.append(fj)
+                    k_idx.append(fk)
+            fig.add_trace(go.Mesh3d(
+                x=xs, y=ys, z=zs, i=i_idx, j=j_idx, k=k_idx,
+                color=color, opacity=0.9, flatshading=True, name=f"{cls} ({len(cls_blocks)} blocks)",
+                showlegend=True, hoverinfo="name",
+            ))
+    else:
+        xs = []
+        ys = []
+        zs = []
+        i_idx = []
+        j_idx = []
+        k_idx = []
+        intensity: list[float] = []
+        for b in blocks:
+            half = b.block_size_m / 2.0
+            vertices, faces = _cuboid_mesh(b.block_x, b.block_y, b.block_top_rl, b.block_top_rl - b.thickness_m, half, len(xs))
+            for vx, vy, vz in vertices:
+                xs.append(vx)
+                ys.append(vy)
+                zs.append(vz)
+            for fi, fj, fk in faces:
+                i_idx.append(fi)
+                j_idx.append(fj)
+                k_idx.append(fk)
+            intensity.extend([b.diluted_grade_g_m3] * len(faces))
+        fig.add_trace(go.Mesh3d(
+            x=xs, y=ys, z=zs, i=i_idx, j=j_idx, k=k_idx,
+            intensity=intensity, intensitymode="cell", colorscale="Viridis", showscale=True,
+            colorbar=dict(title="Diluted grade<br>(g/m³)"),
+            flatshading=True, opacity=0.95, name="Block model", hoverinfo="skip",
+        ))
+
+    if wireframe is not None:
+        add_wireframe_to_figure(fig, wireframe)
+    return fig
