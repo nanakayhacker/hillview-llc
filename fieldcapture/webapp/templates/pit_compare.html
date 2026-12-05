@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Compare Pits{% endblock %}
+{% block content %}
+<h1>{{ icon('compass', size=28) }} Compare Pits</h1>
+<p class="muted">Pick two or more pits to see their own interval logs and grades side by side on a shared depth
+  scale -- a live view over this project's own current data, recomputed every time this page is shown.</p>
+
+{% if projects %}
+<div class="card" style="margin-bottom:12px;">
+  <form method="get" id="project-select-form">
+    <label for="project">Project</label>
+    <select name="project" id="project" onchange="this.form.submit()">
+      {% for p in projects %}
+        <option value="{{ p }}" {% if p == project %}selected{% endif %}>{{ p }}</option>
+      {% endfor %}
+    </select>
+  </form>
+</div>
+
+<div class="card" style="margin-bottom:12px;">
+  <form method="get">
+    <input type="hidden" name="project" value="{{ project }}">
+    <label>Pits <span class="muted">(two or more)</span></label><br>
+    {% if all_pit_ids %}
+      {% for pid in all_pit_ids %}
+        <label style="margin-right:14px;display:inline-block;">
+          <input type="checkbox" name="pit" value="{{ pid }}" {% if pid in selected %}checked{% endif %}>
+          {{ pid }}
+        </label>
+      {% endfor %}
+      <br><button type="submit" class="btn-small">Compare</button>
+    {% else %}
+      <p class="muted">No pits logged for this project yet.</p>
+    {% endif %}
+  </form>
+</div>
+
+{% if columns %}
+<script src="{{ url_for('static', filename='vendor/plotly.min.js') }}"></script>
+<div class="card" style="margin-bottom:12px;">{{ fragment | safe }}</div>
+
+<div style="display:flex;gap:12px;flex-wrap:wrap;">
+  {% for col in columns %}
+  <div class="card" style="flex:1;min-width:260px;">
+    <h3>{{ col.pit.pit_id }} <span class="muted">({{ col.pit.comments }})</span></h3>
+    <div class="table-wrap">
+    <table>
+      <tr><th>From</th><th>To</th><th>Lith</th><th>Zone</th><th>Headpan</th><th>Au (g)</th><th>Grade (g/m³)</th></tr>
+      {% for r in col.rows %}
+      <tr>
+        <td>{{ "%.2f"|format(r.from_m) }}</td><td>{{ "%.2f"|format(r.to_m) }}</td>
+        <td>{{ r.lithology }}</td><td>{{ r.zone }}</td>
+        <td>{{ r.headpan_count if r.headpan_count is not none else "-" }}</td>
+        <td>{{ "%.4f"|format(r.au_weight_g) if r.au_weight_g is not none else "-" }}</td>
+        <td>{{ "%.4f"|format(r.washed_sect_grade_g_m3) if r.washed_sect_grade_g_m3 is not none else "-" }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% elif selected %}
+<p class="muted">Pick at least two pits to compare.</p>
+{% endif %}
+{% else %}
+<p class="muted">No projects yet.</p>
+{% endif %}
+{% endblock %}

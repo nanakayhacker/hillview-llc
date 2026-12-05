@@ -35,6 +35,7 @@ from core.ai_assistant import (
 )
 from core.bulk_import import parse_and_import_workbook
 from core.data_health import compute_project_data_health
+from core.pit_comparison import build_pit_comparison, build_pit_comparison_figure
 from core.dashboard import render_dashboard_fragments
 from core.drillhole_3d import COLOR_BY_CHOICES as DRILLHOLE_3D_COLOR_BY_CHOICES
 from core.drillhole_3d import build_drillhole_3d
@@ -1169,6 +1170,32 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             depth_issues=depth_issues,
             intercepts=intercepts,
             summary=summary,
+        )
+
+    @app.route("/pits/compare")
+    def pit_compare():
+        """Feature 10: side-by-side pit comparison -- pick two or more
+        pits and see their own interval logs/grades together on a
+        shared depth scale, the way GeoChem Explorer's own "Hole
+        Comparison" modal is described in its user guide. Fewer than
+        two pits picked (the default, nothing selected yet) is an
+        honest "pick some pits" state, not an error."""
+        project = _current_project()
+        all_pit_ids = sorted(p.pit_id for p in repo.list_pits() if p.project == project) if project else []
+        selected = [pid for pid in request.args.getlist("pit") if pid in all_pit_ids]
+
+        columns = build_pit_comparison(repo, selected) if len(selected) >= 2 else []
+        fragment = None
+        if columns:
+            import plotly.io as pio
+
+            fig = build_pit_comparison_figure(columns)
+            fragment = pio.to_html(fig, include_plotlyjs=False, full_html=False, div_id="pit-compare-chart")
+
+        return render_template(
+            "pit_compare.html",
+            projects=[r["name"] for r in repo.list_projects()], project=project,
+            all_pit_ids=all_pit_ids, selected=selected, columns=columns, fragment=fragment,
         )
 
     @app.route("/pits/<pit_id>/edit", methods=["GET", "POST"])
