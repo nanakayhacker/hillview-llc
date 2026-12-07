@@ -1,0 +1,34 @@
+name: Diagnose Windows DLL load (temporary)
+on:
+  push:
+    branches: ["claude/diag-dll-*"]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  diag:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: fieldcapture-windows
+          run-id: 47759558274
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: art
+      - name: Foreign GDAL (conda-forge), as QGIS/OSGeo4W/conda users have on PATH
+        shell: pwsh
+        run: |
+          & "$env:CONDA\Scripts\conda.exe" create -y -q -p C:\fgdal -c conda-forge gdal=3.9 | Out-Null
+          Get-ChildItem C:\fgdal\Library\bin\gdal*.dll | Select-Object -First 3 | ForEach-Object { $_.FullName }
+      - name: Run diagnosis
+        shell: pwsh
+        run: python .github/diag/dll_diag.py "$PWD\art\dist\FieldCapture" "C:\fgdal\Library\bin"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diag
+          path: ${{ runner.temp }}/diag.json
