@@ -29,3 +29,12 @@ reportlab>=5.0
 # lazy-imported throughout per that same reasoning.
 gempy>=2026.0.3
 gempy_engine>=2026.0.3
+# Alluvial Prospectivity Mapping module (alluvial_prospectivity/) --
+# Desktop-only, same reasoning as the GIS block above; webapp/app.py
+# skips the module when these are missing. xgboost is optional (without
+# it the module's XGBoost slot uses scikit-learn's HistGradientBoosting).
+scikit-learn>=1.5
+scipy>=1.13
+joblib>=1.4
+threadpoolctl>=3.5
+xgboost>=2.1

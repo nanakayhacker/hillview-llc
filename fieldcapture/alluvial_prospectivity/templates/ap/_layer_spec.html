@@ -1,0 +1,5 @@
+{# One slot of the catalogue as a compact spec line. #}
+<span class="ap-kind ap-kind-{{ s.kind }}">{{ 'Vector' if s.kind == 'vector' else ('Raster' if s.kind == 'raster' else 'Vector or raster') }}</span>
+<span class="ap-geom">{{ s.geometry if s.geometry != 'Any' else 'any geometry' }}{% if s.geometry not in ('Raster', 'Any') %}s{% endif %}</span>
+{% if s.required %}<span class="badge badge-down">required</span>{% elif s.one_of %}<span class="badge badge-open">one of {{ s.one_of }}</span>{% else %}<span class="badge badge-locked">optional</span>{% endif %}
+{% if s.multi %}<span class="badge badge-locked">several allowed</span>{% endif %}

@@ -1,0 +1,78 @@
+"""End to end through the web module on a synthetic property that differs from Puruni in every input choice:
+DEM raster (no contours), derived streams, derived SPI/STI, faults, boundary, UTM 20N, geochemistry target only."""
+import io
+import json
+import time
+import zipfile
+from pathlib import Path
+
+import pytest
+from flask import Flask
+
+from alluvial_prospectivity import init_app
+
+from tests.ap_synthetic import make
+
+
+@pytest.fixture(scope='module')
+def client(tmp_path_factory):
+    root = tmp_path_factory.mktemp('ap')
+    app = Flask('host'); app.secret_key = 't'
+    init_app(app, data_dir=root / 'data')
+    return app.test_client(), make(root / 'synthetic'), app
+
+
+def _upload(c, pid, role, slot, path):
+    with open(path, 'rb') as fh:
+        r = c.post(f'/alluvial-prospectivity/p/{pid}/upload/{role}/{slot}', data={'file': (fh, Path(path).name)},
+                   content_type='multipart/form-data', follow_redirects=True)
+    assert r.status_code == 200
+
+
+def test_full_run(client):
+    c, syn, app = client
+    r = c.post('/alluvial-prospectivity/projects', data=dict(name='Synthetic Creek'))
+    pid = r.headers['Location'].split('/p/')[1].split('/')[0]
+    for role, slot, f in [('input', 'boundary', 'boundary.geojson'), ('input', 'geology', 'geology.gpkg'),
+                          ('input', 'dem', 'dem.tif'), ('input', 'structures', 'faults.gpkg'),
+                          ('target', 'geochem', 'soil_geochem.gpkg')]:
+        _upload(c, pid, role, slot, syn / f)
+    store = app.extensions['alluvial_prospectivity']['store']
+    p = store.get(pid)
+    for l in p['layers']:
+        if l['slot'] == 'geochem':
+            assert l['settings']['value_attr'] == 'Au_ppb'
+            l['settings'].update(cutoff=10.0, below_is_negative=True)
+        if l['slot'] == 'geology':
+            assert l['settings']['lith_attr'] == 'UNIT'
+    store.save(p)
+    assert c.get(f'/alluvial-prospectivity/p/{pid}/check.json').json['ready']
+    r = c.post(f'/alluvial-prospectivity/p/{pid}/params', data=dict(
+        budget=10, population=6, inner_folds=2, n_autoencoders=2, workers=2, repeats=1,
+        algorithms=['RandomForest', 'XGBoost', 'DecisionTree', 'LogReg', 'DNN', 'GMDH', 'CNN'],
+        optimisers=['DE', 'DogMating'], baselines='on', use_autoencoders='on', use_wofe_features='on', ensembles='on',
+        write_report='on', selection_metric='PR-AUC'))
+    assert r.status_code == 302
+    r = c.post(f'/alluvial-prospectivity/p/{pid}/run')
+    rid = r.headers['Location'].rstrip('/').split('/runs/')[1]
+    for _ in range(900):
+        s = c.get(f'/alluvial-prospectivity/p/{pid}/runs/{rid}/status').json
+        if s['status'] not in ('queued', 'running'):
+            break
+        time.sleep(1)
+    assert s['status'] == 'done', s.get('error')
+    res = c.get(f'/alluvial-prospectivity/p/{pid}/runs/{rid}/results.json').json
+    assert res['stack']['sources']['streams'].startswith('derived') or 'derived' in json.dumps(res['stack']['sources'])
+    assert res['diagnostics']['sentinel']['passed']
+    assert res['leaderboard'][0]['PR-AUC'] > res['data']['positives'] / (res['data']['positives'] + res['data']['negatives']
+                                                                       + res['data']['pseudo_absences'])
+    for page in ('map', 'validation', 'downloads'):
+        assert c.get(f'/alluvial-prospectivity/p/{pid}/runs/{rid}/{page}').status_code == 200
+    q = c.get(f'/alluvial-prospectivity/p/{pid}/runs/{rid}/query?lat=7.2&lon=-61.9').json
+    assert 'inside' in q
+    rd = store.rdir(pid, rid)
+    z = next(rd.glob('*.zip'))
+    names = zipfile.ZipFile(z).namelist()
+    for need in ('rasters/prospectivity_stack.tif', 'vectors/priority_targets.shp', 'vectors/alluvial_prospectivity.gpkg',
+                 'tables/leaderboard.csv', 'report/alluvial_prospectivity_report.pdf', 'maps/val_curves.png'):
+        assert need in names, need

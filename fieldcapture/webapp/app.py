@@ -2482,6 +2482,26 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         text = doc_path.read_text() if doc_path.exists() else "No data issues documented yet."
         return render_template("data_issues.html", text=text)
 
+    # ------------------------------------------------------------------
+    # Alluvial Prospectivity Mapping: a standalone module (its own
+    # package, alluvial_prospectivity/, beside this one) mounted at
+    # /alluvial-prospectivity, with its own "Prospectivity" menu. It is
+    # Desktop-only, like Module 6's GIS stack: it needs numpy, scikit-learn,
+    # SciPy and the GDAL wheels, none of which the Android build ships, and
+    # android/app/build.gradle does not copy the package at all. Hence the
+    # ImportError guard: without the module the rest of the app is unchanged.
+    # Its projects, layers and runs live beside the GIS layers folder
+    # (~/.fieldcapture/alluvial_prospectivity on the desktop build).
+    # ------------------------------------------------------------------
+    # init_app() imports its numpy/scikit-learn engine before it registers
+    # anything, so an ImportError from either line leaves the app untouched.
+    try:
+        from alluvial_prospectivity import init_app as _init_alluvial_prospectivity
+        _init_alluvial_prospectivity(app, data_dir=Path(app.layers_dir).parent / "alluvial_prospectivity")
+        app.alluvial_prospectivity = True
+    except ImportError:
+        app.alluvial_prospectivity = False
+
     return app
 
 

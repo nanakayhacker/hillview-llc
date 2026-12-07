@@ -1,0 +1,30 @@
+{% extends ap_base %}
+{% block title %}{{ p.name }}: outputs{% endblock %}
+{% block content %}
+{% include "ap/_head.html" %}
+<h1>{{ icon('download', size=28) }} GIS outputs, tables, maps and report</h1>
+<div class="card">
+  {% for b in bundles %}<a class="btn" href="{{ url_for('ap.bundle_file', pid=p.id, rid=r.id, name=b.name) }}">{{ icon('download') }} Download everything ({{ b.name }}, {{ b.size|ap_size }})</a>{% endfor %}
+  <p class="muted ap-small">{% set ep = (r.summary or {}).get('epsg') %}All rasters and vectors are in {{ 'EPSG:%s'|format(ep) if ep else 'the modelling CRS' }}; rasters use -9999 as nodata.
+    Shapefile field names are at most 10 characters (see the guide for their meaning).</p>
+</div>
+{% set titles = {'rasters': 'Raster layers (GeoTIFF)', 'vectors': 'Vector layers (shapefile and GeoPackage)', 'tables': 'Tables',
+                 'maps': 'Maps and validation figures (PNG)', 'report': 'Run report'} %}
+{% for g in ['report', 'rasters', 'vectors', 'maps', 'tables'] if g in groups %}
+<div class="card table-wrap">
+  <h3>{{ titles.get(g, g) }}</h3>
+  {% if g == 'maps' %}
+  <div class="ap-thumbs">{% for f in groups[g] %}<a href="{{ url_for('ap.output_file', pid=p.id, rid=r.id, rel=f.rel, inline=1) }}" target="_blank">
+    <img src="{{ url_for('ap.output_file', pid=p.id, rid=r.id, rel=f.rel, inline=1) }}" alt="{{ f.name }}" loading="lazy"><span>{{ f.name }}</span></a>{% endfor %}</div>
+  {% else %}
+  <table class="ap-compact">
+    {% for f in groups[g] if not (g == 'vectors' and f.name.split('.')[-1] in ('shx', 'dbf', 'prj', 'cpg')) %}
+    <tr><td><a href="{{ url_for('ap.output_file', pid=p.id, rid=r.id, rel=f.rel) }}">{{ f.name }}</a></td>
+      <td class="muted ap-small">{{ descriptions.get(f.name, '') }}{% if f.name.endswith('.shp') %} (download the .shx, .dbf, .prj and .cpg too, or use the bundle){% endif %}</td>
+      <td class="ap-small" style="white-space:nowrap">{{ f.size|ap_size }}</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+</div>
+{% endfor %}
+{% endblock %}

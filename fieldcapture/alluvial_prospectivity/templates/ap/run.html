@@ -1,0 +1,45 @@
+{% extends ap_base %}
+{% block title %}Run {{ r.id }}{% endblock %}
+{% block content %}
+{% include "ap/_head.html" %}
+<h1>{{ icon('flask', size=28) }} Run {{ r.id }}</h1>
+<div class="card" id="ap-run" data-status-url="{{ url_for('ap.run_status', pid=p.id, rid=r.id) }}"
+     data-done-url="{{ url_for('ap.run_page', pid=p.id, rid=r.id) }}">
+  <div class="ap-row"><span id="ap-status" class="badge">{{ r.status }}</span> <b id="ap-stage">{{ r.stage }}</b> <span id="ap-detail" class="muted ap-small"></span></div>
+  <div class="ap-progress"><div id="ap-bar" style="width: {{ (100 * (r.progress or 0))|round(1) }}%"></div></div>
+  <ol class="ap-stagelist" id="ap-stages">{% for k, label, w in stages %}<li data-key="{{ k }}">{{ label }}</li>{% endfor %}</ol>
+  <div id="ap-error" class="flash flash-error" style="display: {{ 'block' if r.error else 'none' }}">{{ r.error or '' }}</div>
+  <div class="ap-row">
+    {% if r.status in ('running', 'queued') %}
+    <form method="post" action="{{ url_for('ap.run_cancel', pid=p.id, rid=r.id) }}"><button class="btn-small btn-secondary" type="submit">Cancel run</button></form>
+    {% else %}
+    <form method="post" action="{{ url_for('ap.run_delete', pid=p.id, rid=r.id) }}" onsubmit="return confirm('Delete this run and its outputs?')"><button class="btn-small btn-secondary" type="submit">Delete run</button></form>
+    {% endif %}
+    <a class="btn btn-small btn-secondary" href="{{ url_for('ap.run_log', pid=p.id, rid=r.id) }}" target="_blank">Full log</a>
+  </div>
+</div>
+{% if r.status == 'done' and r.summary %}{% set s = r.summary %}
+<div class="card ap-summary">
+  <h3>{{ icon('target') }} Result</h3>
+  <div class="ap-kpis">
+    <div><span>Selected model</span><b>{{ s.winner_label }}</b><em>{{ s.algorithm or '' }}</em></div>
+    <div><span>Out-of-fold PR-AUC</span><b>{{ s.pr_auc|ap_num }}</b><em>selection metric {{ s.metric }}</em></div>
+    <div><span>ROC-AUC</span><b>{{ s.roc_auc|ap_num }}</b></div>
+    <div><span>Positives in top 10% of area</span><b>{{ (100 * (s.capture10 or 0))|round|int }}%</b></div>
+    <div><span>Candidates compared</span><b>{{ s.candidates }}</b></div>
+    <div><span>Priority targets</span><b>{{ s.targets }}</b></div>
+  </div>
+  <div class="ap-row">
+    <a class="btn" href="{{ url_for('ap.results_map', pid=p.id, rid=r.id) }}">{{ icon('map') }} Open the map</a>
+    <a class="btn" href="{{ url_for('ap.validation', pid=p.id, rid=r.id) }}">{{ icon('bar-chart') }} Validation dashboard</a>
+    <a class="btn" href="{{ url_for('ap.downloads', pid=p.id, rid=r.id) }}">{{ icon('download') }} GIS outputs and report</a>
+  </div>
+</div>
+{% endif %}
+<div class="card"><h3>Log</h3><pre class="ap-log" id="ap-log"></pre></div>
+<div class="card"><h3>Settings of this run</h3>
+  <p class="ap-small">{{ r.layers|length }} layers: {% for l in r.layers %}{{ l.name }} ({{ l.role }}/{{ l.slot }}){{ ', ' if not loop.last }}{% endfor %}</p>
+  <p class="ap-small">{% for k, v in r.params.items() %}<code>{{ k }}</code>={{ v|join(', ') if v is iterable and v is not string else v }}{{ '; ' if not loop.last }}{% endfor %}</p>
+</div>
+<script src="{{ url_for('ap.static', filename='ap-run.js') }}?v={{ ap_version }}"></script>
+{% endblock %}

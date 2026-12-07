@@ -1,0 +1,392 @@
+"""The run pipeline: stack -> sentinel test -> model data -> learned features -> nested spatial CV of every
+candidate -> ensembles -> data-driven selection -> final models -> diagnostics -> GIS outputs -> report.
+
+Every stage reports progress and checks for cancellation.  Heavy work runs on a thread pool (the host is a
+frozen Windows application, where process pools are fragile); NumPy, scikit-learn and XGBoost release the GIL.
+"""
+from __future__ import annotations
+
+import json
+import pickle
+import shutil
+import time
+import traceback
+import warnings
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+import numpy as np
+
+from . import cv as CV
+from . import data as DATA
+from . import features as F
+from . import models as M
+from .optimizers import Cancelled
+from .stack import build_stack
+
+STAGES = [('stack', 'Build the layer stack', 6), ('sentinel', 'Blank-cell sentinel test', 4),
+          ('data', 'Labels, pseudo-absences and spatial blocks', 2), ('features', 'Autoencoders', 4),
+          ('cv', 'Nested spatial cross-validation', 58), ('select', 'Ensembles and model selection', 2),
+          ('final', 'Final models on all data', 14), ('diagnostics', 'Validation diagnostics', 5),
+          ('outputs', 'GIS layers, maps and report', 5)]
+
+
+class Reporter:
+    def __init__(self, progress=None, log=print, cancel=None):
+        self._p, self.log, self._c = progress, log, cancel
+        self.weights = {k: w for k, _, w in STAGES}; self.total = sum(self.weights.values())
+        self.done = 0.0; self.stage = None; self.t0 = time.time(); self.times = {}
+
+    def cancelled(self):
+        return bool(self._c and self._c())
+
+    def check(self):
+        if self.cancelled():
+            raise Cancelled
+
+    def start(self, key):
+        if self.stage:
+            self.finish()
+        self.stage = key; self._ts = time.time()
+        self.emit(0.0)
+
+    def finish(self):
+        self.times[self.stage] = round(time.time() - self._ts, 1)
+        self.done += self.weights[self.stage]; self.stage = None
+
+    def emit(self, frac, msg=None):
+        if self._p:
+            p = (self.done + self.weights.get(self.stage, 0) * float(np.clip(frac, 0, 1))) / self.total
+            self._p(self.stage, p, msg)
+
+
+STAGES_LABEL = [(k, l) for k, l, _ in STAGES]
+
+
+def sentinel_test(layers, params, epsg, pdir, work, alt_fill=-77777.0, log=print):
+    """H4: rebuild the stack with a different fill value; the modelled values must be identical."""
+    import rasterio
+    alt = work / 'sentinel_check'
+    build_stack(layers, params, epsg, pdir, alt, fill=alt_fill, log=lambda *a: None)
+    with rasterio.open(work / 'input_stack.tif') as a, rasterio.open(alt / 'input_stack.tif') as b:
+        A, B = a.read(), b.read()
+    fa, fb = float(params['fill']), alt_fill
+    ma, mb = np.all(A != fa, 0), np.all(B != fb, 0)
+    same_mask = bool(np.array_equal(ma, mb))
+    maxdiff = float(np.abs(A[:, ma] - B[:, ma]).max()) if same_mask and ma.any() else float('nan')
+    shutil.rmtree(alt, ignore_errors=True)
+    ok = same_mask and maxdiff < 1e-4
+    res = dict(fill=fa, alternative_fill=fb, same_valid_mask=same_mask, max_abs_difference=maxdiff, passed=ok)
+    log(f'Sentinel test: {"passed" if ok else "FAILED"} (mask identical: {same_mask}, max difference {maxdiff:.2e}).')
+    return res
+
+
+def _class_edges(params):
+    from .. import catalog
+    vh, h, m = (catalog.parse_number_list(params['class_shares']) + [5, 10, 15])[:3]
+    return [1 - (vh + h + m) / 100, 1 - (vh + h) / 100, 1 - vh / 100], dict(vh=vh, h=h, m=m)
+
+
+def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, project_name: str = '',
+        progress=None, log=print, cancel=None, run_id: str = '') -> dict:
+    run_dir = Path(run_dir); work = run_dir / 'work'; work.mkdir(parents=True, exist_ok=True)
+    R = Reporter(progress, log, cancel)
+    seed = int(params['seed']); workers = max(1, int(params['workers']))
+    warnings.filterwarnings('ignore')
+
+    # ------------------------------------------------------------------ 1 stack
+    R.start('stack')
+    meta = build_stack(layers, params, epsg, pdir, work, log=log)
+    R.check()
+    # ------------------------------------------------------------------ 2 sentinel
+    R.start('sentinel')
+    sent = sentinel_test(layers, params, epsg, pdir, work, log=log)
+    R.check()
+    # ------------------------------------------------------------------ 3 data
+    R.start('data')
+    d = DATA.load(work, params, log=log)
+    log(f'Labelled cells: {d.n_pos} positive, {d.n_neg} true negative, {d.n_pseudo} pseudo-absence.')
+    # ------------------------------------------------------------------ 4 features
+    R.start('features')
+    if params['use_autoencoders']:
+        F.train_autoencoders(d, int(params['n_autoencoders']), seed, cancel=R.cancelled, log=log)
+    R.check()
+    space = M.Space(d, params['algorithms'], params['use_autoencoders'], params['use_wofe_features'])
+
+    # ------------------------------------------------------------------ 5 nested spatial CV
+    R.start('cv')
+    cands = CV.candidate_list(params, d)
+    rows = np.arange(len(d.lab))
+    folds = {r: DATA.spatial_folds(d, rows, d.outer_k, seed + 1000 * (r + 1)) for r in range(int(params['repeats']))}
+    map_dir = work / 'cv_maps'; map_dir.mkdir(exist_ok=True)
+    tasks = [(c, r, f, tr, te) for r in folds for f, (tr, te) in enumerate(folds[r]) for c in cands]
+    tasks.sort(key=lambda t: (not t[0].startswith('opt:'), t[0] != 'opt:CNN'))
+    log(f'{len(cands)} candidates x {sum(len(v) for v in folds.values())} outer folds = {len(tasks)} outer tasks '
+        f'on {workers} worker(s).')
+    res, errors = [], []
+    with ThreadPoolExecutor(workers) as ex:
+        futs = {ex.submit(CV.outer_task, d, space, c, r, f, tr, te, params, seed + 100 * r + f, R.cancelled, map_dir):
+                (c, r, f) for c, r, f, tr, te in tasks}
+        for i, fu in enumerate(as_completed(futs)):
+            c, r, f = futs[fu]
+            try:
+                x = fu.result(); res.append(x)
+                m = x['metrics']
+                log(f'  [{i + 1}/{len(tasks)}] {CV.label(c)} repeat {r + 1} fold {f + 1}: PR-AUC {m["PR-AUC"]:.3f}, '
+                    f'ROC-AUC {m["ROC-AUC"]:.3f}' + (f' ({x["cfg"]["algo"]})' if x['cfg'] else ''))
+            except Cancelled:
+                pass
+            except Exception as e:                                   # one failed candidate never stops the run
+                errors.append(dict(cand=c, repeat=r, fold=f, error=f'{type(e).__name__}: {e}'))
+                log(f'  {CV.label(c)} repeat {r + 1} fold {f + 1} failed: {e}')
+            R.emit((i + 1) / len(tasks), f'Outer task {i + 1} of {len(tasks)}')
+            if R.cancelled():
+                for g in futs: g.cancel()
+    R.check()
+
+    # ------------------------------------------------------------------ 6 ensembles and selection
+    R.start('select')
+    table = {}
+    for x in res:
+        table.setdefault(x['cand'], {})[(x['rep'], x['fold'])] = x['metrics']
+    byfold = {}
+    for x in res:
+        byfold.setdefault((x['rep'], x['fold']), {})[x['cand']] = x
+    ens_members = {}
+    if params['ensembles']:
+        tuned = [c for c in cands if c.startswith('opt:')]
+        defs = {'ens:all_tuned': lambda fx: [c for c in tuned if c in fx],
+                'ens:top3_inner': lambda fx: [c for c, _ in sorted(((c, v['inner']) for c, v in fx.items()
+                                                                     if np.isfinite(v['inner'] if v['inner'] is not None else np.nan)),
+                                                                    key=lambda t: -t[1])[:3]],
+                'ens:all': lambda fx: list(fx)}
+        for key, (rep, fold) in [(k, rf) for k in defs for rf in byfold]:
+            fx = byfold[(rep, fold)]; mem = defs[key](fx)
+            if len(mem) < 2:
+                continue
+            S = np.mean([np.load(map_dir / f'{c.replace(":", "_")}_r{rep}_f{fold}.npy') for c in mem], 0)
+            pct = CV.pct_rank(S); te = folds[rep][fold][1]
+            m = CV.metrics(d.y[te], S[d.lab[te]], pct[d.lab[te]])
+            table.setdefault(key, {})[(rep, fold)] = m
+            ens_members.setdefault(key, {})[f'{rep}-{fold}'] = mem
+            res.append(dict(cand=key, rep=rep, fold=fold, cfg=None, inner=np.nan, hist=[], trace=[], evals=0, te=te,
+                            te_score=S[d.lab[te]], te_pct=pct[d.lab[te]], metrics=m, train_metrics={}))
+            np.save(map_dir / f'{key.replace(":", "_")}_r{rep}_f{fold}.npy', pct.astype(np.float32))
+    metric = params['selection_metric']
+    board = []
+    for c, tb in table.items():
+        xs = [x for x in res if x['cand'] == c]
+        row = dict(cand=c, label=CV.label(c), kind=c.split(':')[0] if ':' in c else 'knowledge', folds=len(tb))
+        for k in CV.METRICS:
+            v = np.array([m[k] for m in tb.values()], float)
+            row[k] = float(np.nanmean(v)) if np.isfinite(v).any() else np.nan
+            row[k + ' sd'] = float(np.nanstd(v)) if np.isfinite(v).any() else np.nan
+        inn = [x['inner'] for x in xs if x['inner'] is not None and np.isfinite(x['inner'])]
+        row['inner'] = float(np.mean(inn)) if inn else np.nan
+        trn = [x['train_metrics'].get('PR-AUC', np.nan) for x in xs if x.get('train_metrics')]
+        row['train PR-AUC'] = float(np.nanmean(trn)) if trn else np.nan
+        row['gap'] = row['train PR-AUC'] - row['PR-AUC'] if np.isfinite(row['train PR-AUC']) else np.nan
+        cf = [x['cfg'] for x in xs if x['cfg']]
+        row['algorithms'] = sorted({q['algo'] for q in cf})
+        row['mean_components'] = float(np.mean([q['ncomp'] for q in cf])) if cf else np.nan
+        board.append(row)
+    if not board:
+        raise RuntimeError('No candidate finished the cross-validation: ' + '; '.join(e['error'] for e in errors[:3]))
+    second = 'ROC-AUC' if metric != 'ROC-AUC' else 'PR-AUC'
+    board.sort(key=lambda r: (-np.nan_to_num(r[metric], nan=-9), -np.nan_to_num(r[second], nan=-9),
+                              np.nan_to_num(r['mean_components'], nan=0)))
+    for i, r_ in enumerate(board):
+        r_['rank'] = i + 1
+    winner = board[0]['cand']
+    stats = CV.compare(table, [r_['cand'] for r_ in board], metric, winner)
+    stats_pr = CV.compare(table, [r_['cand'] for r_ in board], 'PR-AUC', winner) if metric != 'PR-AUC' else stats
+    log(f'Winner by {metric}: {CV.label(winner)} ({board[0][metric]:.3f}).')
+    best_single = next(r_['cand'] for r_ in board if r_['cand'].startswith(('opt:', 'base:')))
+
+    # ------------------------------------------------------------------ 7 final models on all labelled data
+    R.start('final')
+    need = [c for c in cands]
+    final, final_err = {}, []
+    final_params = dict(params, inner_folds=min(5, int(params['inner_folds']) + 1))
+    allc = np.arange(len(d.cells))
+    with ThreadPoolExecutor(workers) as ex:
+        futs = {ex.submit(CV.run_candidate, d, space, c, rows, final_params, seed + 7, allc, R.cancelled): c for c in need}
+        for i, fu in enumerate(as_completed(futs)):
+            c = futs[fu]
+            try:
+                x = fu.result(); x['pct'] = CV.pct_rank(x['scores']).astype(np.float32); final[c] = x
+                log(f'  Final {CV.label(c)}' + (f': {x["cfg"]["algo"]}, {x["cfg"]["ncomp"]} inputs, inner {x["inner"]:.3f}'
+                                                 if x['cfg'] else ''))
+            except Cancelled:
+                pass
+            except Exception as e:
+                final_err.append(dict(cand=c, error=f'{type(e).__name__}: {e}')); log(f'  Final {c} failed: {e}')
+            R.emit((i + 1) / len(need))
+    R.check()
+    for key in ('ens:all_tuned', 'ens:top3_inner', 'ens:all'):
+        if key not in table:
+            continue
+        if key == 'ens:all_tuned':
+            mem = [c for c in final if c.startswith('opt:')]
+        elif key == 'ens:top3_inner':
+            mem = [c for c, _ in sorted(((c, v['inner']) for c, v in final.items() if v['inner'] is not None
+                                         and np.isfinite(v['inner'])), key=lambda t: -t[1])[:3]]
+        else:
+            mem = list(final)
+        if len(mem) >= 2:
+            S = np.mean([final[c]['pct'] for c in mem], 0)
+            final[key] = dict(scores=S, pct=CV.pct_rank(S).astype(np.float32), cfg=None, inner=np.nan, hist=[],
+                              trace=[], evals=0, members=mem)
+    if winner not in final:                       # fall back to the best candidate that has a final model
+        winner = next(r_['cand'] for r_ in board if r_['cand'] in final)
+    W = final[winner]
+    win_pct = W['pct'].astype(float)
+
+    # ------------------------------------------------------------------ 8 diagnostics
+    R.start('diagnostics')
+    edges, shares = _class_edges(params)
+    cls = 1 + np.searchsorted(np.array(edges), win_pct, side='right')
+    diag = {}
+    wx = [x for x in res if x['cand'] == winner]
+    y_oof = np.concatenate([d.y[x['te']] for x in wx if x['rep'] == 0])
+    s_oof = np.concatenate([x['te_pct'] for x in wx if x['rep'] == 0])
+    diag['oof_curves'] = CV.roc_pr_curves(y_oof, s_oof)
+    diag['prediction_rate'] = CV.rate_curve(np.concatenate([x['te_pct'][d.y[x['te']] == 1] for x in wx]))
+    diag['success_rate'] = CV.rate_curve(win_pct[d.lab[d.y == 1]])
+    pos_kinds = {}
+    for kind in ('positive', 'negative', 'pseudo'):
+        sel = d.kind == kind
+        pos_kinds[kind] = np.bincount(cls[d.lab[sel]], minlength=5)[1:].tolist()
+    diag['labels_by_class'] = pos_kinds
+    thr = (shares['vh'] + shares['h']) / 100
+    diag['confusion_oof'] = CV.confusion(y_oof, s_oof, thr)
+    diag['confusion_resub'] = CV.confusion(d.y, win_pct[d.lab], thr)
+    diag['class_area'] = {n: float(np.mean(cls == k) * 100) for k, n in zip((1, 2, 3, 4), ('Low', 'Moderate', 'High', 'Very High'))}
+    # per-candidate pooled curves for the comparison charts
+    diag['candidate_curves'] = {}
+    for r_ in board[:10]:
+        xs = [x for x in res if x['cand'] == r_['cand'] and x['rep'] == 0]
+        yy = np.concatenate([d.y[x['te']] for x in xs]); ss = np.concatenate([x['te_pct'] for x in xs])
+        cc = CV.roc_pr_curves(yy, ss, 60)
+        cc['rate'] = CV.rate_curve(np.concatenate([x['te_pct'][d.y[x['te']] == 1] for x in xs]), 51)
+        diag['candidate_curves'][r_['cand']] = cc
+    # importance on the best single machine-learning model
+    imp_cfg = final[best_single]['cfg'] if best_single in final else None
+    if imp_cfg:
+        log(f'Permutation importance for {CV.label(best_single)} ({imp_cfg["algo"]}).')
+        diag['importance'] = dict(cand=best_single, algo=imp_cfg['algo'],
+                                  rows=CV.permutation_importance(d, imp_cfg, folds[0], seed, 5 if len(d.lab) < 3000 else 3,
+                                                                 R.cancelled))
+    R.emit(.5)
+    top_feats = [r_['feature'] for r_ in diag.get('importance', {}).get('rows', []) if r_['feature'] in d.names][:8]
+    if len(top_feats) < 4:
+        top_feats = (top_feats + [n for n in ('trap_score', 'dist_contact', 'log_spi', 'log_sti', 'hand', 'dist_stream')
+                                  if n in d.names and n not in top_feats])[:8]
+    diag['response'] = CV.response_curves(d, win_pct, top_feats)
+    # uncertainty: disagreement between the top candidates and spread of the winner's fold models
+    top_c = [r_['cand'] for r_ in board if r_['cand'] in final and not r_['cand'].startswith('ens:')][:5]
+    agree_sd = np.std([final[c]['pct'] for c in top_c], 0) if len(top_c) >= 2 else np.zeros(len(d.cells))
+    fm = [np.load(map_dir / f'{winner.replace(":", "_")}_r{r}_f{f}.npy') for r in folds for f in range(len(folds[r]))
+          if (map_dir / f'{winner.replace(":", "_")}_r{r}_f{f}.npy').exists()]
+    cv_sd = np.std(fm, 0) if len(fm) >= 2 else np.zeros(len(d.cells))
+    nov_pct, _ = F.novelty(d, seed)
+    extrap = F.extrapolation_distance(d)
+    tabs_all = F.wofe_fit(d, d.lab[d.y == 1]) if d.ev else None
+    wofe_post = F.wofe_posterior(d, tabs_all) if tabs_all else None
+    diag['wofe_table'] = F.wofe_tables(d, tabs_all) if tabs_all else []
+    diag['contact_buffers'] = F.contact_buffer_contrast(d, d.lab[d.y == 1])
+    # how dynamic was the search: algorithms and layers chosen by the tuned searches
+    tuned_cfgs = [x['cfg'] for x in res if x['cand'].startswith('opt:') and x['cfg']] + \
+                 [v['cfg'] for k, v in final.items() if k.startswith('opt:') and v.get('cfg')]
+    algo_freq = {}
+    for q in tuned_cfgs:
+        algo_freq[q['algo']] = algo_freq.get(q['algo'], 0) + 1
+    layer_freq = {n: float(np.mean([q['mask'][i] for q in tuned_cfgs])) for i, n in enumerate(d.names)} if tuned_cfgs else {}
+    diag['algorithm_choice'] = algo_freq
+    diag['layer_selection'] = layer_freq
+    diag['input_sets'] = {k: sum(1 for q in tuned_cfgs if q['inp'] == k) for k in M.INPUT_SETS}
+    diag['wofe_used'] = sum(1 for q in tuned_cfgs if q['wofe'])
+    conv = {}
+    for x in res:
+        if x['cand'].startswith('opt:') and x['hist']:
+            conv.setdefault(x['cand'][4:], []).append(x['hist'])
+    diag['convergence'] = {k: dict(mean=np.mean([h + [h[-1]] * (max(map(len, v)) - len(h)) for h in v], 0).tolist(),
+                                   runs=[h[::max(1, len(h) // 60)] for h in v])
+                           for k, v in conv.items()}
+    diag['final_convergence'] = {k[4:]: v['hist'] for k, v in final.items() if k.startswith('opt:')}
+    diag['sentinel'] = sent
+    R.emit(1)
+
+    # ------------------------------------------------------------------ persist
+    maps = dict(prospectivity=win_pct, prospect_class=cls.astype(float), score=np.asarray(W['scores'], float),
+                agreement_sd=agree_sd, cv_sd=cv_sd, novelty=nov_pct, extrapolation=extrap)
+    if wofe_post is not None:
+        maps['wofe_posterior'] = wofe_post
+    cand_maps = {c: final[c]['pct'] for c in final}
+    np.savez_compressed(work / 'final_maps.npz', **maps)
+    np.savez_compressed(work / 'grid_index.npz', cells=d.cells, lab=d.lab, y=d.y)
+    np.savez_compressed(work / 'candidate_maps.npz', **{c.replace(':', '_'): v for c, v in cand_maps.items()})
+    slim = [{k: v for k, v in x.items() if k not in ('te_score',)} for x in res]
+    with open(work / 'cv_results.pkl', 'wb') as fh:
+        pickle.dump(dict(res=slim, folds=folds, board=board), fh)
+    finals_info = {c: dict(cfg=v.get('cfg'), inner=v.get('inner'), members=v.get('members'), evals=v.get('evals', 0),
+                           hyper=M.describe_hyper(v['cfg']['algo'], v['cfg']['h'], d.y) if v.get('cfg') else None,
+                           columns=M.column_names(d, v['cfg']) if v.get('cfg') else None)
+                   for c, v in final.items()}
+    results = dict(project=project_name, winner=winner, winner_label=CV.label(winner), best_single=best_single,
+                   selection_metric=metric, leaderboard=board, stats=stats, stats_pr=stats_pr,
+                   finals=finals_info, ensembles=ens_members, data=DATA.summary(d), stack=meta,
+                   ae_info=d.ae_info, class_edges=edges, class_shares=shares, diagnostics=diag,
+                   cv_errors=errors, final_errors=final_err, candidates=cands,
+                   folds={str(r): [dict(train=len(tr), test=len(te), test_pos=int(d.y[te].sum()))
+                                   for tr, te in folds[r]] for r in folds},
+                   fold_of_row={str(r): _fold_of_rows(folds[r], len(d.lab)) for r in folds},
+                   fold_metrics=[dict(cand=x['cand'], rep=x['rep'], fold=x['fold'], inner=x['inner'],
+                                      algo=x['cfg']['algo'] if x['cfg'] else None,
+                                      ncomp=x['cfg']['ncomp'] if x['cfg'] else None, **x['metrics']) for x in res],
+                   params=params, stage_times=R.times, xgboost_native=M.HAVE_XGB)
+    (work / 'results.json').write_text(json.dumps(_jsonable(results), indent=1))
+
+    # ------------------------------------------------------------------ 9 outputs
+    R.start('outputs')
+    from .. import outputs
+    out = outputs.generate(run_dir, d, results, maps, cand_maps, params, log=log, progress=R.emit)
+    results['outputs'] = out
+    (work / 'results.json').write_text(json.dumps(_jsonable(results), indent=1))
+    if params.get('write_report', True):
+        from .. import report
+        results['outputs']['reports'] = report.write(_jsonable(results), dict(id=run_id), run_dir / 'outputs', log=log)
+    for p in run_dir.glob('*.zip'):
+        p.unlink()
+    bz = outputs.bundle(run_dir, f'alluvial_prospectivity_{run_id or "run"}')
+    results['outputs']['bundle'] = bz.name
+    log(f'Outputs written: {len(out["rasters"])} rasters, {len(out["vectors"])} vector layers, {len(out["figures"])} figures, '
+        f'{out["targets"]} priority targets; bundle {bz.name} ({bz.stat().st_size / 1e6:.1f} MB).')
+    R.finish()
+    results['stage_times'] = R.times
+    (work / 'results.json').write_text(json.dumps(_jsonable(results), indent=1))
+    shutil.rmtree(map_dir, ignore_errors=True)
+    return results
+
+
+def _fold_of_rows(fl, n):
+    f = -np.ones(n, int)
+    for i, (_, te) in enumerate(fl):
+        f[te] = i
+    return f.tolist()
+
+
+def _jsonable(o):
+    if isinstance(o, dict):
+        return {str(k) if not isinstance(k, tuple) else '-'.join(map(str, k)): _jsonable(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_jsonable(v) for v in o]
+    if isinstance(o, np.ndarray):
+        return _jsonable(o.tolist())
+    if isinstance(o, (np.floating, float)):
+        return None if not np.isfinite(o) else float(o)
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, np.bool_):
+        return bool(o)
+    return o

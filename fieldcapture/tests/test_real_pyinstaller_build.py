@@ -40,6 +40,7 @@ normal `pytest` run in an environment that hasn't set it up.
 """
 import http.cookiejar
 import io
+import json
 import os
 import re
 import shutil
@@ -124,7 +125,9 @@ def test_real_pyinstaller_build_serves_a_real_page(tmp_path):
         cwd=str(FIELDCAPTURE_ROOT),
         capture_output=True,
         text=True,
-        timeout=180,
+        # 180 s was enough before the Alluvial Prospectivity module's
+        # scikit-learn/SciPy/xgboost stack joined the bundle.
+        timeout=900,
     )
     assert result.returncode == 0, f"PyInstaller build failed:\n{result.stdout}\n{result.stderr}"
 
@@ -196,6 +199,23 @@ def test_real_pyinstaller_build_serves_a_real_page(tmp_path):
         # from Path(upload.filename).stem.
         assert ">boundary<" in text, f"uploaded layer not shown as catalogued:\n{text}"
         assert "EPSG:32621" in text, f"uploaded layer's own CRS not detected/shown:\n{text}"
+
+        # Alluvial Prospectivity Mapping: webapp/app.py mounts it behind an
+        # ImportError guard, so a build that missed scikit-learn, SciPy or
+        # one of the module's own files would still serve "/" -- without
+        # the module. Check its pages, its menu, and its self-test, which
+        # imports every engine library, writes GeoTIFF/GeoPackage/shapefile
+        # and PDF/DOCX files, and fits all 14 algorithms inside this binary.
+        home = urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5).read()
+        assert b"/alluvial-prospectivity/" in home, "Prospectivity menu missing from the frozen app's top bar"
+        ap = urllib.request.urlopen(f"http://127.0.0.1:{port}/alluvial-prospectivity/", timeout=10).read()
+        assert b"Alluvial Prospectivity Mapping" in ap
+        guide = urllib.request.urlopen(f"http://127.0.0.1:{port}/alluvial-prospectivity/guide", timeout=10).read()
+        assert b"Dog-mating" in guide
+        selftest = json.loads(urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/alluvial-prospectivity/selftest.json", timeout=300).read())
+        failed = {k: v["detail"] for k, v in selftest["checks"].items() if not v["ok"] and not v.get("optional")}
+        assert selftest["ok"] and not failed, f"module self-test failed inside the frozen app: {failed}"
     finally:
         proc.terminate()
         try:
