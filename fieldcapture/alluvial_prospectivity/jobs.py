@@ -1,0 +1,87 @@
+"""Background run manager: one modelling run at a time (queued), with progress, log and cancellation."""
+from __future__ import annotations
+
+import threading
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+
+from . import ingest
+from .engine import pipeline
+from .engine.optimizers import Cancelled
+
+
+class JobManager:
+    def __init__(self, store, max_parallel_runs=1):
+        self.store = store
+        self.pool = ThreadPoolExecutor(max_parallel_runs, thread_name_prefix='ap-run')
+        self.cancel_flags: dict[str, threading.Event] = {}
+        self.lock = threading.Lock()
+
+    def submit(self, proj: dict) -> dict:
+        chk = ingest.check_project(proj)
+        if not chk['ready']:
+            raise ValueError('; '.join(chk['errors']))
+        run = self.store.new_run(proj)
+        ev = threading.Event()
+        with self.lock:
+            self.cancel_flags[run['id']] = ev
+        self.pool.submit(self._run, proj, run, chk['epsg'], ev)
+        return run
+
+    def cancel(self, pid, rid):
+        ev = self.cancel_flags.get(rid)
+        if ev:
+            ev.set()
+            self.store.update_run(pid, rid, stage='Cancelling...')
+            return True
+        return False
+
+    def is_active(self, rid):
+        ev = self.cancel_flags.get(rid)
+        return ev is not None and not ev.is_set()
+
+    def _run(self, proj, run, epsg, ev):
+        pid, rid = proj['id'], run['id']
+        rdir = self.store.rdir(pid, rid)
+        logf = open(rdir / 'log.txt', 'a', encoding='utf-8')
+        last = [0.0, None]
+
+        def log(*a):
+            line = time.strftime('%H:%M:%S ') + ' '.join(str(x) for x in a)
+            logf.write(line + '\n'); logf.flush()
+
+        def progress(stage, frac, msg=None):
+            now = time.time()
+            if now - last[0] < 0.7 and frac < 1 and stage == last[1]:
+                return
+            last[0], last[1] = now, stage
+            label = dict(pipeline.STAGES_LABEL).get(stage, stage or '')
+            self.store.update_run(pid, rid, progress=round(float(frac), 4), stage=label, stage_key=stage,
+                                  detail=msg or '')
+        t0 = time.time()
+        self.store.update_run(pid, rid, status='running', started=time.strftime('%Y-%m-%d %H:%M:%S'))
+        log(f'Run {rid} for project "{proj["name"]}" (EPSG:{epsg}).')
+        try:
+            res = pipeline.run(rdir, run['layers'], run['params'], epsg, self.store.pdir(pid), proj['name'],
+                               progress=progress, log=log, cancel=ev.is_set, run_id=rid)
+            win = next(r for r in res['leaderboard'] if r['cand'] == res['winner'])
+            summary = dict(winner=res['winner'], winner_label=res['winner_label'], metric=res['selection_metric'],
+                           pr_auc=win['PR-AUC'], roc_auc=win['ROC-AUC'], capture10=win['Capture@10%'],
+                           candidates=len(res['leaderboard']), targets=res['outputs'].get('targets'),
+                           bundle=res['outputs'].get('bundle'), minutes=round((time.time() - t0) / 60, 1), epsg=epsg,
+                           algorithm=(res['finals'].get(res['winner'], {}).get('cfg') or {}).get('algo'))
+            self.store.update_run(pid, rid, status='done', progress=1.0, stage='Finished', summary=summary,
+                                  finished=time.strftime('%Y-%m-%d %H:%M:%S'), stage_times=res.get('stage_times'))
+            log(f'Finished in {summary["minutes"]} min. Winner: {summary["winner_label"]}.')
+        except Cancelled:
+            self.store.update_run(pid, rid, status='cancelled', stage='Cancelled', finished=time.strftime('%Y-%m-%d %H:%M:%S'))
+            log('Cancelled by the user.')
+        except Exception as e:
+            log('ERROR: ' + ''.join(traceback.format_exception(e)))
+            self.store.update_run(pid, rid, status='failed', stage='Failed', error=f'{type(e).__name__}: {e}',
+                                  finished=time.strftime('%Y-%m-%d %H:%M:%S'))
+        finally:
+            logf.close()
+            with self.lock:
+                self.cancel_flags.pop(rid, None)

@@ -1,0 +1,64 @@
+{% extends ap_base %}
+{% block title %}{{ p.name }}: data{% endblock %}
+{% block content %}
+{% include "ap/_head.html" %}
+<link rel="stylesheet" href="{{ ap_vendor('leaflet/leaflet.css') }}">
+<div class="ap-wide">
+<h1>{{ icon('upload', size=28) }} {{ p.name }}: data</h1>
+{% if p.description %}<p class="muted">{{ p.description }}</p>{% endif %}
+
+<div class="ap-cols">
+  <div class="ap-col-main">
+    <section class="card ap-container" id="inputs">
+      <h2>{{ icon('layers') }} Input data container <span class="muted ap-small">evidence layers that describe the ground</span></h2>
+      <p class="muted ap-small">Files are stored as uploaded; every layer is reprojected in memory to the modelling CRS.
+        Vector: {{ catalog.VECTOR_FORMATS|join('; ') }}. Raster: {{ catalog.RASTER_FORMATS|join('; ') }}.</p>
+      {% for s in catalog.INPUT_SLOTS %}{% set role = 'input' %}{% set layers = by_slot.get(('input', s.key), []) %}{% include "ap/_slot.html" %}{% endfor %}
+    </section>
+    <section class="card ap-container ap-target" id="targets">
+      <h2>{{ icon('target') }} Target data container <span class="muted ap-small">the known truth the models learn from</span></h2>
+      <p class="muted ap-small">Points become positive cells where the attribute is at or above the cutoff; with
+        "true negatives" ticked, points below it become negative cells. Several target layers are combined: a cell is
+        positive if any layer marks it positive.</p>
+      {% for s in catalog.TARGET_SLOTS %}{% set role = 'target' %}{% set layers = by_slot.get(('target', s.key), []) %}{% include "ap/_slot.html" %}{% endfor %}
+    </section>
+  </div>
+  <aside class="ap-col-side">
+    <div class="card ap-sticky">
+      <h3>{{ icon('alert') }} Readiness</h3>
+      {% if check.ready %}<p class="badge badge-complete">Ready to model</p>{% else %}<p class="badge badge-down">Not ready</p>{% endif %}
+      {% if check.epsg %}<p class="ap-small">Modelling CRS: <b>EPSG:{{ check.epsg }}</b></p>{% endif %}
+      {% if check.errors %}<ul class="ap-err">{% for e in check.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+      {% if check.warnings %}<ul class="ap-warn">{% for w in check.warnings %}<li>{{ w }}</li>{% endfor %}</ul>{% endif %}
+      <p class="ap-small">Preset: <b>{{ p.preset or 'Custom' }}</b> &middot; {{ p.params.algorithms|length }} algorithms &middot;
+        {{ p.params.optimisers|length }} optimisers &middot; budget {{ p.params.budget }}</p>
+      <div class="ap-row">
+        <a class="btn btn-small btn-secondary" href="{{ url_for('ap.params', pid=p.id) }}">Parameters</a>
+        <form method="post" action="{{ url_for('ap.run_start', pid=p.id) }}"><button class="btn-small" type="submit" {{ 'disabled' if not check.ready }}>{{ icon('flask') }} Run model</button></form>
+      </div>
+      {% if runs %}<p class="ap-small">Last run: <a href="{{ url_for('ap.run_page', pid=p.id, rid=runs[0].id) }}">{{ runs[0].id }}</a> ({{ runs[0].status }})</p>{% endif %}
+    </div>
+    <div class="card">
+      <h3>{{ icon('map') }} Layer preview</h3>
+      <div id="ap-data-map" class="ap-map-small"></div>
+      <p class="muted ap-small">Previews are simplified (WGS84); tick layers in the map's control.</p>
+    </div>
+    <div class="card">
+      <form method="post" action="{{ url_for('ap.project_delete', pid=p.id) }}" onsubmit="return confirm('Delete project {{ p.name }} with all layers and runs?')">
+        <button class="btn-small btn-secondary" type="submit">Delete project</button></form>
+    </div>
+  </aside>
+</div>
+</div>
+<script src="{{ ap_vendor('leaflet/leaflet.js') }}"></script>
+<script>
+window.AP_LAYERS = [
+{% for l in p.layers %}{name: {{ l.name|tojson }}, role: {{ l.role|tojson }}, slot: {{ l.slot|tojson }}, kind: {{ l.info.kind|tojson }},
+ geometry: {{ l.info.geometry|tojson }},
+ geojson: {{ url_for('ap.layer_preview', pid=p.id, lid=l.id, kind='geojson')|tojson }},
+ png: {{ url_for('ap.layer_preview', pid=p.id, lid=l.id, kind='png')|tojson }},
+ bounds: {{ url_for('ap.layer_preview', pid=p.id, lid=l.id, kind='bounds')|tojson }}},
+{% endfor %}];
+</script>
+<script src="{{ url_for('ap.static', filename='ap-data.js') }}?v={{ ap_version }}"></script>
+{% endblock %}

@@ -1,0 +1,29 @@
+{% extends ap_base %}
+{% block title %}{{ p.name }}: runs{% endblock %}
+{% block content %}
+{% include "ap/_head.html" %}
+<h1>{{ icon('flask', size=28) }} {{ p.name }}: runs</h1>
+<div class="card">
+  <form method="post" action="{{ url_for('ap.run_start', pid=p.id) }}" class="ap-row">
+    <button type="submit">{{ icon('flask') }} Start a new run</button>
+    <span class="muted ap-small">Uses the current layers and parameters ({{ p.preset or 'Custom' }}). Each run keeps its own copy of both.</span>
+  </form>
+</div>
+<div class="card table-wrap">
+  {% if runs %}
+  <table>
+    <tr><th>Run</th><th>Status</th><th>Winner</th><th>PR-AUC</th><th>ROC-AUC</th><th>Capture@10%</th><th>Targets</th><th>Minutes</th><th></th></tr>
+    {% for r in runs %}{% set s = r.summary or {} %}
+    <tr><td><a href="{{ url_for('ap.run_page', pid=p.id, rid=r.id) }}">{{ r.id }}</a><br><span class="muted ap-small">{{ r.created }} &middot; {{ r.preset or 'Custom' }}</span></td>
+      <td><span class="badge {{ {'done': 'badge-complete', 'failed': 'badge-down', 'running': 'badge-open', 'queued': 'badge-open'}.get(r.status, 'badge-locked') }}">{{ r.status }}</span>
+        {% if r.status == 'running' %}<br><span class="ap-small">{{ (100 * r.progress)|round|int }}% {{ r.stage }}</span>{% endif %}</td>
+      <td>{{ s.winner_label or '-' }}{% if s.algorithm %}<br><span class="muted ap-small">{{ s.algorithm }}</span>{% endif %}</td>
+      <td>{{ s.pr_auc|ap_num }}</td><td>{{ s.roc_auc|ap_num }}</td><td>{{ s.capture10|ap_num(2) }}</td><td>{{ s.targets if s.targets is not none else '-' }}</td>
+      <td>{{ s.minutes or '-' }}</td>
+      <td>{% if r.status == 'done' %}<a class="btn btn-small" href="{{ url_for('ap.results_map', pid=p.id, rid=r.id) }}">Map</a>
+        <a class="btn btn-small btn-secondary" href="{{ url_for('ap.validation', pid=p.id, rid=r.id) }}">Validation</a>{% endif %}</td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">No runs yet.</p>{% endif %}
+</div>
+{% endblock %}

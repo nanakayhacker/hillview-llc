@@ -1,0 +1,58 @@
+{% extends ap_base %}
+{% block title %}{{ p.name }}: parameters{% endblock %}
+{% block content %}
+{% include "ap/_head.html" %}
+<div class="ap-wide">
+<h1>{{ icon('ruler', size=28) }} {{ p.name }}: parameters</h1>
+<div class="card">
+  <h3>Presets</h3>
+  <form method="post" class="ap-presets">
+    {% for name, pr in catalog.PRESETS.items() %}
+    <label class="ap-preset {{ 'on' if p.preset == name }}"><input type="radio" name="preset" value="{{ name }}" {{ 'checked' if p.preset == name }}>
+      <b>{{ name }}</b><span class="muted ap-small">{{ pr.help }}<br>budget {{ pr.budget }}, population {{ pr.population }}, repeats {{ pr.repeats }}, inner folds {{ pr.inner_folds }}</span></label>
+    {% endfor %}
+    <div class="ap-row"><button class="btn-small" name="apply_preset" value="1">Apply preset</button>
+      <button class="btn-small btn-secondary" name="reset" value="1" onclick="return confirm('Reset every parameter to its default?')">Reset all to defaults</button></div>
+  </form>
+  <p class="muted ap-small">Current: <b>{{ p.preset or 'Custom' }}</b>. Editing any value below makes the set "Custom".</p>
+</div>
+<form method="post">
+{% for g, specs in groups.items() %}
+<div class="card">
+  <h3>{{ g }}</h3>
+  {% if g == 'Models' %}
+  <div class="field"><label>Base supervised algorithms (the searches choose among these; each is also scored untuned)</label>
+    <div class="ap-checkgrid">{% for k, a in catalog.ALGORITHMS.items() %}
+      <label title="{{ a.hyper }}"><input type="checkbox" name="algorithms" value="{{ k }}" {{ 'checked' if k in p.params.algorithms }}>
+        <span><b>{{ a.label }}</b><br><span class="muted ap-small">{{ a.family }}: {{ a.hyper }}</span></span></label>{% endfor %}</div></div>
+  <div class="field"><label>Metaheuristic optimisers (each tunes the genome in its own nested search)</label>
+    <div class="ap-checkgrid">{% for k, o in catalog.OPTIMISERS.items() %}
+      <label><input type="checkbox" name="optimisers" value="{{ k }}" {{ 'checked' if k in p.params.optimisers }}>
+        <span><b>{{ o.label }}</b><br><span class="muted ap-small">{{ o.how }}</span></span></label>{% endfor %}</div></div>
+  {% endif %}
+  <div class="ap-paramgrid">
+  {% for s in specs if s.type != 'multi' %}
+    {% set v = p.params.get(s.key) %}
+    <div class="field">
+      <label for="f-{{ s.key }}">{{ s.label }}</label>
+      {% if s.type == 'bool' %}
+        <input id="f-{{ s.key }}" type="checkbox" name="{{ s.key }}" {{ 'checked' if v }} class="ap-check">
+      {% elif s.type == 'choice' %}
+        <select id="f-{{ s.key }}" name="{{ s.key }}">{% for c in s.choices %}<option {{ 'selected' if c == v }}>{{ c }}</option>{% endfor %}</select>
+      {% elif s.type in ('int', 'float') %}
+        <input id="f-{{ s.key }}" type="number" step="{{ '1' if s.type == 'int' else 'any' }}" name="{{ s.key }}" value="{{ v }}"
+               {% if s.min is defined %}min="{{ s.min }}"{% endif %} {% if s.max is defined %}max="{{ s.max }}"{% endif %}>
+      {% else %}
+        <input id="f-{{ s.key }}" name="{{ s.key }}" value="{{ v }}">
+      {% endif %}
+      {% if s.help %}<span class="muted ap-small">{{ s.help }}</span>{% endif %}
+    </div>
+  {% endfor %}
+  </div>
+</div>
+{% endfor %}
+<div class="ap-row"><button type="submit">Save parameters</button>
+  <a class="btn btn-secondary" href="{{ url_for('ap.data', pid=p.id) }}">Back to data</a></div>
+</form>
+</div>
+{% endblock %}

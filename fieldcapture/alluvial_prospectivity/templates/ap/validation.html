@@ -1,0 +1,126 @@
+{% extends ap_base %}
+{% block title %}{{ p.name }}: validation{% endblock %}
+{% block content %}
+{% include "ap/_head.html" %}
+{% set win = res.leaderboard[0] %}{% set dg = res.diagnostics %}{% set da = res.data %}
+<div class="ap-wide" id="ap-val" data-results="{{ url_for('ap.results_json', pid=p.id, rid=r.id) }}">
+<h1>{{ icon('bar-chart', size=28) }} Validation dashboard</h1>
+
+<div class="card">
+  <div class="ap-kpis">
+    <div><span>Selected model</span><b>{{ res.winner_label }}</b><em>{{ (res.finals.get(res.winner, {}).get('cfg') or {}).get('algo') or 'ensemble / knowledge-driven' }}</em></div>
+    <div><span>Out-of-fold PR-AUC</span><b>{{ win['PR-AUC']|ap_num }}</b><em>&plusmn; {{ win['PR-AUC sd']|ap_num(3) }} over folds</em></div>
+    <div><span>ROC-AUC</span><b>{{ win['ROC-AUC']|ap_num }}</b></div>
+    <div><span>Capture @ 5 / 10 / 20% area</span><b>{{ (100 * (win['Capture@5%'] or 0))|round|int }} / {{ (100 * (win['Capture@10%'] or 0))|round|int }} / {{ (100 * (win['Capture@20%'] or 0))|round|int }}%</b></div>
+    <div><span>Prediction-rate AUC</span><b>{{ dg.prediction_rate.auc|ap_num(3) }}</b><em>success-rate {{ dg.success_rate.auc|ap_num(3) }}</em></div>
+    <div><span>Kappa (High + Very High)</span><b>{{ dg.confusion_oof.kappa|ap_num(2) }}</b><em>sensitivity {{ dg.confusion_oof.sensitivity|ap_num(2) }}</em></div>
+  </div>
+  <p class="ap-small muted">Selection: the candidate with the highest mean out-of-fold <b>{{ res.selection_metric }}</b> (ties: higher
+    {{ 'ROC-AUC' if res.selection_metric != 'ROC-AUC' else 'PR-AUC' }}, then fewer inputs). The winner is not fixed in advance: a different
+    area, other inputs or other targets can make a different algorithm, optimiser, baseline, WofE or an ensemble win.</p>
+</div>
+
+<div class="card">
+  <h3>Nested spatial cross-validation design</h3>
+  <div class="grid-2">
+    <table class="ap-compact">
+      <tr><td>Labelled cells</td><td>{{ da.positives }} positive, {{ da.negatives }} true negative, {{ da.pseudo_absences }} pseudo-absence</td></tr>
+      <tr><td>Pseudo-absences</td><td>{{ da.pseudo_rule.local }} in the local ring ({{ da.pseudo_rule.min_m|int }}-{{ da.pseudo_rule.local_max_m|int }} m from samples), {{ da.pseudo_rule.far }} in the far background</td></tr>
+      <tr><td>Spatial blocks</td><td>{{ da.block_rule.block_m|int }} m: {{ da.block_rule.why }}</td></tr>
+      <tr><td>Outer folds x repeats</td><td>{{ da.block_rule.outer_folds }} x {{ res.params.repeats }} (stratified, grouped by block)</td></tr>
+      <tr><td>Inner tuning</td><td>{{ res.params.inner_folds }} spatial folds inside each outer training set; budget {{ res.params.budget }} evaluations, population {{ res.params.population }}, parsimony {{ res.params.parsimony }}</td></tr>
+      <tr><td>Candidates</td><td>{{ res.leaderboard|length }} ({{ res.params.optimisers|length }} tuned searches, {{ res.params.algorithms|length if res.params.baselines else 0 }} untuned baselines, WofE, one-class autoencoder, ensembles)</td></tr>
+      <tr><td>Sentinel test</td><td>{{ 'passed' if dg.sentinel.passed else 'FAILED' }}: fill {{ dg.sentinel.fill }} vs {{ dg.sentinel.alternative_fill }}, identical mask {{ dg.sentinel.same_valid_mask }}, max difference {{ dg.sentinel.max_abs_difference }}</td></tr>
+    </table>
+    <div>
+      <table class="ap-compact"><tr><th>Repeat</th><th>Fold</th><th>Train rows</th><th>Test rows</th><th>Test positives</th></tr>
+      {% for rep, fl in res.folds.items() %}{% for f in fl %}<tr><td>{{ rep|int + 1 }}</td><td>{{ loop.index }}</td><td>{{ f.train }}</td><td>{{ f.test }}</td><td>{{ f.test_pos }}</td></tr>{% endfor %}{% endfor %}</table>
+      <a href="{{ url_for('ap.output_file', pid=p.id, rid=r.id, rel='maps/val_fold_map.png', inline=1) }}" target="_blank">Fold map</a>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="ap-row"><h3>Leaderboard</h3>
+    <label class="ap-small">Metric <select id="ap-metric">{% for m in ['PR-AUC', 'ROC-AUC', 'Capture@5%', 'Capture@10%', 'Capture@20%', 'Lift@10%'] %}<option {{ 'selected' if m == res.selection_metric }}>{{ m }}</option>{% endfor %}</select></label></div>
+  <div id="ch-board" class="ap-chart-tall"></div>
+  <div id="ch-folds" class="ap-chart"></div>
+  <div class="table-wrap"><table class="ap-compact" id="ap-board">
+    <tr><th>#</th><th>Candidate</th><th>PR-AUC</th><th>ROC-AUC</th><th>C@5%</th><th>C@10%</th><th>C@20%</th><th>Inner</th><th>Train PR-AUC</th><th>Gap</th><th>Inputs</th><th>Algorithms chosen</th><th>Mean rank</th></tr>
+    {% for b in res.leaderboard %}
+    <tr class="{{ 'ap-win' if b.cand == res.winner }}"><td>{{ b.rank }}</td><td>{{ b.label }}</td><td>{{ b['PR-AUC']|ap_num }} &plusmn; {{ b['PR-AUC sd']|ap_num(2) }}</td><td>{{ b['ROC-AUC']|ap_num }}</td>
+      <td>{{ b['Capture@5%']|ap_num(2) }}</td><td>{{ b['Capture@10%']|ap_num(2) }}</td><td>{{ b['Capture@20%']|ap_num(2) }}</td><td>{{ b.inner|ap_num }}</td>
+      <td>{{ b['train PR-AUC']|ap_num }}</td><td>{{ b.gap|ap_num(2) }}</td><td>{{ b.mean_components|ap_num(1) }}</td><td class="ap-small">{{ b.algorithms|join(', ') }}</td>
+      <td>{{ (res.stats.mean_rank or {}).get(b.cand)|ap_num(1) }}</td></tr>
+    {% endfor %}
+  </table></div>
+</div>
+
+<div class="card">
+  <h3>Statistical comparison ({{ res.stats.metric }})</h3>
+  {% if res.stats.friedman %}<p class="ap-small">Friedman test across all candidates over {{ res.stats.blocks }} outer folds: &chi;&sup2; = {{ res.stats.friedman.statistic|ap_num(2) }},
+    p = {{ res.stats.friedman.p|ap_num(4) }} {{ '(the candidates differ)' if res.stats.friedman.p < 0.05 else '(no significant difference detected)' }}.</p>{% endif %}
+  <div class="table-wrap"><table class="ap-compact"><tr><th>Winner vs</th><th>Mean difference</th><th>Folds won</th><th>Folds lost</th><th>Wilcoxon p</th><th>Holm-adjusted p</th></tr>
+  {% for x in res.stats.pairwise %}<tr><td>{{ (res.leaderboard|selectattr('cand', 'equalto', x.other)|first).label }}</td><td>{{ x.mean_diff|ap_num }}</td><td>{{ x.wins }}</td><td>{{ x.losses }}</td><td>{{ x.p|ap_num(4) }}</td><td class="{{ 'ap-sig' if x.p_holm < 0.05 }}">{{ x.p_holm|ap_num(4) }}</td></tr>{% endfor %}
+  </table></div>
+  <p class="muted ap-small">With few folds the tests have little power; a non-significant difference means the top candidates are statistically tied, which is itself useful: their maps should agree (see the disagreement layer).</p>
+</div>
+
+<div class="card">
+  <h3>Curves</h3>
+  <div class="ap-row"><label class="ap-small">Compare <select id="ap-curvecands" multiple size="4"></select></label><span class="muted ap-small">Ctrl/Shift-click to compare several candidates (out-of-fold, repeat 1).</span></div>
+  <div class="ap-chartgrid3"><div id="ch-roc" class="ap-chart"></div><div id="ch-pr" class="ap-chart"></div><div id="ch-rate" class="ap-chart"></div></div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <h3>Confusion matrix (High + Very High = prospective)</h3>
+    {% set c = dg.confusion_oof %}
+    <table class="ap-confusion"><tr><th></th><th>Predicted prospective</th><th>Predicted not</th></tr>
+      <tr><th>Positive</th><td class="tp">{{ c.TP }}</td><td class="fn">{{ c.FN }}</td></tr>
+      <tr><th>Negative / pseudo</th><td class="fp">{{ c.FP }}</td><td class="tn">{{ c.TN }}</td></tr></table>
+    <p class="ap-small">Out-of-fold at {{ (100 * c.threshold_area)|round|int }}% of the area: sensitivity {{ c.sensitivity|ap_num(2) }}, specificity {{ c.specificity|ap_num(2) }},
+      precision {{ c.precision|ap_num(2) }}, accuracy {{ c.accuracy|ap_num(2) }}, F1 {{ c.f1|ap_num(2) }}, kappa {{ c.kappa|ap_num(2) }}.
+      Resubstitution (final model on its own training cells): sensitivity {{ dg.confusion_resub.sensitivity|ap_num(2) }}, kappa {{ dg.confusion_resub.kappa|ap_num(2) }}.</p>
+  </div>
+  <div class="card">
+    <h3>Classes</h3>
+    <table class="ap-compact"><tr><th>Class</th><th>Area %</th><th>Positives</th><th>Negatives</th><th>Pseudo</th></tr>
+      {% for n in ['Very High', 'High', 'Moderate', 'Low'] %}{% set i = ['Low', 'Moderate', 'High', 'Very High'].index(n) %}
+      <tr><td>{{ n }}</td><td>{{ dg.class_area[n]|ap_num(1) }}</td><td>{{ dg.labels_by_class.positive[i] }}</td><td>{{ dg.labels_by_class.negative[i] }}</td><td>{{ dg.labels_by_class.pseudo[i] }}</td></tr>{% endfor %}</table>
+  </div>
+</div>
+
+<div class="grid-2">
+  <div class="card"><h3>Optimiser convergence</h3><div id="ch-conv" class="ap-chart"></div>
+    <p class="muted ap-small">Best inner fitness (PR-AUC minus parsimony) against evaluations, mean over outer folds. All optimisers start from the same random initial genomes (common random numbers), so the curves separate only once each search strategy takes over.</p></div>
+  <div class="card"><h3>Overfitting check</h3><div id="ch-gap" class="ap-chart"></div>
+    <p class="muted ap-small">Training (resubstitution) vs out-of-fold PR-AUC for every candidate (hover for names); red diamonds: inner vs outer score of the tuned searches. Points far above the diagonal overfit.</p></div>
+</div>
+
+<div class="card"><h3>What the searches chose</h3>
+  <div class="ap-chartgrid3"><div id="ch-algos" class="ap-chart"></div><div id="ch-layers" class="ap-chart"></div><div id="ch-inputs" class="ap-chart"></div></div></div>
+
+<div class="grid-2">
+  <div class="card"><h3>Permutation importance</h3><div id="ch-imp" class="ap-chart-tall"></div>
+    <p class="muted ap-small">{{ dg.importance.cand if dg.importance else '' }}: drop in test-fold PR-AUC when one input (group) is shuffled.</p></div>
+  <div class="card"><h3>Response curves</h3><div id="ch-resp" class="ap-chart-tall"></div></div>
+</div>
+
+<div class="grid-2">
+  <div class="card table-wrap"><h3>Weights of evidence</h3>
+    <div id="ch-contacts" class="ap-chart"></div>
+    <table class="ap-compact"><tr><th>Evidence</th><th>Class</th><th>Cells</th><th>Pos.</th><th>W+</th><th>W-</th><th>C</th><th>Stud. C</th></tr>
+      {% for w in dg.wofe_table %}<tr><td>{{ w.evidence }}</td><td>{{ w.cls }}</td><td>{{ w.area_cells }}</td><td>{{ w.positives }}</td><td>{{ w.Wplus|ap_num(2) }}</td><td>{{ w.Wminus|ap_num(2) }}</td><td>{{ w.C|ap_num(2) }}</td><td>{{ w.studC|ap_num(2) }}</td></tr>{% endfor %}</table></div>
+  <div class="card"><h3>Run facts</h3>
+    <table class="ap-compact">
+      {% for k, v in res.stage_times.items() %}<tr><td>Stage {{ k }}</td><td>{{ v }} s</td></tr>{% endfor %}
+      <tr><td>XGBoost</td><td>{{ 'native library' if res.xgboost_native else 'HistGradientBoosting fallback' }}</td></tr>
+      {% for a in res.ae_info %}<tr><td>Autoencoder {{ a.variant + 1 }}</td><td>{{ a.hidden }}-{{ a.latent }}-{{ a.hidden }}, MSE {{ a.recon_mse|ap_num(3) }}</td></tr>{% endfor %}
+      {% for e in res.cv_errors %}<tr><td>Failed task</td><td>{{ e.cand }} r{{ e.repeat + 1 }} f{{ e.fold + 1 }}: {{ e.error }}</td></tr>{% endfor %}
+    </table></div>
+</div>
+</div>
+<script src="{{ ap_vendor('plotly.min.js') }}"></script>
+<script src="{{ url_for('ap.static', filename='ap-validation.js') }}?v={{ ap_version }}"></script>
+{% endblock %}

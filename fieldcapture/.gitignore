@@ -23,3 +23,6 @@ android/app/src/main/python/core/
 android/app/src/main/python/db/
 android/app/src/main/python/webapp/
 android/app/src/main/python/amop/
+
+# Alluvial Prospectivity Mapping: per-user projects/runs when run from source
+data/alluvial_prospectivity/

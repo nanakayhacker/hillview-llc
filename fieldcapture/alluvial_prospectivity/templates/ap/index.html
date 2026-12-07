@@ -1,0 +1,55 @@
+{% extends ap_base %}
+{% block title %}Alluvial Prospectivity Mapping{% endblock %}
+{% block content %}
+{% set p = None %}{% set r = None %}
+{% include "ap/_head.html" %}
+<h1>{{ icon('target', size=28) }} Alluvial Prospectivity Mapping</h1>
+<p class="muted">Turns geology, terrain, drainage and stream-energy layers plus your prospecting results into a
+  cross-validated alluvial gold prospectivity map. For every area it searches over {{ catalog.ALGORITHMS|length }}
+  machine-learning algorithms with {{ catalog.OPTIMISERS|length }} metaheuristic optimisers, scores untuned baselines,
+  weights of evidence and ensembles on the same spatial folds, and lets the data pick the winner.</p>
+
+<div class="ap-steps">
+  <div><b>1 Data</b><span>Upload input layers and target layers (GIS files) into their containers.</span></div>
+  <div><b>2 Parameters</b><span>Choose a preset or tune the grid, heuristics, models and validation.</span></div>
+  <div><b>3 Run</b><span>Stack, nested spatial cross-validation, selection and final models run in the background.</span></div>
+  <div><b>4-6 Results</b><span>Interactive map, validation dashboard, GeoTIFFs, shapefiles, GeoPackage, report.</span></div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <h3>{{ icon('folder') }} Projects</h3>
+    {% if projects %}
+    <div class="table-wrap"><table>
+      <tr><th>Project</th><th>Layers</th><th>Runs</th><th>Updated</th></tr>
+      {% for pr in projects %}
+      <tr><td><a href="{{ url_for('ap.data', pid=pr.id) }}"><b>{{ pr.name }}</b></a>{% if pr.description %}<br><span class="muted">{{ pr.description }}</span>{% endif %}</td>
+        <td>{{ pr.layers|selectattr('role', 'equalto', 'input')|list|length }} in, {{ pr.layers|selectattr('role', 'equalto', 'target')|list|length }} target</td>
+        <td>{{ pr.n_runs }}</td><td class="muted">{{ pr.updated }}</td></tr>
+      {% endfor %}
+    </table></div>
+    {% else %}<p class="muted">No projects yet.</p>{% endif %}
+  </div>
+  <div class="card">
+    <h3>{{ icon('pit-new') }} New project</h3>
+    <form method="post" action="{{ url_for('ap.project_create') }}">
+      <div class="field"><label for="name">Name (property or area)</label><input id="name" name="name" required placeholder="e.g. Puruni 3 Blocks Area"></div>
+      <div class="field"><label for="description">Description</label><textarea id="description" name="description" placeholder="Licence, block, purpose of the model"></textarea></div>
+      <div class="field"><label for="host_project">FieldCapture project (optional link)</label><input id="host_project" name="host_project" placeholder="Name of the FieldCapture project"></div>
+      <button type="submit">Create project</button>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <h3>{{ icon('layers') }} What the module accepts</h3>
+  <div class="grid-2">
+    <div><h4>Input (evidence) layers</h4>
+      <table class="ap-compact">{% for s in catalog.INPUT_SLOTS %}<tr><td><b>{{ s.label }}</b></td><td>{% include "ap/_layer_spec.html" %}</td></tr>{% endfor %}</table></div>
+    <div><h4>Target (truth) layers</h4>
+      <table class="ap-compact">{% for s in catalog.TARGET_SLOTS %}<tr><td><b>{{ s.label }}</b></td><td>{% include "ap/_layer_spec.html" %}</td></tr>{% endfor %}</table>
+      <p class="muted">Vector formats: {{ catalog.VECTOR_FORMATS|join('; ') }}.<br>Raster formats: {{ catalog.RASTER_FORMATS|join('; ') }}.</p>
+      <a class="btn btn-small btn-secondary" href="{{ url_for('ap.guide') }}">Full layer, parameter and model guide</a></div>
+  </div>
+</div>
+{% endblock %}

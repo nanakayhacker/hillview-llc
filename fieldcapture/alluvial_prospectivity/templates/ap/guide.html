@@ -1,0 +1,92 @@
+{% extends ap_base %}
+{% block title %}Alluvial Prospectivity Mapping: guide{% endblock %}
+{% block content %}
+{% set p = None %}{% set r = None %}
+{% include "ap/_head.html" %}
+<div class="ap-wide">
+<h1>{{ icon('layers', size=28) }} Layers, parameters, models and outputs</h1>
+<nav class="ap-toc"><a href="#workflow">Workflow</a><a href="#inputs">Input layers</a><a href="#targets">Target layers</a><a href="#features">Derived layers</a>
+  <a href="#params">Parameters</a><a href="#algos">Algorithms</a><a href="#opts">Optimisers</a><a href="#cv">Cross-validation</a><a href="#outputs">Outputs</a>
+  <a href="{{ url_for('ap.selftest_json') }}" target="_blank" title="Imports every library, writes test GIS files and fits every algorithm (about 10 s)">Check installation</a></nav>
+
+<div class="card" id="workflow"><h2>Workflow</h2>
+<ol class="ap-flow">
+  <li><b>Stack.</b> Every layer is reprojected to the modelling CRS and put on one grid (cell size parameter). Contours become a DEM, the DEM is
+    depression-filled and flow is routed from high to low (D8); streams are burned in; SPI and STI come from the rasters or are derived from the
+    DEM; lithological contacts are traced and measured along the flow path; a trap score combines stream-energy loss, deposition and contact
+    proximity. Blank cells get the fill value, are masked and gap-filled, and never reach a model.</li>
+  <li><b>Sentinel test.</b> The stack is rebuilt with a different fill value; the modelled values must be identical.</li>
+  <li><b>Labels.</b> Target layers give positive (and optionally negative) cells; pseudo-absences are drawn away from all samples, half near the
+    sampled ground and half in the far background.</li>
+  <li><b>Autoencoders</b> learn compressed descriptions of the terrain-geology combinations (unsupervised, no labels).</li>
+  <li><b>Nested spatial cross-validation</b> of every candidate (below), ensembles, statistical tests and a data-driven choice of the winner.</li>
+  <li><b>Final models</b> are refitted on all labelled cells; the winner's map is classed and polygonised into targets; uncertainty, novelty and
+    extrapolation layers show where to trust it.</li>
+</ol></div>
+
+{% for title, slots, anchor in [('Input (evidence) layers', catalog.INPUT_SLOTS, 'inputs'), ('Target (truth) layers', catalog.TARGET_SLOTS, 'targets')] %}
+<div class="card table-wrap" id="{{ anchor }}"><h2>{{ title }}</h2>
+<table class="ap-compact"><tr><th>Layer</th><th>GIS format</th><th>Attributes you set</th><th>What the engine does with it</th><th>If absent</th></tr>
+{% for s in slots %}<tr><td><b>{{ s.label }}</b><br>{% include "ap/_layer_spec.html" %}</td>
+  <td class="ap-small">{% if s.kind == 'vector' %}Vector {{ s.geometry }}: {{ catalog.VECTOR_FORMATS|join('; ') }}{% elif s.kind == 'raster' %}Raster: {{ catalog.RASTER_FORMATS|join('; ') }}{% else %}Vector (any geometry) or raster{% endif %}</td>
+  <td class="ap-small">{% for a in s.attributes %}{{ a.label }}{% if a.default is defined %} (default {{ a.default }}){% endif %}{{ '; ' if not loop.last }}{% else %}-{% endfor %}</td>
+  <td class="ap-small">{{ s.derives }}</td><td class="ap-small">{{ s.fallback }}</td></tr>{% endfor %}
+</table></div>
+{% endfor %}
+
+<div class="card table-wrap" id="features"><h2>Derived model layers (raster, on the grid)</h2>
+<table class="ap-compact"><tr><th>Layer</th><th>Group</th><th>Meaning</th></tr>
+<tr><td>geol_1 ... geol_n</td><td>Geology</td><td>One-hot lithological units (up to 12; rarer units are merged)</td></tr>
+<tr><td>dist_c1 ... dist_c6</td><td>Contacts</td><td>Distance to each of the longest contact types (unit A | unit B)</td></tr>
+{% for k, v in FEATURE_DOC.items() %}<tr><td>{{ k }}</td><td>{{ v[0] }}</td><td>{{ v[1] }}</td></tr>{% endfor %}
+<tr><td>extra_*</td><td>Additional</td><td>Additional evidence layers by their treatment (continuous, categorical one-hot, distance, density)</td></tr>
+</table></div>
+
+<div class="card" id="params"><h2>Parameters</h2>
+{% for g, specs in groups.items() %}<h3>{{ g }}</h3><table class="ap-compact"><tr><th>Parameter</th><th>Default</th><th>Notes</th></tr>
+{% for s in specs %}<tr><td>{{ s.label }} <code>{{ s.key }}</code></td><td class="ap-small">{{ s.default|join(', ') if s.default is iterable and s.default is not string else s.default }}</td><td class="ap-small">{{ s.help or '' }}{% if s.choices %} Choices: {{ s.choices|join(', ') }}.{% endif %}</td></tr>{% endfor %}</table>{% endfor %}
+<h3>Presets</h3><table class="ap-compact">{% for n, pr in catalog.PRESETS.items() %}<tr><td><b>{{ n }}</b></td><td class="ap-small">{{ pr.help }} ({% for k, v in pr.items() if k != 'help' %}{{ k }} {{ v }}{{ ', ' if not loop.last }}{% endfor %})</td></tr>{% endfor %}</table>
+</div>
+
+<div class="card table-wrap" id="algos"><h2>Base supervised algorithms</h2>
+<p class="ap-small">Each algorithm is both a gene value the optimisers can choose (with four hyper-parameter genes, an input-layer mask,
+  autoencoder features and weights-of-evidence features) and an untuned baseline scored on the same folds.</p>
+<table class="ap-compact"><tr><th>Algorithm</th><th>Family</th><th>Searched hyper-parameters</th><th>On by default</th></tr>
+{% for k, a in catalog.ALGORITHMS.items() %}<tr><td><b>{{ a.label }}</b> <code>{{ k }}</code></td><td>{{ a.family }}</td><td class="ap-small">{{ a.hyper }}</td><td>{{ 'yes' if a.default else 'no' }}</td></tr>{% endfor %}</table></div>
+
+<div class="card table-wrap" id="opts"><h2>Metaheuristic optimisers</h2>
+<table class="ap-compact"><tr><th>Optimiser</th><th>How it searches</th></tr>
+{% for k, o in catalog.OPTIMISERS.items() %}<tr><td><b>{{ o.label }}</b> <code>{{ k }}</code></td><td class="ap-small">{{ o.how }}</td></tr>{% endfor %}</table>
+<p class="muted ap-small">Dog-mating optimisation is this module's own canine-breeding metaheuristic. It is inspired by the published
+  social-hierarchy canid optimisers (Dingo Optimisation Algorithm, Dhole Optimisation Algorithm) but is not either of them.</p></div>
+
+<div class="card" id="cv"><h2>Cross-validation and selection</h2>
+<ul class="ap-small">
+  <li><b>Outer loop:</b> spatial blocks (size chosen automatically as the largest block that still leaves at least twice as many
+    positive-bearing blocks as folds) are grouped into folds stratified by class; repeats re-draw the folds.</li>
+  <li><b>Inner loop:</b> inside each outer training set an optimiser tunes the genome with its own spatial folds; fitness = mean inner PR-AUC
+    minus the parsimony penalty per input. The outer test fold is never seen while tuning.</li>
+  <li><b>Candidates:</b> one tuned search per optimiser, every algorithm untuned, weights of evidence, a one-class autoencoder (presence only),
+    and ensembles (all tuned searches; top 3 by inner score, chosen inside each fold; all candidates).</li>
+  <li><b>Metrics:</b> {{ metrics|join(', ') }} on the held-out cells; capture = share of held-out positives in the top k% of the area.</li>
+  <li><b>Statistics:</b> Friedman test across candidates; Wilcoxon signed-rank tests of the winner against each other candidate, Holm-corrected.</li>
+  <li><b>Selection:</b> highest mean outer score of the chosen metric; the winner can be any candidate, so the modelling adapts to each area.</li>
+  <li><b>Diagnostics:</b> ROC, precision-recall, prediction- and success-rate curves; confusion matrix and kappa at the High threshold;
+    permutation importance under spatial CV; response curves; convergence; overfitting gap; uncertainty (model disagreement and fold spread),
+    novelty and extrapolation layers.</li>
+</ul></div>
+
+<div class="card table-wrap" id="outputs"><h2>Output layers</h2>
+<table class="ap-compact"><tr><th>Layer</th><th>Format</th><th>Content</th></tr>
+<tr><td>prospectivity_stack.tif</td><td>Raster, multi-band GeoTIFF</td><td>prospectivity (percentile 0-1), prospect_class, score, agreement_sd, cv_sd, novelty, extrapolation, wofe_posterior</td></tr>
+<tr><td>prospect_class.tif</td><td>Raster, byte, colour table</td><td>1 Low, 2 Moderate, 3 High, 4 Very High (area shares from the class-share parameter)</td></tr>
+<tr><td>uncertainty_*.tif, novelty.tif, extrapolation.tif, wofe_posterior.tif, candidate_maps.tif</td><td>Raster</td><td>Single layers; one band per candidate</td></tr>
+<tr><td>prospectivity_grid</td><td>Vector polygons (cell squares)</td><td>CELL_ID, ROW, COL, PROSP, PCLASS, CLASSNM, SCORE, UNC_AGR, UNC_CV, NOVELTY, EXTRAP, WOFE_P + every input layer value</td></tr>
+<tr><td>prospect_classes</td><td>Vector polygons</td><td>PCLASS, CLASSNM, AREA_HA, AREA_PCT</td></tr>
+<tr><td>priority_targets</td><td>Vector polygons</td><td>TGT_ID, RANK, AREA_HA, CELLS, MEAN_P, MAX_P, VH_PCT, UNC, NOVELTY, N_POS, TESTED, DIST_SAMP, CENT_X, CENT_Y, PRIORITY, LON, LAT</td></tr>
+<tr><td>training_cells</td><td>Vector points</td><td>KIND, Y, FOLD, BLOCK, OOF_PCT (out-of-fold percentile), FIN_PCT, PCLASS, CLASSNM, HIT</td></tr>
+<tr><td>cv_blocks</td><td>Vector polygons</td><td>BLOCK_M, FOLD, N_POS, N_NEG, N_PSEUDO</td></tr>
+<tr><td>contacts, derived_streams</td><td>Vector lines</td><td>Lithological contacts; streams derived from flow accumulation (when no stream layer was given)</td></tr>
+</table></div>
+</div>
+{% endblock %}

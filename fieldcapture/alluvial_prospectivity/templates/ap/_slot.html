@@ -1,0 +1,53 @@
+{# One upload slot inside a container. Expects s (slot spec), role, layers (uploaded layers in this slot), p. #}
+<div class="ap-slot {{ 'has' if layers else 'empty' }} {{ 'req' if s.required }}" id="{{ role }}-{{ s.key }}">
+  <div class="ap-slot-head">
+    <div><b>{{ s.label }}</b> {% include "ap/_layer_spec.html" %}</div>
+    <span class="ap-slot-state">{% if layers %}{{ icon('layers') }} {{ layers|length }} layer{{ 's' if layers|length > 1 }}{% else %}empty{% endif %}</span>
+  </div>
+  <p class="muted ap-small"><b>Used for:</b> {{ s.derives }}{% if not layers %} <b>If absent:</b> {{ s.fallback }}{% endif %}</p>
+  {% for l in layers %}
+  <div class="ap-layer">
+    <div class="ap-layer-head">
+      <b>{{ l.name }}</b>
+      <span class="muted ap-small">{{ l.filename }} &middot; {{ l.info.kind }} {{ l.info.geometry_type or l.info.geometry }}
+        &middot; {{ 'EPSG:%s'|format(l.info.epsg) if l.info.epsg else (l.info.crs or 'no CRS') }}
+        {% if l.info.n_features is defined %}&middot; {{ l.info.n_features }} features{% endif %}
+        {% if l.info.width is defined %}&middot; {{ l.info.width }} x {{ l.info.height }} cells{% if l.info.res %}, resolution {{ '%.4g'|format(l.info.res[0]) }} CRS units{% endif %}{% endif %}</span>
+      <form method="post" action="{{ url_for('ap.layer_delete', pid=p.id, lid=l.id) }}" onsubmit="return confirm('Remove {{ l.name }}?')">
+        <button class="btn-small btn-secondary" type="submit">Remove</button></form>
+    </div>
+    {% if l.warnings %}<ul class="ap-warn">{% for w in l.warnings %}<li>{{ w }}</li>{% endfor %}</ul>{% endif %}
+    {% if s.attributes %}
+    <form method="post" action="{{ url_for('ap.layer_settings', pid=p.id, lid=l.id) }}" class="ap-settings">
+      {% for a in s.attributes %}
+        {% set v = l.settings.get(a.key) %}
+        <label>{{ a.label }}{% if a.required %} *{% endif %}
+        {% if a.type == 'field' %}
+          <select name="{{ a.key }}">
+            <option value="">-</option>
+            {% for f in l.info.get('fields', []) %}<option value="{{ f }}" {{ 'selected' if f == v }}>{{ f }}{{ ' (numeric)' if f in l.info.get('numeric_fields', []) }}</option>{% endfor %}
+          </select>
+        {% elif a.type == 'number' %}
+          <input type="number" step="any" name="{{ a.key }}" value="{{ v if v is not none else a.default }}">
+        {% elif a.type == 'bool' %}
+          <input type="checkbox" name="{{ a.key }}" {{ 'checked' if v }}>
+        {% elif a.type == 'choice' %}
+          <select name="{{ a.key }}">{% for c in a.choices %}<option {{ 'selected' if c == v }}>{{ c }}</option>{% endfor %}</select>
+        {% else %}
+          <input name="{{ a.key }}" value="{{ v or '' }}">
+        {% endif %}
+        </label>
+      {% endfor %}
+      <button class="btn-small" type="submit">Save</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endfor %}
+  {% if s.multi or not layers %}
+  <form method="post" action="{{ url_for('ap.upload', pid=p.id, role=role, slot=s.key) }}" enctype="multipart/form-data" class="ap-upload">
+    <input type="file" name="file" {{ 'multiple' if s.multi }} required
+      accept="{{ '.tif,.tiff,.zip' if s.kind == 'raster' else ('.zip,.gpkg,.geojson,.json' if s.kind == 'vector' else '.zip,.gpkg,.geojson,.json,.tif,.tiff') }}">
+    <button class="btn-small" type="submit">{{ icon('upload') }} Upload</button>
+  </form>
+  {% endif %}
+</div>

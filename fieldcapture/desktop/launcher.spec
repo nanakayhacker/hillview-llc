@@ -118,6 +118,57 @@ try:
 except Exception:
     pass
 
+# ---------------------------------------------------------------------------
+# Alluvial Prospectivity Mapping (alluvial_prospectivity/, a sibling of
+# webapp/). webapp/app.py imports it inside create_app() behind an
+# ImportError guard, so a build that silently missed it would still start
+# -- just without the module. Everything it needs is therefore listed
+# outright here:
+#   * its Jinja templates and static files (loaded by path, like webapp's);
+#   * its own submodules, from the file system (no import needed here);
+#   * the scikit-learn / SciPy subpackages its engine imports, several of
+#     which load private Cython modules lazily that static analysis misses;
+#   * xgboost's native library (lib/xgboost.dll) and VERSION file.
+# The frozen-build test also fetches /alluvial-prospectivity/selftest.json,
+# which imports every one of these and fits every algorithm inside the exe.
+# ---------------------------------------------------------------------------
+from PyInstaller.utils.hooks import collect_submodules  # noqa: E402
+
+_AP_ROOT = os.path.join(PROJECT_ROOT, "alluvial_prospectivity")
+datas += [
+    (os.path.join(_AP_ROOT, "templates"), os.path.join("alluvial_prospectivity", "templates")),
+    (os.path.join(_AP_ROOT, "static"), os.path.join("alluvial_prospectivity", "static")),
+]
+for _dirpath, _dirnames, _filenames in os.walk(_AP_ROOT):
+    _dirnames[:] = [d for d in _dirnames if d not in ("__pycache__", "templates", "static")]
+    _pkg = os.path.relpath(_dirpath, PROJECT_ROOT).replace(os.sep, ".")
+    for _f in _filenames:
+        if _f.endswith(".py"):
+            hiddenimports.append(_pkg if _f == "__init__.py" else f"{_pkg}.{_f[:-3]}")
+
+
+def _no_tests(name):
+    return ".tests" not in name and not name.endswith(".conftest")
+
+
+for _pkg in ("sklearn.ensemble", "sklearn.tree", "sklearn.svm", "sklearn.neighbors", "sklearn.naive_bayes",
+             "sklearn.neural_network", "sklearn.linear_model", "sklearn.model_selection", "sklearn.metrics",
+             "sklearn.utils", "scipy.stats", "scipy.spatial", "scipy.ndimage", "scipy.interpolate"):
+    try:
+        hiddenimports += collect_submodules(_pkg, filter=_no_tests)
+    except Exception:
+        pass
+try:
+    _datas, _binaries, _hiddenimports = collect_all(
+        "xgboost", filter_submodules=lambda n: not any(x in n for x in (".testing", ".dask", ".spark", ".plotting")))
+    datas += _datas
+    binaries += _binaries
+    hiddenimports += _hiddenimports
+except Exception:
+    # xgboost is optional: without it the module's "XGBoost" algorithm
+    # uses scikit-learn's HistGradientBoosting and says so in its results.
+    pass
+
 a = Analysis(
     [os.path.join(SPECPATH, "launcher.py")],  # noqa: F821
     pathex=[PROJECT_ROOT],
