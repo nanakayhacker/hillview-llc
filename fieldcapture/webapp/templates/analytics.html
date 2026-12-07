@@ -8,26 +8,26 @@
   the project has pits, until the project is marked complete.</p>
 
 {% if projects %}
-<form method="get" class="inline-form" style="margin-bottom:12px;">
-  <label for="project">Project</label>
+<form method="get" class="card an-filters">
+  <div class="an-f"><label for="project">Project</label>
   <select name="project" id="project" onchange="this.form.submit()">
     {% for p in projects %}
       <option value="{{ p }}" {% if p == project %}selected{% endif %}>{{ p }}</option>
     {% endfor %}
-  </select>
-  <label for="granularity">Time slicer</label>
+  </select></div>
+  <div class="an-f"><label for="granularity">Time slicer</label>
   <select name="granularity" id="granularity" onchange="this.form.submit()">
     {% for g in granularities %}
       <option value="{{ g }}" {% if g == granularity %}selected{% endif %}>{{ granularity_labels[g] }}</option>
     {% endfor %}
-  </select>
-  <label for="pivot_value">Pivot value</label>
+  </select></div>
+  <div class="an-f"><label for="pivot_value">Pivot value</label>
   <select name="pivot_value" id="pivot_value" onchange="this.form.submit()">
     <option value="pits_logged" {% if pivot_value == "pits_logged" %}selected{% endif %}>Pits logged</option>
     <option value="washed_volume_m3" {% if pivot_value == "washed_volume_m3" %}selected{% endif %}>Volume washed (m³)</option>
-  </select>
-  <br>
-  <label for="shape">Scope to shape</label>
+  </select></div>
+  <div class="an-f an-wide"><label for="shape">Scope to shape
+    <span class="muted" title="Only pits inside the chosen block/layer feed every chart, table and the pivot below">ⓘ</span></label>
   <select name="shape" id="shape" onchange="this.form.submit()">
     <option value="none:" {% if shape_value == "none:" %}selected{% endif %}>Whole project</option>
     {% if project_blocks %}
@@ -57,17 +57,30 @@
         {% endfor %}
       </optgroup>
     {% endif %}
-  </select>
-  <span class="muted">(only pits inside the chosen block/layer feed every chart, table, and the pivot below)</span>
-  <br>
-  <label for="grade_min">Grade min (g/m³)</label>
+  </select></div>
+  <div class="an-f"><label for="grade_min">Grade min (g/m³)</label>
   <input type="number" step="0.01" name="grade_min" id="grade_min" value="{{ grade_min if grade_min is not none else '' }}"
-         onchange="this.form.submit()" style="width:110px;display:inline-block;">
-  <label for="grade_max">Grade max (g/m³)</label>
+         onchange="this.form.submit()"></div>
+  <div class="an-f"><label for="grade_max">Grade max (g/m³)</label>
   <input type="number" step="0.01" name="grade_max" id="grade_max" value="{{ grade_max if grade_max is not none else '' }}"
-         onchange="this.form.submit()" style="width:110px;display:inline-block;">
-  <button type="submit" class="btn-small">Apply filter</button>
+         onchange="this.form.submit()"></div>
+  <div class="an-f an-btn"><button type="submit" class="btn-small">Apply filter</button></div>
 </form>
+<style>
+  .an-filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px 14px; align-items:end; }
+  .an-filters .an-f { min-width:0; }
+  .an-filters .an-f label { display:block; margin-bottom:4px; }
+  .an-filters .an-f select, .an-filters .an-f input { width:100%; margin:0; }
+  .an-filters .an-wide { grid-column:span 2; }
+  .an-kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin:12px 0 16px; }
+  .an-kpi { background:var(--card, #fff); border:1px solid var(--border); border-radius:8px; padding:10px 12px; }
+  .an-kpi .v { font-size:1.35rem; font-weight:700; line-height:1.2; }
+  .an-kpi .l { font-size:0.78rem; color:var(--muted); }
+  .an-kpi .bar { height:5px; background:#e5e5e5; border-radius:3px; margin-top:6px; overflow:hidden; }
+  .an-kpi .bar > span { display:block; height:100%; background:var(--accent); }
+  .an-section { margin:18px 0 6px; }
+  @media (max-width: 640px) { .an-filters .an-wide { grid-column:auto; } }
+</style>
 
 <form method="get" class="inline-form" style="margin-bottom:4px;">
   <input type="hidden" name="project" value="{{ project }}">
@@ -109,7 +122,44 @@
 </div>
 {% endif %}
 
+{% if kpis and kpis.pits %}
+<div class="an-kpis">
+  <div class="an-kpi"><div class="l">Pits</div><div class="v">{{ kpis.pits }}</div>
+    <div class="l">{{ kpis.complete }} complete · {{ kpis.open }} open</div>
+    <div class="bar"><span style="width:{{ kpis.complete_pct or 0 }}%"></span></div></div>
+  <div class="an-kpi"><div class="l">Metres logged</div><div class="v">{{ '{:,.1f}'.format(kpis.metres) }} m</div>
+    <div class="l">{{ kpis.intervals }} intervals</div></div>
+  <div class="an-kpi"><div class="l">Ore zone</div><div class="v">{{ '{:,.1f}'.format(kpis.ore_m) }} m</div>
+    <div class="l">{{ kpis.ore_pct if kpis.ore_pct is not none else '–' }}% of logged metres</div></div>
+  <div class="an-kpi"><div class="l">Volume washed</div><div class="v">{{ '{:,.1f}'.format(kpis.volume_m3) }} m³</div>
+    <div class="l">{{ kpis.loggers }} logger{{ '' if kpis.loggers == 1 else 's' }}</div></div>
+  <div class="an-kpi"><div class="l">Mean pit grade</div>
+    <div class="v">{{ '%.3f'|format(kpis.mean_grade) if kpis.mean_grade is not none else '–' }}</div>
+    <div class="l">g/m³ · median {{ '%.3f'|format(kpis.median_grade) if kpis.median_grade is not none else '–' }}</div></div>
+  <div class="an-kpi"><div class="l">Best pit</div>
+    <div class="v">{{ '%.3f'|format(kpis.best_grade) if kpis.best_grade is not none else '–' }}</div>
+    <div class="l">{{ kpis.best_pit or 'no grade yet' }}</div></div>
+  <div class="an-kpi"><div class="l">Hit rate (≥ {{ kpis.cutoff }} g/m³)</div>
+    <div class="v">{{ kpis.hit_rate_pct if kpis.hit_rate_pct is not none else '–' }}%</div>
+    <div class="l">{{ kpis.significant_intervals }} significant intervals</div>
+    <div class="bar"><span style="width:{{ kpis.hit_rate_pct or 0 }}%"></span></div></div>
+  <div class="an-kpi"><div class="l">Logging rate</div>
+    <div class="v">{{ kpis.pits_per_week if kpis.pits_per_week is not none else '–' }}</div>
+    <div class="l">pits/week (last 4 weeks){% if kpis.days_since_last is not none %} · last {{ kpis.days_since_last }} d ago{% endif %}</div></div>
+</div>
+{% endif %}
+
 <script src="{{ url_for('static', filename='vendor/plotly.min.js') }}"></script>
+{% if insight_fragments %}
+<h2 class="an-section">Grade and spatial insights</h2>
+<div class="card">{{ insight_fragments[0] | safe }}</div>
+<div class="grid-2">
+{% for fragment in insight_fragments[1:] %}
+  <div class="card">{{ fragment | safe }}</div>
+{% endfor %}
+</div>
+{% endif %}
+<h2 class="an-section">Logging and composition</h2>
 <div class="grid-2">
 {% for fragment in fragments %}
   <div class="card">{{ fragment | safe }}</div>

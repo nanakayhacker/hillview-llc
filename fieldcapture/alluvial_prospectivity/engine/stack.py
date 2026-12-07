@@ -402,7 +402,7 @@ def build_stack(layers: list[dict], params: dict, epsg: int, pdir: Path, work: P
                 blank_cells_before_fill=blanks, gapfilled_cells={k: int(v.sum()) for k, v in gap.items()},
                 n_pos=n_pos, n_neg=n_neg, targets=tinfo, sources=sources, notes=notes,
                 dem_range_m=[float(dem[prop].min()), float(dem[prop].max())])
-    (work / 'stack_meta.json').write_text(json.dumps(meta, indent=1, default=str))
+    (work / 'stack_meta.json').write_text(json.dumps(meta, indent=1, default=str), encoding='utf-8')
     return meta
 
 

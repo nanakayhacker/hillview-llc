@@ -33,7 +33,7 @@ def _read_stack(path):
 def load(work: Path, params: dict, log=print) -> ModelData:
     from scipy.spatial import cKDTree
     work = Path(work)
-    meta = json.loads((work / 'stack_meta.json').read_text())
+    meta = json.loads((work / 'stack_meta.json').read_text(encoding='utf-8'))
     fill = float(meta['fill'])
     d = ModelData(); d.meta, d.fill, d.work = meta, fill, work
     A, d.names, d.transform, d.crs = _read_stack(work / 'input_stack.tif')

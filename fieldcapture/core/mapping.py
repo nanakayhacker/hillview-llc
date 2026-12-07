@@ -51,7 +51,9 @@ GRADE_CLASS_COLORS: tuple[str, ...] = ("#7fc97f", "#8c2d04", "#fee391", "#7f0000
 _PURPOSE_STYLE: dict[str, dict] = {
     "boundary": {"edgecolor": "magenta", "facecolor": "none", "linewidth": 1.6, "zorder": 5},
     "geology": {"edgecolor": "black", "linewidth": 0.3, "alpha": 0.55, "zorder": 1},
-    "contour": {"edgecolor": "#b8860b", "facecolor": "none", "linewidth": 0.4, "zorder": 2},
+    "contour": {"edgecolor": "#8b5a2b", "facecolor": "none", "linewidth": 0.4, "zorder": 2},
+    "streams": {"edgecolor": "#1f78b4", "facecolor": "none", "linewidth": 1.1, "zorder": 4},
+    "structures": {"edgecolor": "#c0392b", "facecolor": "none", "linewidth": 1.2, "zorder": 4},
     "block": {"edgecolor": "black", "linewidth": 0.8, "zorder": 3},
     "other": {"edgecolor": "gray", "facecolor": "none", "linewidth": 0.5, "zorder": 1},
 }
@@ -114,6 +116,32 @@ CATEGORICAL_LAYER_COLORS: tuple[str, ...] = (
 # looking for a stylable attribute, never offered as "12 categories of
 # the same thing repeated once each".
 _ID_LIKE_FIELD_NAMES = {"fid", "id", "objectid", "gid", "shape_id", "index"}
+# Feature-ID columns under other names (Geo_id, PIT_ID, OBJECTID_1, Shape_Leng...) say nothing about the geology and
+# must not be what a layer is coloured by.
+_ID_LIKE_PATTERN = r"(^|_)(id|fid|gid|oid|objectid)(_\d+)?$|^shape_(leng|length|area)$|^(fid|gid|objectid)\d*$"
+# Columns a geologist expects a layer to be coloured by, in order of preference.
+_PREFERRED_FIELD_KEYWORDS = ("lith", "rock", "unit", "formation", "geol", "name", "label", "code", "group", "class",
+                             "type", "elev", "height", "contour", "grade", "au", "value", "val")
+
+
+def _is_id_like(col: str) -> bool:
+    import re
+
+    c = col.strip().lower()
+    return c in _ID_LIKE_FIELD_NAMES or re.search(_ID_LIKE_PATTERN, c) is not None
+
+
+def _candidate_columns(gdf) -> list[str]:
+    cols = [c for c in gdf.columns if c != gdf.geometry.name and not _is_id_like(str(c))]
+
+    def rank(c):
+        low = str(c).lower()
+        for i, k in enumerate(_PREFERRED_FIELD_KEYWORDS):
+            if k in low:
+                return i
+        return len(_PREFERRED_FIELD_KEYWORDS)
+
+    return sorted(cols, key=lambda c: (rank(c), cols.index(c)))
 
 
 @dataclass(frozen=True)
@@ -173,10 +201,7 @@ def pick_layer_symbology(gdf) -> SymbologyPlan:
     if gdf is None or gdf.empty:
         return SymbologyPlan(kind="fallback", field=None, entries=[], class_index=[])
 
-    geometry_col = gdf.geometry.name
-    for col in gdf.columns:
-        if col == geometry_col or col.strip().lower() in _ID_LIKE_FIELD_NAMES:
-            continue
+    for col in _candidate_columns(gdf):
         series = gdf[col]
         non_null = series.dropna()
         if non_null.empty:
@@ -220,12 +245,20 @@ def pick_layer_symbology(gdf) -> SymbologyPlan:
     return SymbologyPlan(kind="fallback", field=None, entries=[], class_index=[])
 
 
+def _base_geometry_type(geometry_type: str | None) -> str | None:
+    """'LineString Z', '3D MultiPolygon', 'Measured 3D Point' and the like -> the plain 2D type name."""
+    if not geometry_type:
+        return geometry_type
+    words = [w for w in str(geometry_type).replace("3D", " ").split() if w not in ("Z", "M", "ZM", "Measured")]
+    return words[0] if words else geometry_type
+
+
 def _is_point_family(geometry_type: str | None) -> bool:
-    return geometry_type in ("Point", "MultiPoint")
+    return _base_geometry_type(geometry_type) in ("Point", "MultiPoint")
 
 
 def _is_line_family(geometry_type: str | None) -> bool:
-    return geometry_type in ("LineString", "MultiLineString")
+    return _base_geometry_type(geometry_type) in ("LineString", "MultiLineString", "LinearRing")
 
 
 def _plot_outline_with_halo(gdf, ax, geometry_type: str | None, color: str, linewidth: float = 1.6, zorder: float = 5.0) -> None:
@@ -250,30 +283,157 @@ def _plot_outline_with_halo(gdf, ax, geometry_type: str | None, color: str, line
         gdf.plot(ax=ax, facecolor="none", edgecolor=color, linewidth=linewidth, zorder=zorder)
 
 
+_NAME_PURPOSE_HINTS = (("contour", "contour"), ("topo", "contour"), ("stream", "streams"), ("river", "streams"),
+                       ("drain", "streams"), ("creek", "streams"), ("fault", "structures"), ("lineament", "structures"),
+                       ("shear", "structures"), ("boundary", "boundary"), ("licen", "boundary"), ("geol", "geology"),
+                       ("lith", "geology"))
+
+
+def effective_purpose(layer: GisLayer, gdf=None) -> str:
+    """The purpose a layer is drawn as. Layers uploaded as "other" before the streams/structures purposes existed
+    are recognised by name (Stream.shp, Faults.shp...), and a line layer with an elevation column is a contour."""
+    purpose = layer.purpose or "other"
+    if purpose not in ("other", "imagery"):
+        return purpose
+    name = (layer.display_name or "").lower()
+    for key, p in _NAME_PURPOSE_HINTS:
+        if key in name:
+            return p
+    if gdf is not None and not gdf.empty and _is_line_family(gdf.geometry.geom_type.mode().iloc[0]):
+        if _elevation_column(gdf):
+            return "contour"
+    return purpose
+
+
+def _elevation_column(gdf) -> str | None:
+    import pandas as pd
+
+    for col in gdf.columns:
+        low = str(col).lower()
+        if col != gdf.geometry.name and any(k in low for k in ("elev", "contour", "height", "altitude")) \
+                or low in ("z", "zz", "rl", "level"):
+            if pd.api.types.is_numeric_dtype(gdf[col]):
+                return col
+    return None
+
+
+def _contour_interval(values) -> float | None:
+    import numpy as np
+
+    u = np.unique(np.round(np.asarray(values, float), 3))
+    if len(u) < 2:
+        return None
+    d = np.diff(u)
+    d = d[d > 0]
+    return float(np.median(d)) if len(d) else None
+
+
+def _plot_contours(gdf, ax, label_prefix: str = "Contours") -> None:
+    """Thin contour lines with every fifth (index) contour heavier and labelled -- how a topographic base is read,
+    instead of colour classes that swamp the map."""
+    import numpy as np
+
+    col = _elevation_column(gdf)
+    color = _PURPOSE_STYLE["contour"]["edgecolor"]
+    if col is None:
+        gdf.plot(ax=ax, color=color, linewidth=0.35, alpha=0.6, zorder=2, label=label_prefix)
+        return
+    base = _contour_interval(gdf[col].dropna()) or 1.0
+    z_all = gdf[col].astype(float)
+    # A dense survey (1 m contours over hundreds of metres of relief) turns into a solid brown band at map scale:
+    # show a multiple of the surveyed interval so that about 80 levels span the layer's relief.
+    relief = float(z_all.max() - z_all.min()) if len(z_all) else 0.0
+    interval = base
+    for step in (1, 2, 2.5, 5, 10, 20, 25, 50, 100, 200, 250, 500):
+        if step >= base and step >= relief / 80.0 and abs(step / base - round(step / base)) < 1e-6:
+            interval = float(step)
+            break
+    shown = np.isclose(np.mod(z_all, interval), 0) | np.isclose(np.mod(z_all, interval), interval)
+    gdf = gdf[shown]
+    index_step = interval * 5
+    z = gdf[col].astype(float)
+    is_index = np.isclose(np.mod(z, index_step), 0) | np.isclose(np.mod(z, index_step), index_step)
+    minor, major = gdf[~is_index], gdf[is_index]
+    if not minor.empty:
+        minor.plot(ax=ax, color=color, linewidth=0.3, alpha=0.45, zorder=2,
+                   label=f"{label_prefix} ({interval:g} m interval)")
+    if not major.empty:
+        major.plot(ax=ax, color=color, linewidth=0.8, alpha=0.75, zorder=2.1, label=f"Index contours ({index_step:g} m)")
+        # Label the longest piece of each index elevation, inside the current view.
+        for zval, grp in major.groupby(z[is_index]):
+            geom = max(grp.geometry, key=lambda g: g.length)
+            try:
+                pt = geom.interpolate(0.5, normalized=True)
+            except Exception:  # noqa: BLE001
+                continue
+            ax.text(pt.x, pt.y, f"{zval:g}", fontsize=5.5, color="#6b3e12", ha="center", va="center", zorder=2.2,
+                    bbox=dict(boxstyle="round,pad=0.1", fc="white", ec="none", alpha=0.7), clip_on=True)
+
+
+def _plot_streams(gdf, ax, label: str = "Streams") -> None:
+    """Blue drainage, wider for higher stream order when the layer carries one."""
+    import pandas as pd
+
+    color = _PURPOSE_STYLE["streams"]["edgecolor"]
+    order_col = next((c for c in gdf.columns if c != gdf.geometry.name and pd.api.types.is_numeric_dtype(gdf[c])
+                      and any(k in str(c).lower() for k in ("order", "strahler", "strm", "rank", "class"))), None)
+    if order_col is not None and gdf[order_col].nunique() > 1:
+        o = gdf[order_col].astype(float)
+        lo, hi = float(o.min()), float(o.max())
+        widths = 0.6 + 1.6 * (o - lo) / (hi - lo)
+        for w in sorted(widths.round(1).unique()):
+            gdf[widths.round(1) == w].plot(ax=ax, color=color, linewidth=float(w), zorder=4)
+        ax.plot([], [], color=color, linewidth=1.4, label=f"{label} (width by {order_col})")
+    else:
+        gdf.plot(ax=ax, color=color, linewidth=1.0, zorder=4, label=label)
+
+
 def plot_layer_with_symbology(gdf, ax, layer: GisLayer) -> SymbologyPlan:
-    """The one entry point both the static maps below and (via its own
-    Python-side equivalent for the live map, `pick_layer_symbology`
-    reused directly there) the interactive map use: draws `gdf` with
-    attribute-based fill symbology where a stylable column exists,
-    falling back to the existing purpose-based `_PURPOSE_STYLE`
-    colour otherwise -- and ALWAYS draws the halo-outlined boundary on
-    top, regardless of which fill path was used, so every layer's own
-    outline stays legible against the basemap. Returns the
-    `SymbologyPlan` actually used, so a caller can build a matching
-    legend."""
-    style = _PURPOSE_STYLE.get(layer.purpose, _PURPOSE_STYLE["other"])
+    """Draws one uploaded layer the way a geologist reads it: contours as thin lines with labelled index contours,
+    streams in blue, faults in red, the boundary as a strong outline, polygons (geology) filled by their most
+    meaningful attribute (lithology, unit, name... never a feature ID) with thin edges, points by attribute. Returns
+    the `SymbologyPlan` used for attribute styling ("fallback" when the purpose style was used)."""
+    fallback = SymbologyPlan(kind="fallback", field=None, entries=[], class_index=[])
+    purpose = effective_purpose(layer, gdf)
+    style = _PURPOSE_STYLE.get(purpose, _PURPOSE_STYLE["other"])
     outline_color = style.get("edgecolor", "black")
-    geometry_type = layer.geometry_type
+    # The geometry actually in the file decides how it is drawn (a stored type can be missing or carry Z/M).
+    try:
+        geometry_type = gdf.geometry.geom_type.mode().iloc[0] if not gdf.empty else layer.geometry_type
+    except Exception:  # noqa: BLE001
+        geometry_type = layer.geometry_type
     is_point = _is_point_family(geometry_type)
+    is_line = _is_line_family(geometry_type)
     base_linewidth = style.get("linewidth", 1.0)
     base_zorder = style.get("zorder", 1)
+    name = layer.display_name
+
+    if is_line and purpose == "contour":
+        _plot_contours(gdf, ax, label_prefix=f"{name} contours" if name.lower() not in ("contour", "contours") else "Contours")
+        return fallback
+    if is_line and purpose == "streams":
+        _plot_streams(gdf, ax, label=name if name.lower() not in ("stream", "streams") else "Streams")
+        return fallback
+    if is_line and purpose == "structures":
+        gdf.plot(ax=ax, color=outline_color, linewidth=1.2, linestyle="--", zorder=4, label=name)
+        return fallback
+    if purpose in ("boundary", "block") and not is_point:
+        _plot_outline_with_halo(gdf, ax, geometry_type, outline_color, linewidth=max(base_linewidth, 1.4),
+                                zorder=base_zorder + 6)
+        ax.plot([], [], color=outline_color, linewidth=1.6, label=name)
+        return fallback
 
     plan = pick_layer_symbology(gdf)
 
     if plan.kind == "fallback":
-        gdf.plot(ax=ax, **style, label=layer.display_name)
-        if not is_point:
-            _plot_outline_with_halo(gdf, ax, geometry_type, outline_color, linewidth=base_linewidth, zorder=base_zorder + 0.5)
+        if is_line:
+            gdf.plot(ax=ax, color=outline_color, linewidth=max(base_linewidth, 0.7), zorder=base_zorder + 1, label=name)
+        elif is_point:
+            gdf.plot(ax=ax, color=outline_color, markersize=18, edgecolor="black", linewidth=0.4,
+                     zorder=base_zorder + 1, label=name)
+        else:
+            gdf.plot(ax=ax, facecolor="#d9d9d9", edgecolor="#555555", linewidth=0.4, alpha=0.5, zorder=base_zorder,
+                     label=name)
         return plan
 
     for i, entry in enumerate(plan.entries):
@@ -286,9 +446,14 @@ def plot_layer_with_symbology(gdf, ax, layer: GisLayer) -> SymbologyPlan:
                 ax=ax, color=entry.color, markersize=style.get("markersize", 24),
                 edgecolor="black", linewidth=0.6, zorder=base_zorder + 1, label=entry.label,
             )
+        elif is_line:
+            # Lines carry their class colour on the stroke itself: a "facecolor" with no edge drew nothing,
+            # and the empty legend entry it produced crashed the map (IndexError in matplotlib's legend).
+            subset.plot(ax=ax, color=entry.color, linewidth=max(base_linewidth, 0.9), zorder=base_zorder + 0.5,
+                        label=entry.label)
         else:
-            subset.plot(ax=ax, facecolor=entry.color, edgecolor="none", alpha=style.get("alpha", 0.75), zorder=base_zorder, label=entry.label)
-            _plot_outline_with_halo(subset, ax, geometry_type, outline_color, linewidth=base_linewidth, zorder=base_zorder + 0.5)
+            subset.plot(ax=ax, facecolor=entry.color, edgecolor="#444444", linewidth=0.35,
+                        alpha=style.get("alpha", 0.5), zorder=base_zorder, label=entry.label)
     return plan
 
 
@@ -335,9 +500,10 @@ def _draw_scale_bar(ax, utm_units: bool = True) -> None:
             break
     x0 = xlim[0] + width_m * 0.03
     y0 = ax.get_ylim()[0] + (ax.get_ylim()[1] - ax.get_ylim()[0]) * 0.04
-    ax.plot([x0, x0 + length], [y0, y0], color="black", linewidth=3, solid_capstyle="butt")
+    ax.plot([x0, x0 + length], [y0, y0], color="black", linewidth=3, solid_capstyle="butt", zorder=30)
     label = f"{length/1000:g} km" if length >= 1000 else f"{length:g} m"
-    ax.text(x0 + length / 2, y0, label, ha="center", va="bottom", fontsize=8)
+    ax.text(x0 + length / 2, y0 + (ax.get_ylim()[1] - ax.get_ylim()[0]) * 0.008, label, ha="center", va="bottom",
+            fontsize=8, bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.8), zorder=30)
     ax.xaxis.set_major_formatter(mticker.ScalarFormatter(useOffset=False))
     ax.yaxis.set_major_formatter(mticker.ScalarFormatter(useOffset=False))
 
@@ -381,16 +547,6 @@ def generate_pit_grade_map(
     layers_dir = Path(layers_dir)
     layers = repo.list_gis_layers(project)
 
-    fig, ax = plt.subplots(figsize=(10, 10))
-
-    for layer in layers:
-        if layer.kind == "raster":
-            with rasterio.open(layers_dir / layer.file_path) as src:
-                rasterio.plot.show(src, ax=ax)
-        else:
-            gdf = _load_layer_gdf(layer, layers_dir, target_epsg)
-            plot_layer_with_symbology(gdf, ax, layer)
-
     pit_grades: list[tuple] = []
     for p in repo.list_pits():
         if p.project != project:
@@ -398,6 +554,21 @@ def generate_pit_grade_map(
         _, block_grade, _ = repo.get_pit_aggregates(p.pit_id)
         if block_grade is not None:
             pit_grades.append((p, block_grade))
+
+    fig, ax = plt.subplots(figsize=(13, 9.5))
+    loaded = []
+    for layer in layers:
+        if layer.kind == "raster":
+            with rasterio.open(layers_dir / layer.file_path) as src:
+                rasterio.plot.show(src, ax=ax, zorder=0)
+        else:
+            gdf = _load_layer_gdf(layer, layers_dir, target_epsg)
+            loaded.append((layer, gdf))
+    # geology underneath, then contours, streams/structures, boundaries on top
+    order = {"geology": 0, "other": 1, "contour": 2, "streams": 3, "structures": 4, "block": 5, "boundary": 6}
+    for layer, gdf in sorted(loaded, key=lambda lg: order.get(effective_purpose(lg[0], lg[1]), 1)):
+        plot_layer_with_symbology(gdf, ax, layer)
+
     pits = [pg[0] for pg in pit_grades]
     if pits:
         geometry = [Point(p.easting, p.northing) for p in pits]
@@ -410,18 +581,70 @@ def generate_pit_grade_map(
         for i, cls in enumerate(classes):
             subset = gdf_pits[gdf_pits["class"] == i]
             if not subset.empty:
-                subset.plot(ax=ax, color=cls.color, markersize=30, zorder=10, label=cls.label)
+                subset.plot(ax=ax, color=cls.color, markersize=26 + 14 * i, edgecolor="black", linewidth=0.7,
+                            zorder=20, label=f"Pits {cls.label}")
 
-    ax.set_title(title or f"{project} -- Pit Block Grade (g/m³)")
+    # Frame the map on the property: the boundary if there is one, else the pits with a margin, else the layers.
+    frame = None
+    for layer, gdf in loaded:
+        if effective_purpose(layer, gdf) in ("boundary", "block") and not gdf.empty:
+            b = gdf.total_bounds
+            frame = b if frame is None else (min(frame[0], b[0]), min(frame[1], b[1]), max(frame[2], b[2]), max(frame[3], b[3]))
+    if frame is None and pits:
+        xs = [p.easting for p in pits]
+        ys = [p.northing for p in pits]
+        frame = (min(xs), min(ys), max(xs), max(ys))
+    if frame is not None:
+        w, h = frame[2] - frame[0], frame[3] - frame[1]
+        pad = max(0.12 * max(w, h), 150.0)
+        ax.set_xlim(frame[0] - pad, frame[2] + pad)
+        ax.set_ylim(frame[1] - pad, frame[3] + pad)
+
+    ax.set_title(title or f"{project} -- Pit Block Grade (g/m³)", fontsize=13, fontweight="bold")
     ax.set_aspect("equal")
-    ax.legend(loc="upper left", fontsize=7, framealpha=0.9)
+    if pits:
+        _label_top_pits(ax, gdf_pits)
+    ax.grid(color="#999999", linewidth=0.3, alpha=0.4)
+    ax.set_xlabel(f"Easting (m), EPSG:{target_epsg}")
+    ax.set_ylabel("Northing (m)")
+    handles, labels = ax.get_legend_handles_labels()
+    if handles:
+        seen = {}
+        for hd, lb in zip(handles, labels):
+            seen.setdefault(lb, hd)
+        ax.legend(list(seen.values()), list(seen.keys()), loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=7.5,
+                  framealpha=0.95, title="Legend", title_fontsize=9, borderaxespad=0)
     _draw_scale_bar(ax)
     _draw_north_arrow(ax)
+    if pits:
+        ax.text(0.0, -0.1, f"{len(pits)} logged pits; labels show the highest grades (g/m³).", transform=ax.transAxes,
+                fontsize=7.5, color="#444444")
 
     out_path = Path(out_path)
-    fig.savefig(out_path, dpi=150, bbox_inches="tight")
+    fig.savefig(out_path, dpi=160, bbox_inches="tight")
     plt.close(fig)
     return out_path
+
+
+def _label_top_pits(ax, gdf_pits, max_labels: int = 12) -> None:
+    """Names the highest-grade pits, moving each label to the first nearby spot that does not cover an earlier one."""
+    top = gdf_pits.sort_values("grade", ascending=False).head(min(max_labels, max(3, len(gdf_pits) // 6)))
+    fig = ax.figure
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    placed = []
+    offsets = [(5, 5), (5, -12), (-5, 5), (-5, -12), (8, 14), (8, -20), (-8, 14), (-8, -20)]
+    for _, r in top.iterrows():
+        for dx, dy in offsets:
+            t = ax.annotate(f"{r.pit_id} ({r.grade:.2f})", (r.geometry.x, r.geometry.y), xytext=(dx, dy),
+                            textcoords="offset points", fontsize=6.5, zorder=21, ha="left" if dx > 0 else "right",
+                            bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="#888888", lw=0.4, alpha=0.88),
+                            arrowprops=dict(arrowstyle="-", lw=0.4, color="#555555") if abs(dy) > 10 else None)
+            bb = t.get_window_extent(renderer).expanded(1.05, 1.15)
+            if not any(bb.overlaps(o) for o in placed):
+                placed.append(bb)
+                break
+            t.remove()
 
 
 def generate_target_resource_map(
@@ -486,9 +709,11 @@ def generate_target_resource_map(
         )
         gdf_pits.plot(ax=ax, color="black", marker="+", markersize=40, zorder=10, label="Pits")
 
-    ax.set_title(title or f"{target.project} -- Target {target.target_id} alluvial resource (indicative)")
+    ax.set_title(title or f"{target.project} -- Target {target.target_id} alluvial resource (indicative)",
+                 fontsize=12, fontweight="bold")
     ax.set_aspect("equal")
-    ax.legend(loc="upper left", fontsize=7, framealpha=0.9)
+    ax.grid(color="#999999", linewidth=0.3, alpha=0.4)
+    ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=7, framealpha=0.95, borderaxespad=0)
     _draw_scale_bar(ax)
     _draw_north_arrow(ax)
 
@@ -538,14 +763,18 @@ def generate_resource_map(
     fig, ax = plt.subplots(figsize=(10, 10))
 
     for layer in contour_layers:
-        contour_gdf = _load_layer_gdf(layer, layers_dir, target_epsg)
-        contour_gdf.plot(ax=ax, **_PURPOSE_STYLE["contour"])
-        _plot_outline_with_halo(contour_gdf, ax, layer.geometry_type, _PURPOSE_STYLE["contour"]["edgecolor"], linewidth=_PURPOSE_STYLE["contour"]["linewidth"], zorder=_PURPOSE_STYLE["contour"]["zorder"] + 0.5)
+        _plot_contours(_load_layer_gdf(layer, layers_dir, target_epsg), ax)
+    frame = None
     for layer in block_layers:
         gdf = _load_layer_gdf(layer, layers_dir, target_epsg)
         label = f"{block_id}: {estimate.average_grade_g_m3:.3f} g/m³" if estimate else block_id
-        gdf.plot(ax=ax, facecolor="#fdd49e", edgecolor="black", linewidth=1.0, alpha=0.6, label=label)
+        gdf.plot(ax=ax, facecolor="#fdd49e", edgecolor="black", linewidth=1.0, alpha=0.6, zorder=3)
         _plot_outline_with_halo(gdf, ax, layer.geometry_type, "black", linewidth=1.0, zorder=3.5)
+        ax.fill([], [], facecolor="#fdd49e", edgecolor="black", alpha=0.6, label=label)
+        if not gdf.empty:
+            b = gdf.total_bounds
+            frame = b if frame is None else (min(frame[0], b[0]), min(frame[1], b[1]),
+                                             max(frame[2], b[2]), max(frame[3], b[3]))
 
     member_pits = [repo.get_pit(pid) for pid in block.pit_ids]
     member_pits = [p for p in member_pits if p is not None]
@@ -555,11 +784,22 @@ def generate_resource_map(
             geometry=[Point(p.easting, p.northing) for p in member_pits],
             crs=f"EPSG:{target_epsg}",
         )
-        gdf_pits.plot(ax=ax, color="black", markersize=25, zorder=10, label="Member pits")
+        gdf_pits.plot(ax=ax, color="#e31a1c", edgecolor="black", linewidth=0.6, markersize=40, zorder=10,
+                      label="Member pits")
+        xs = [p.easting for p in member_pits]
+        ys = [p.northing for p in member_pits]
+        fb = (min(xs), min(ys), max(xs), max(ys))
+        frame = fb if frame is None else (min(frame[0], fb[0]), min(frame[1], fb[1]), max(frame[2], fb[2]),
+                                          max(frame[3], fb[3]))
+    if frame is not None:
+        pad = max(0.15 * max(frame[2] - frame[0], frame[3] - frame[1]), 100.0)
+        ax.set_xlim(frame[0] - pad, frame[2] + pad)
+        ax.set_ylim(frame[1] - pad, frame[3] + pad)
 
-    ax.set_title(title or f"{project} -- Block {block_id} resource map")
+    ax.set_title(title or f"{project} -- Block {block_id} resource map", fontsize=12, fontweight="bold")
     ax.set_aspect("equal")
-    ax.legend(loc="upper left", fontsize=8, framealpha=0.9)
+    ax.grid(color="#999999", linewidth=0.3, alpha=0.4)
+    ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=8, framealpha=0.95, borderaxespad=0)
     _draw_scale_bar(ax)
     _draw_north_arrow(ax)
 

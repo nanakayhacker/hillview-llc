@@ -1,0 +1,233 @@
+{% extends "base.html" %}
+{% block title %}GIS 2D / 3D Viewer{% endblock %}
+{% block content %}
+<h1>{{ icon('map', size=28) }} GIS 2D / 3D Viewer</h1>
+<p class="muted">Every vector layer uploaded on the <a href="{{ url_for('gis_page', project=project) }}">GIS Maps</a>
+  page, with the project's pits. The 3D terrain is interpolated from the contour layer's elevation field (or from the
+  pits' collar RLs when there is no contour layer) and coloured by the geology layer's lithology. Click a legend entry
+  to hide or show a layer; drag to pan or rotate, scroll to zoom.</p>
+
+{% if projects %}
+<div class="card">
+  <form method="get" class="inline-form">
+    <label for="project">Project</label>
+    <select name="project" id="project" onchange="this.form.submit()">
+      {% for p in projects %}<option value="{{ p }}" {% if p == project %}selected{% endif %}>{{ p }}</option>{% endfor %}
+    </select>
+  </form>
+</div>
+
+{% if not epsg_code %}
+  <p class="flash flash-error">Set this project's coordinate reference system on the GIS Maps page first.</p>
+{% else %}
+<div id="gv-kpis" class="gv-kpis"></div>
+<div class="card">
+  <div class="gv-toolbar">
+    <button type="button" class="btn-small gv-tab active" data-view="plan">2D plan</button>
+    <button type="button" class="btn-small gv-tab" data-view="terrain">3D terrain</button>
+    <span class="gv-ctl" data-for="terrain">
+      <label for="gv-ve">Vertical exaggeration</label>
+      <input type="range" id="gv-ve" min="1" max="15" step="0.5" value="3">
+      <span id="gv-ve-val">3×</span>
+    </span>
+    <span class="gv-ctl" data-for="terrain">
+      <label><input type="checkbox" id="gv-geo" checked> Geology drape</label>
+      <label><input type="checkbox" id="gv-sticks" checked> Pit depth sticks</label>
+    </span>
+  </div>
+  <div id="gv-status" class="muted">Loading layers…</div>
+  <div id="gv-plan" style="height:720px;"></div>
+  <div id="gv-terrain" style="height:720px;display:none;"></div>
+</div>
+<style>
+  .gv-kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin-bottom:12px; }
+  .gv-kpi { background:var(--card, #fff); border:1px solid var(--border); border-radius:8px; padding:10px 12px; }
+  .gv-kpi .v { font-size:1.35rem; font-weight:700; }
+  .gv-kpi .l { font-size:0.8rem; color:var(--muted); }
+  .gv-toolbar { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-bottom:8px; }
+  .gv-tab { background:var(--muted); }
+  .gv-tab.active { background:var(--accent); }
+  .gv-ctl { display:none; gap:8px; align-items:center; }
+  .gv-ctl label { display:inline-flex; gap:4px; align-items:center; margin:0; font-weight:normal; }
+  .gv-ctl input[type=checkbox] { width:auto; margin:0; }
+</style>
+<script src="{{ url_for('static', filename='vendor/plotly.min.js') }}"></script>
+<script>
+(function () {
+  const url = {{ url_for('gis_scene_json', project=project) | tojson }};
+  const status = document.getElementById('gv-status');
+  let S = null, view = 'plan', drawn = {};
+
+  const fmt = (v, d = 0) => v == null ? '–' : Number(v).toLocaleString(undefined, {maximumFractionDigits: d, minimumFractionDigits: d});
+
+  function kpis() {
+    const k = [];
+    const f = S.frame, area = (f[2] - f[0]) * (f[3] - f[1]) / 1e6;
+    k.push(['Map extent', fmt(area, 2) + ' km²']);
+    if (S.terrain) k.push(['Terrain relief', fmt(S.terrain.zmax - S.terrain.zmin, 0) + ' m', fmt(S.terrain.zmin, 0) + '–' + fmt(S.terrain.zmax, 0) + ' m']);
+    if (S.geology) k.push(['Geology units', S.geology.classes.length, S.geology.field]);
+    if (S.contours) k.push(['Contour interval shown', fmt(S.contours.interval, 1) + ' m', 'index every ' + fmt(S.contours.index_step, 0) + ' m']);
+    if (S.pits) {
+      const g = S.pits.grade.filter(v => v != null);
+      k.push(['Pits', S.pits.id.length, g.length + ' with a grade']);
+      if (g.length) {
+        const mean = g.reduce((a, b) => a + b, 0) / g.length;
+        k.push(['Mean pit grade', fmt(mean, 3) + ' g/m³', 'max ' + fmt(Math.max(...g), 3)]);
+      }
+    }
+    const streams = S.lines.filter(l => l.purpose === 'streams').length;
+    if (streams) k.push(['Drainage layers', streams]);
+    document.getElementById('gv-kpis').innerHTML = k.map(([l, v, s]) =>
+      `<div class="gv-kpi"><div class="l">${l}</div><div class="v">${v}</div>${s ? `<div class="l">${s}</div>` : ''}</div>`).join('');
+  }
+
+  function pitHover() {
+    return S.pits.id.map((id, i) => `<b>${id}</b><br>Grade: ${S.pits.grade[i] == null ? 'not logged' : S.pits.grade[i] + ' g/m³'}` +
+      `<br>Depth: ${S.pits.depth[i]} m<br>E ${S.pits.x[i]}  N ${S.pits.y[i]}  RL ${S.pits.z[i]}`);
+  }
+
+  function pitTraces(three) {
+    if (!S.pits) return [];
+    const out = [];
+    const hover = pitHover();
+    const byColor = {};
+    S.pits.color.forEach((c, i) => (byColor[c] = byColor[c] || []).push(i));
+    const label = c => (S.pits.classes.find(k => k.color === c) || {label: 'no grade'}).label;
+    Object.entries(byColor).forEach(([c, idx]) => {
+      const t = {
+        name: 'Pits ' + label(c), legendgroup: 'pits-' + c, mode: 'markers',
+        x: idx.map(i => S.pits.x[i]), y: idx.map(i => S.pits.y[i]),
+        text: idx.map(i => hover[i]), hovertemplate: '%{text}<extra></extra>',
+        marker: {color: c, size: three ? 6 : 10, line: {color: '#000', width: 1}},
+      };
+      if (three) { t.type = 'scatter3d'; t.z = idx.map(i => S.pits.z[i] + 1); }
+      else t.type = 'scatter';
+      out.push(t);
+    });
+    return out;
+  }
+
+  function drawPlan() {
+    const traces = [];
+    S.polygons.forEach(p => {
+      if (p.kind === 'points') {
+        traces.push({type: 'scatter', mode: 'markers', name: p.name, x: p.x, y: p.y, text: p.text,
+          hovertemplate: '%{text}<extra>' + p.name + '</extra>', marker: {color: p.color, size: 8, symbol: 'diamond'}});
+      } else {
+        traces.push({type: 'scatter', mode: 'lines', name: p.name, x: p.x, y: p.y, fill: 'toself',
+          fillcolor: p.color + '99', line: {color: '#444', width: 0.6}, hoverinfo: 'name', hoveron: 'fills+points',
+          legendgroup: 'poly-' + p.layer});
+      }
+    });
+    if (S.contours) {
+      traces.push({type: 'scattergl', mode: 'lines', name: `Contours (${S.contours.interval} m)`, x: S.contours.minor.x,
+        y: S.contours.minor.y, line: {color: 'rgba(139,90,43,0.45)', width: 0.7}, hoverinfo: 'skip'});
+      traces.push({type: 'scattergl', mode: 'lines', name: `Index contours (${S.contours.index_step} m)`,
+        x: S.contours.major.x, y: S.contours.major.y, text: S.contours.major.z,
+        line: {color: 'rgba(110,60,20,0.85)', width: 1.4}, hovertemplate: 'RL %{text} m<extra></extra>'});
+    }
+    S.lines.forEach(l => traces.push({type: 'scattergl', mode: 'lines', name: l.name, x: l.x, y: l.y,
+      line: {color: l.color, width: Math.max(1, l.width * 0.6)}, hoverinfo: 'name'}));
+    traces.push(...pitTraces(false));
+    const f = S.frame;
+    Plotly.newPlot('gv-plan', traces, {
+      margin: {l: 70, r: 10, t: 30, b: 50}, hovermode: 'closest', dragmode: 'pan',
+      title: {text: `${S.project}: plan view (EPSG:${S.epsg})`, font: {size: 14}},
+      xaxis: {title: {text: 'Easting (m)'}, range: [f[0], f[2]], tickformat: 'd', showgrid: true, gridcolor: '#eee'},
+      yaxis: {title: {text: 'Northing (m)'}, range: [f[1], f[3]], tickformat: 'd', scaleanchor: 'x', scaleratio: 1, gridcolor: '#eee'},
+      legend: {x: 1.01, y: 1, bgcolor: 'rgba(255,255,255,0.9)', bordercolor: '#ccc', borderwidth: 1, font: {size: 11}},
+      plot_bgcolor: '#fbfbf8',
+    }, {responsive: true, scrollZoom: true, displaylogo: false,
+        toImageButtonOptions: {format: 'png', filename: 'gis_plan', scale: 2}});
+    drawn.plan = true;
+  }
+
+  function drawTerrain() {
+    const traces = [];
+    const T = S.terrain, ve = parseFloat(document.getElementById('gv-ve').value);
+    const useGeo = document.getElementById('gv-geo').checked && S.geology;
+    if (T) {
+      const surf = {type: 'surface', name: 'Terrain', x: T.x, y: T.y, z: T.z, showscale: !useGeo,
+        lighting: {ambient: 0.55, diffuse: 0.85, roughness: 0.9, specular: 0.05}, lightposition: {x: -1e5, y: 1e5, z: 2e5},
+        contours: {z: {show: false}}, hovertemplate: 'E %{x:.0f}  N %{y:.0f}<br>RL %{z:.1f} m%{text}<extra></extra>'};
+      if (useGeo) {
+        const cls = S.geology.classes, n = cls.length + 1;
+        const colors = ['#d9d9d9'].concat(cls.map(c => c.color));
+        const cs = [];
+        colors.forEach((c, i) => { cs.push([i / n, c], [(i + 1) / n, c]); });
+        surf.surfacecolor = S.geology.grid.map(r => r.map(v => v + 1));
+        surf.colorscale = cs; surf.cmin = -0.5; surf.cmax = n - 0.5;
+        surf.text = S.geology.grid.map(r => r.map(v => '<br>' + (v >= 0 ? cls[v].label : 'outside the geology layer')));
+        cls.forEach(c => traces.push({type: 'scatter3d', mode: 'markers', x: [null], y: [null], z: [null], name: c.label,
+          marker: {color: c.color, size: 8, symbol: 'square'}, legendgroup: 'geo', hoverinfo: 'skip'}));
+      } else {
+        surf.colorscale = 'Earth'; surf.colorbar = {title: {text: 'RL (m)'}, len: 0.5, x: 0};
+        surf.text = T.z.map(r => r.map(() => ''));
+      }
+      traces.unshift(surf);
+    }
+    if (S.contours) {
+      traces.push({type: 'scatter3d', mode: 'lines', name: `Index contours (${S.contours.index_step} m)`,
+        x: S.contours.major.x, y: S.contours.major.y, z: S.contours.major.z, visible: 'legendonly',
+        line: {color: '#5a3612', width: 2}, hoverinfo: 'skip'});
+    }
+    S.lines.forEach(l => traces.push({type: 'scatter3d', mode: 'lines', name: l.name, x: l.x, y: l.y, z: l.z,
+      line: {color: l.color, width: l.width}, hoverinfo: 'name'}));
+    if (S.pits && document.getElementById('gv-sticks').checked) {
+      const x = [], y = [], z = [];
+      S.pits.id.forEach((_, i) => { x.push(S.pits.x[i], S.pits.x[i], null); y.push(S.pits.y[i], S.pits.y[i], null);
+        z.push(S.pits.z[i], S.pits.z[i] - (S.pits.depth[i] || 0), null); });
+      traces.push({type: 'scatter3d', mode: 'lines', name: 'Pit depth', x, y, z, line: {color: '#222', width: 5}, hoverinfo: 'skip'});
+    }
+    traces.push(...pitTraces(true));
+    const f = S.frame, w = f[2] - f[0], h = f[3] - f[1], m = Math.max(w, h);
+    const zr = T ? Math.max(T.zmax - T.zmin, 1) : 10;
+    Plotly.react('gv-terrain', traces, {
+      margin: {l: 0, r: 0, t: 30, b: 0},
+      title: {text: `${S.project}: 3D terrain${T ? ' from ' + T.source : ''} (${ve}× vertical)`, font: {size: 14}},
+      scene: {aspectmode: 'manual', aspectratio: {x: w / m, y: h / m, z: Math.min(2, zr * ve / m)},
+        xaxis: {title: {text: 'Easting (m)'}, tickformat: 'd'}, yaxis: {title: {text: 'Northing (m)'}, tickformat: 'd'},
+        zaxis: {title: {text: 'RL (m)'}}, domain: {x: [0, 1], y: [0, 1]},
+        camera: {eye: {x: -0.95, y: -1.25, z: 0.75}}},
+      legend: {x: 0.99, xanchor: 'right', y: 0.99, bgcolor: 'rgba(255,255,255,0.85)', bordercolor: '#ccc', borderwidth: 1, font: {size: 11}},
+    }, {responsive: true, displaylogo: false, toImageButtonOptions: {format: 'png', filename: 'gis_terrain_3d', scale: 2}});
+    drawn.terrain = true;
+  }
+
+  function show(v) {
+    view = v;
+    document.querySelectorAll('.gv-tab').forEach(b => b.classList.toggle('active', b.dataset.view === v));
+    document.querySelectorAll('.gv-ctl').forEach(c => c.style.display = c.dataset.for === v ? 'inline-flex' : 'none');
+    document.getElementById('gv-plan').style.display = v === 'plan' ? '' : 'none';
+    document.getElementById('gv-terrain').style.display = v === 'terrain' ? '' : 'none';
+    if (!S) return;
+    if (v === 'plan' && !drawn.plan) drawPlan();
+    if (v === 'terrain' && !drawn.terrain) drawTerrain();
+    Plotly.Plots.resize(v === 'plan' ? 'gv-plan' : 'gv-terrain');
+  }
+
+  document.querySelectorAll('.gv-tab').forEach(b => b.addEventListener('click', () => show(b.dataset.view)));
+  const ve = document.getElementById('gv-ve');
+  ve.addEventListener('input', () => { document.getElementById('gv-ve-val').textContent = ve.value + '×'; drawTerrain(); });
+  document.getElementById('gv-geo').addEventListener('change', drawTerrain);
+  document.getElementById('gv-sticks').addEventListener('change', drawTerrain);
+
+  fetch(url).then(r => r.json().then(j => [r.ok, j])).then(([ok, j]) => {
+    if (!ok || j.error) { status.textContent = j.error || 'Could not build the scene.'; status.className = 'flash flash-error'; return; }
+    S = j;
+    if (S.terrain) {  // start with an exaggeration that makes the relief readable without towering over the map
+      const f = S.frame, m = Math.max(f[2] - f[0], f[3] - f[1]);
+      const auto = Math.min(15, Math.max(1, Math.round(0.25 * m / Math.max(S.terrain.zmax - S.terrain.zmin, 1) * 2) / 2));
+      ve.value = auto; document.getElementById('gv-ve-val').textContent = auto + '×';
+    }
+    status.textContent = (S.skipped.length ? 'Some layers could not be read: ' + S.skipped.join('; ') : '');
+    kpis();
+    show(view);
+  }).catch(e => { status.textContent = 'Could not load the layers: ' + e; status.className = 'flash flash-error'; });
+})();
+</script>
+{% endif %}
+{% else %}
+<p class="muted">No projects yet -- add one from the New Pit page first.</p>
+{% endif %}
+{% endblock %}

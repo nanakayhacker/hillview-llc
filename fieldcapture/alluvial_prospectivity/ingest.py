@@ -214,7 +214,7 @@ def write_preview(layer: dict, path: Path, d: Path):
         g = g[keep + ['geometry']]
         for c in keep:
             g[c] = g[c].astype(str)
-        (d / 'preview.geojson').write_text(g.to_json())
+        (d / 'preview.geojson').write_text(g.to_json(), encoding='utf-8')
     else:
         import rasterio
         from rasterio.warp import transform_bounds
@@ -231,7 +231,7 @@ def write_preview(layer: dict, path: Path, d: Path):
         rgba = (cm.viridis(np.clip((a.filled(lo) - lo) / (hi - lo + 1e-12), 0, 1)) * 255).astype('uint8')
         rgba[..., 3] = np.where(a.mask, 0, 200)
         Image.fromarray(rgba).save(d / 'preview.png')
-        (d / 'preview.json').write_text(json.dumps(dict(bounds=[[b[1], b[0]], [b[3], b[2]]])))
+        (d / 'preview.json').write_text(json.dumps(dict(bounds=[[b[1], b[0]], [b[3], b[2]]])), encoding='utf-8')
 
 
 # ----------------------------------------------------------------------------------------------------

@@ -2,53 +2,130 @@
 {% block title %}3D Drillhole{% endblock %}
 {% block content %}
 <h1>{{ icon('drill', size=28) }} 3D Drillhole Visualization</h1>
-<p class="muted">Pick a company, one of its projects, and one or more pits -- every logged interval is drawn as its
-  own 3D segment, coloured by lithology or grade (your choice below), with grade/description/recovery remarks always
+<p class="muted">Pick a company, one of its projects, and one or more pits -- every logged interval is drawn down its
+  hole, coloured by lithology, grade or zone (your choice below), with depth, grade, description and recovery remarks
   on hover. Built with Plotly (the same cross-platform library the rest of Analytics uses), not a commercial
   drillhole-modelling plugin -- see core/drillhole_3d.py for why.</p>
 
-<form method="get" class="inline-form" style="margin-bottom:12px;">
-  <label for="company">Company</label>
-  <select name="company" id="company" onchange="this.form.submit()">
-    <option value="">-- any / no company --</option>
-    {% for c in companies %}<option value="{{ c }}" {% if c == company %}selected{% endif %}>{{ c }}</option>{% endfor %}
-  </select>
-  <label for="project">Project</label>
-  <select name="project" id="project" onchange="this.form.submit()">
-    {% for p in projects %}<option value="{{ p }}" {% if p == project %}selected{% endif %}>{{ p }}</option>{% endfor %}
-  </select>
-  <br>
+<form method="get" id="dh-form" class="card dh-form">
+  <div class="dh-row">
+    <div class="field"><label for="company">Company</label>
+      <select name="company" id="company" onchange="this.form.submit()">
+        <option value="">-- any / no company --</option>
+        {% for c in companies %}<option value="{{ c }}" {% if c == company %}selected{% endif %}>{{ c }}</option>{% endfor %}
+      </select></div>
+    <div class="field"><label for="project">Project</label>
+      <select name="project" id="project" onchange="this.form.submit()">
+        {% for p in projects %}<option value="{{ p }}" {% if p == project %}selected{% endif %}>{{ p }}</option>{% endfor %}
+      </select></div>
+    <div class="field"><label for="color_by">Colour by</label>
+      <select name="color_by" id="color_by" onchange="this.form.submit()">
+        {% for choice in color_by_choices %}
+          <option value="{{ choice }}" {% if choice == color_by %}selected{% endif %}>
+            {{ {"grade": "Grade (g/m³)", "zone": "Zone (ore / overburden / saprock)"}.get(choice, "Lithology") }}
+          </option>
+        {% endfor %}
+      </select></div>
+  </div>
   {% if pits_in_project %}
-  <label>Pits <span class="muted">(select one or more; defaults to all of this project's pits)</span></label><br>
-  {% for pit_id in pits_in_project %}
-    <label style="margin-right:10px;display:inline-block;">
-      <input type="checkbox" name="pit" value="{{ pit_id }}" {% if pit_id in selected_pits %}checked{% endif %}>
-      {{ pit_id }}
-    </label>
-  {% endfor %}
-  <button type="submit" class="btn-small">Update</button>
-  {% endif %}
-  <br>
-  <label for="color_by">Colour by</label>
-  <select name="color_by" id="color_by" onchange="this.form.submit()">
-    {% for choice in color_by_choices %}
-      <option value="{{ choice }}" {% if choice == color_by %}selected{% endif %}>
-        {{ "Grade (g/m³)" if choice == "grade" else "Lithology" }}
-      </option>
+  <div class="dh-pits-head">
+    <strong>Pits</strong>
+    <span class="muted">(<span id="dh-count">{{ selected_pits|length }}</span> of {{ pits_in_project|length }} selected)</span>
+    <input type="search" id="dh-filter" placeholder="Filter pits…">
+    <button type="button" class="btn-small btn-secondary" id="dh-all">All</button>
+    <button type="button" class="btn-small btn-secondary" id="dh-none">None</button>
+    <button type="submit" class="btn-small">Update</button>
+  </div>
+  <div class="dh-pits">
+    {% for pit_id in pits_in_project %}
+      <label class="dh-pit"><input type="checkbox" name="pit" value="{{ pit_id }}"{% if pit_id in selected_pits %} checked{% endif %}> {{ pit_id }}</label>
     {% endfor %}
-  </select>
+  </div>
+  {% endif %}
 </form>
+<style>
+  .dh-form .dh-row { display:flex; flex-wrap:wrap; gap:12px; }
+  .dh-form .dh-row .field { flex:1 1 220px; min-width:0; }
+  .dh-pits-head { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:10px 0 6px; }
+  .dh-pits-head input[type=search] { width:180px; margin:0; }
+  .dh-pits { display:grid; grid-template-columns:repeat(auto-fill,minmax(105px,1fr)); gap:2px 8px; max-height:150px;
+             overflow-y:auto; border:1px solid var(--border); border-radius:6px; padding:6px 8px; }
+  .dh-pit { display:flex; align-items:center; gap:4px; font-weight:normal; margin:0; white-space:nowrap; }
+  .dh-pit input { width:auto; margin:0; }
+  .dh-kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; margin:12px 0; }
+  .dh-kpi { background:var(--card, #fff); border:1px solid var(--border); border-radius:8px; padding:10px 12px; }
+  .dh-kpi .v { font-size:1.3rem; font-weight:700; }
+  .dh-kpi .l { font-size:0.8rem; color:var(--muted); }
+  .dh-tools { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:6px; }
+  .dh-tools label { display:inline-flex; gap:6px; align-items:center; margin:0; font-weight:normal; }
+  .dh-tools input[type=range] { width:180px; margin:0; }
+</style>
+<script>
+(function () {
+  const boxes = () => Array.from(document.querySelectorAll('.dh-pit input'));
+  const count = () => { const c = document.getElementById('dh-count'); if (c) c.textContent = boxes().filter(b => b.checked).length; };
+  const vis = b => b.parentElement.style.display !== 'none';
+  const all = document.getElementById('dh-all'), none = document.getElementById('dh-none'), f = document.getElementById('dh-filter');
+  if (all) all.onclick = () => { boxes().filter(vis).forEach(b => b.checked = true); count(); };
+  if (none) none.onclick = () => { boxes().filter(vis).forEach(b => b.checked = false); count(); };
+  if (f) f.oninput = () => { const q = f.value.trim().toLowerCase();
+    boxes().forEach(b => b.parentElement.style.display = !q || b.value.toLowerCase().includes(q) ? '' : 'none'); };
+  boxes().forEach(b => b.addEventListener('change', count));
+})();
+</script>
 
 {% if truncated %}
   <div class="flash flash-error" style="margin-bottom:10px;">
     This project has {{ pits_in_project|length }} pits -- showing the first {{ pit_limit }} by default so this page
-    stays responsive (rendering all of them at once can freeze the tab). Check specific pits above and click
-    "Update" to see others instead.
+    stays responsive. Check specific pits above and click "Update" to see others instead.
   </div>
 {% endif %}
 {% if fragment %}
+  {% if kpis %}
+  <div class="dh-kpis">
+    <div class="dh-kpi"><div class="l">Pits shown</div><div class="v">{{ kpis.pits }}</div><div class="l">{{ kpis.intervals }} intervals</div></div>
+    <div class="dh-kpi"><div class="l">Metres logged</div><div class="v">{{ '%.1f'|format(kpis.metres) }} m</div>
+      <div class="l">{% if kpis.mean_depth is not none %}mean depth {{ '%.2f'|format(kpis.mean_depth) }} m{% endif %}</div></div>
+    <div class="dh-kpi"><div class="l">Assay coverage</div>
+      <div class="v">{{ kpis.assayed_pct if kpis.assayed_pct is not none else '–' }}%</div><div class="l">of logged metres</div></div>
+    <div class="dh-kpi"><div class="l">Weighted grade</div>
+      <div class="v">{{ '%.3f'|format(kpis.mean_grade) if kpis.mean_grade is not none else '–' }}</div><div class="l">g/m³, length-weighted</div></div>
+    <div class="dh-kpi"><div class="l">Ore zone</div><div class="v">{{ '%.1f'|format(kpis.ore_m) }} m</div>
+      <div class="l">{{ kpis.ore_pct if kpis.ore_pct is not none else '–' }}% of metres</div></div>
+    {% if kpis.best %}<div class="dh-kpi"><div class="l">Best interval</div><div class="v">{{ '%.3f'|format(kpis.best.grade) }}</div>
+      <div class="l">{{ kpis.best.pit }}, {{ kpis.best.from }}–{{ kpis.best.to }} m</div></div>{% endif %}
+  </div>
+  {% endif %}
   <script src="{{ url_for('static', filename='vendor/plotly.min.js') }}"></script>
-  <div class="card">{{ fragment | safe }}</div>
+  <div class="card">
+    <div class="dh-tools">
+      <label>Vertical exaggeration <input type="range" id="dh-ve" min="0.25" max="8" step="0.25" value="1">
+        <span id="dh-ve-val">1.00×</span> of the automatic setting</label>
+      <button type="button" class="btn-small btn-secondary" data-view="iso">3D</button>
+      <button type="button" class="btn-small btn-secondary" data-view="plan">Plan</button>
+      <button type="button" class="btn-small btn-secondary" data-view="ew">Section E–W</button>
+      <button type="button" class="btn-small btn-secondary" data-view="ns">Section N–S</button>
+      <a href="{{ url_for('drillhole_sections_page', project=project) }}" class="btn btn-small">Open cross-sections</a>
+    </div>
+    {{ fragment | safe }}
+  </div>
+  <script>
+  (function () {
+    const gd = document.getElementById('drillhole-3d-chart');
+    if (!gd) return;
+    const base = () => (gd.layout.meta || {}).z_ratio || gd.layout.scene.aspectratio.z;
+    const ve = document.getElementById('dh-ve');
+    ve.addEventListener('input', () => {
+      document.getElementById('dh-ve-val').textContent = Number(ve.value).toFixed(2) + '×';
+      const ar = Object.assign({}, gd.layout.scene.aspectratio, {z: base() * ve.value});
+      Plotly.relayout(gd, {'scene.aspectratio': ar});
+    });
+    const eyes = {iso: {x: 1.3, y: -1.3, z: 0.8}, plan: {x: 0, y: 0, z: 2.2}, ew: {x: 0, y: -2.2, z: 0.05}, ns: {x: 2.2, y: 0, z: 0.05}};
+    document.querySelectorAll('.dh-tools [data-view]').forEach(b => b.addEventListener('click', () =>
+      Plotly.relayout(gd, {'scene.camera': {eye: eyes[b.dataset.view],
+        up: b.dataset.view === 'plan' ? {x: 0, y: 1, z: 0} : {x: 0, y: 0, z: 1}}})));
+  })();
+  </script>
 {% else %}
   <p class="muted">No pits to plot yet -- select a project with at least one logged pit.</p>
 {% endif %}

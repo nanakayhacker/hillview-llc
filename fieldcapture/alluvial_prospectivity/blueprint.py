@@ -215,6 +215,12 @@ def run_start(pid):
         run = J().submit(p)
     except ValueError as e:
         flash(f'Cannot start: {e}', 'error'); return redirect(url_for('ap.data', pid=pid))
+    except Exception as e:  # noqa: BLE001 -- shown with its fix and logged, never a bare server error
+        import traceback
+        current_app.logger.error('Starting a run failed:\n%s', traceback.format_exc())
+        from .selftest import explain
+        flash(f'Cannot start the run: {explain(f"{type(e).__name__}: {e}")}', 'error')
+        return redirect(url_for('ap.data', pid=pid))
     flash('Model run queued.', 'success')
     return redirect(url_for('ap.run_page', pid=pid, rid=run['id']))
 
@@ -269,7 +275,7 @@ def _results(pid, rid):
 
 @lru_cache(maxsize=8)
 def _load_json(path, mtime):
-    return json.loads(Path(path).read_text())
+    return json.loads(Path(path).read_text(encoding='utf-8'))
 
 
 @bp.route('/p/<pid>/runs/<rid>/results.json')
@@ -302,7 +308,7 @@ def _query_arrays(path, mtime):
     maps = dict(np.load(w / 'final_maps.npz'))
     idx = np.load(w / 'grid_index.npz')
     cand = dict(np.load(w / 'candidate_maps.npz')) if (w / 'candidate_maps.npz').exists() else {}
-    meta = json.loads((w / 'stack_meta.json').read_text())
+    meta = json.loads((w / 'stack_meta.json').read_text(encoding='utf-8'))
     pos = -np.ones(meta['grid']['H'] * meta['grid']['W'], np.int64); pos[idx['cells']] = np.arange(len(idx['cells']))
     return maps, cand, meta, pos
 

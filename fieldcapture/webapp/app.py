@@ -38,7 +38,7 @@ from core.data_health import compute_project_data_health
 from core.pit_comparison import build_pit_comparison, build_pit_comparison_figure
 from core.dashboard import render_dashboard_fragments
 from core.drillhole_3d import COLOR_BY_CHOICES as DRILLHOLE_3D_COLOR_BY_CHOICES
-from core.drillhole_3d import build_drillhole_3d
+from core.drillhole_3d import build_drillhole_3d, drillhole_kpis
 from core.geomodel_3d import (
     BLOCK_MODEL_COLOR_BY_CHOICES,
     add_wireframe_to_figure,
@@ -130,7 +130,7 @@ DEFAULT_LAYERS_DIR = Path(__file__).resolve().parent.parent / "data" / "gis_laye
 # The 3D Drillhole page's own safe default -- see its route's own
 # comment on the real "whole tab freezes, nav becomes unclickable" bug
 # this guards against.
-DRILLHOLE_3D_DEFAULT_PIT_LIMIT = 15
+DRILLHOLE_3D_DEFAULT_PIT_LIMIT = 150
 # The 3D block-model page's own equivalent cap, same reasoning: a real
 # target can have hundreds of kriged blocks (each one its own 8-vertex/
 # 12-face cuboid), and rendering all of them into one WebGL scene the
@@ -978,6 +978,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             color_by = "lithology"
 
         fragment = None
+        kpis = None
         if selected_pits:
             import plotly.io as pio
 
@@ -993,14 +994,18 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                 # wireframe overlay is skipped. _import_error_message
                 # tells the two cases apart (see its own docstring).
                 flash(_import_error_message("The gempy 3D ore-zone wireframe", exc), "error")
-            fragment = pio.to_html(fig, include_plotlyjs=False, full_html=False, div_id="drillhole-3d-chart")
+            fragment = pio.to_html(fig, include_plotlyjs=False, full_html=False, div_id="drillhole-3d-chart",
+                                   config={"displaylogo": False, "responsive": True,
+                                           "toImageButtonOptions": {"format": "png", "scale": 2,
+                                                                    "filename": "drillholes_3d"}})
+            kpis = drillhole_kpis(repo, selected_pits)
 
         return render_template(
             "drillhole_3d.html",
             companies=companies, company=company,
             projects=projects, project=project,
             pits_in_project=pits_in_project, selected_pits=selected_pits,
-            fragment=fragment, truncated=truncated, pit_limit=DRILLHOLE_3D_DEFAULT_PIT_LIMIT,
+            fragment=fragment, truncated=truncated, pit_limit=DRILLHOLE_3D_DEFAULT_PIT_LIMIT, kpis=kpis,
             color_by=color_by, color_by_choices=DRILLHOLE_3D_COLOR_BY_CHOICES,
         )
 
@@ -2399,6 +2404,10 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             flash(shape_filter_error, "error")
 
         fragments = render_dashboard_fragments(repo, project, pit_ids) if project else []
+        from core.insights import analytics_kpis, render_insight_fragments
+
+        insight_fragments = render_insight_fragments(repo, project, pit_ids) if project else []
+        kpis = analytics_kpis(repo, project, pit_ids) if project else None
         period_rows = aggregate_by_period(repo, project, granularity, date_from, date_to, pit_ids) if project else []
         comparisons = compare_consecutive_periods(period_rows)
         current_comparisons = current_period_comparison(period_rows)
@@ -2440,6 +2449,7 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
         return render_template(
             "analytics.html",
             projects=[r["name"] for r in repo.list_projects()], project=project, fragments=fragments,
+            insight_fragments=insight_fragments, kpis=kpis,
             granularities=GRANULARITIES, granularity_labels=GRANULARITY_LABELS, granularity=granularity,
             period_rows=period_rows, comparisons=comparisons, current_comparisons=current_comparisons,
             metric_labels=METRIC_LABELS,
@@ -2579,9 +2589,14 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
     except ImportError:
         app.alluvial_prospectivity = False
 
+    from webapp import errors as _errors
     from webapp import mre_extra
 
+    _errors.register(app, Path(app.layers_dir).parent / "logs")
+
     mre_extra.register(app, repo, _import_error_message)
+    from webapp import gis_extra
+    gis_extra.register(app, repo, _current_project, _import_error_message)
     return app
 
 

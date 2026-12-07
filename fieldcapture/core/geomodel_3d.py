@@ -277,7 +277,7 @@ def add_wireframe_to_figure(fig, wireframe: OreZoneWireframe) -> None:
         return go.Mesh3d(
             x=[v[0] for v in vertices], y=[v[1] for v in vertices], z=[v[2] for v in vertices],
             i=[f[0] for f in faces], j=[f[1] for f in faces], k=[f[2] for f in faces],
-            name=name, color=color, opacity=0.45,
+            name=name, color=color, opacity=0.28, flatshading=True,
             hovertemplate=f"<b>{name}</b> (gempy implicit wireframe)<extra></extra>",
             showlegend=True,
         )

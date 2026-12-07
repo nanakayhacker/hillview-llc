@@ -178,7 +178,7 @@ def check(c: Client, synthetic: Path):
         assert need in names, need
     print('prospectivity run OK:', res['winner'], 'bundle files:', len(names))
 
-    for path in ('/', '/mre-targets', '/drillhole-3d', '/drillhole-sections'):
+    for path in ('/', '/mre-targets', '/drillhole-3d', '/drillhole-sections', '/analytics', '/gis', '/gis/viewer'):
         code = c.req(path)[0]
         assert code in (200, 302), (path, code)
 

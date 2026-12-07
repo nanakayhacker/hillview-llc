@@ -345,14 +345,14 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
                                       algo=x['cfg']['algo'] if x['cfg'] else None,
                                       ncomp=x['cfg']['ncomp'] if x['cfg'] else None, **x['metrics']) for x in res],
                    params=params, stage_times=R.times, xgboost_native=M.HAVE_XGB)
-    (work / 'results.json').write_text(json.dumps(_jsonable(results), indent=1))
+    (work / 'results.json').write_text(json.dumps(_jsonable(results), indent=1), encoding='utf-8')
 
     # ------------------------------------------------------------------ 9 outputs
     R.start('outputs')
     from .. import outputs
     out = outputs.generate(run_dir, d, results, maps, cand_maps, params, log=log, progress=R.emit)
     results['outputs'] = out
-    (work / 'results.json').write_text(json.dumps(_jsonable(results), indent=1))
+    (work / 'results.json').write_text(json.dumps(_jsonable(results), indent=1), encoding='utf-8')
     if params.get('write_report', True):
         from .. import report
         results['outputs']['reports'] = report.write(_jsonable(results), dict(id=run_id), run_dir / 'outputs', log=log)
@@ -364,7 +364,7 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
         f'{out["targets"]} priority targets; bundle {bz.name} ({bz.stat().st_size / 1e6:.1f} MB).')
     R.finish()
     results['stage_times'] = R.times
-    (work / 'results.json').write_text(json.dumps(_jsonable(results), indent=1))
+    (work / 'results.json').write_text(json.dumps(_jsonable(results), indent=1), encoding='utf-8')
     shutil.rmtree(map_dir, ignore_errors=True)
     return results
 

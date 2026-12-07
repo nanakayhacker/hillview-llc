@@ -152,7 +152,7 @@ class BlockEstimate:
     au_eq_grade_g_m3: float | None = None
 
 
-GisPurpose = Literal["boundary", "geology", "contour", "block", "imagery", "other"]
+GisPurpose = Literal["boundary", "geology", "contour", "streams", "structures", "block", "imagery", "other"]
 GisKind = Literal["vector", "raster"]
 
 

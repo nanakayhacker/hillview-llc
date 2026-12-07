@@ -117,6 +117,10 @@ def explain(message: str) -> str:
         return f'{message} -- {LONG_PATH_HINT}'
     if 'another proj installation' in low or 'proj.db' in low or 'gdal dll' in low:
         return f'{message} -- {FOREIGN_GIS_HINT}'
+    if 'permissionerror' in low or 'winerror 32' in low or 'winerror 5]' in low or 'access is denied' in low:
+        return (f'{message} -- Windows (usually an anti-virus scan or a cloud-sync folder such as OneDrive) briefly '
+                'locked a file FieldCapture was writing. Try again; if it keeps happening, exclude the FieldCapture '
+                'data folder (in your user folder, .fieldcapture) from the scan or keep it out of synced folders.')
     if 'dll load failed' in low:
         return (f'{message} -- A native library of the installation could not be loaded. Re-extract the '
                 'FieldCapture zip into a short folder such as C:\\FieldCapture and open Prospectivity > Guide > '

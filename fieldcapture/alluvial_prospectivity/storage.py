@@ -29,18 +29,53 @@ def slugify(name: str) -> str:
     return (s or 'project')[:40]
 
 
+# On Windows a file cannot be replaced while another thread has it open, nor opened while a replace onto it is in
+# progress, and anti-virus scanners briefly open every new file: os.replace and open then fail with PermissionError
+# (WinError 5 or 32). The run page reads run.json about once a second while the run thread rewrites it, so without
+# this the page failed with "Internal Server Error". Reads and writes therefore share one lock and retry briefly.
+_RETRY_DELAYS = (0.02, 0.05, 0.1, 0.2, 0.3, 0.5, 0.8, 1.0, 1.5)
+
+
+def _retry(fn):
+    for delay in _RETRY_DELAYS:
+        try:
+            return fn()
+        except PermissionError:
+            time.sleep(delay)
+    return fn()
+
+
 def write_json(path: Path, obj):
     path = Path(path)
-    tmp = path.with_suffix(path.suffix + '.tmp')
-    tmp.write_text(json.dumps(obj, indent=1, default=str))
-    os.replace(tmp, path)
+    data = json.dumps(obj, indent=1, default=str)
+    tmp = path.with_suffix(path.suffix + f'.{os.getpid()}.{threading.get_ident()}.tmp')
+    with _LOCK:
+        _retry(lambda: tmp.write_text(data, encoding='utf-8'))
+        try:
+            _retry(lambda: os.replace(tmp, path))
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
 
 
 def read_json(path: Path, default=None):
-    try:
-        return json.loads(Path(path).read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
-        return default
+    path = Path(path)
+    for attempt in range(3):
+        try:
+            with _LOCK:
+                text = _retry(lambda: path.read_text(encoding='utf-8'))
+            return json.loads(text)
+        except FileNotFoundError:
+            return default
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            # a half-written file from an older version or a crash: try again, then give up quietly
+            if attempt == 2:
+                return default
+            time.sleep(0.1)
+    return default
 
 
 class Store:

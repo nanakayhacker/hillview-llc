@@ -47,6 +47,8 @@
         <option value="boundary">Property boundary</option>
         <option value="geology">Regional geology</option>
         <option value="contour">Contour lines</option>
+        <option value="streams">Streams / drainage</option>
+        <option value="structures">Faults / structures</option>
         <option value="block">Alluvial block polygon</option>
         <option value="imagery">Imagery (raster)</option>
         <option value="other">Other</option>
@@ -83,6 +85,13 @@
   {% else %}
   <p class="muted">No layers uploaded yet.</p>
   {% endif %}
+</div>
+
+<div class="card">
+  <h3>Interactive 2D / 3D viewer</h3>
+  <p class="muted">Pan, zoom and rotate every uploaded layer with the pits: a 2D plan, and a 3D terrain built from
+    the contour layer with the geology draped on it, streams and structures on the surface, and pits by grade.</p>
+  <a class="btn btn-small" href="{{ url_for('gis_viewer', project=project) }}">Open the 2D / 3D viewer</a>
 </div>
 
 <div class="card">

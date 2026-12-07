@@ -59,7 +59,7 @@ def _hex(c):
 
 def _csv(path, rows, cols=None):
     if not rows:
-        Path(path).write_text(''); return
+        Path(path).write_text('', encoding='utf-8'); return
     cols = cols or list(rows[0])
     with open(path, 'w', newline='', encoding='utf-8') as fh:
         w = csv.DictWriter(fh, fieldnames=cols, extrasaction='ignore'); w.writeheader()
@@ -226,8 +226,8 @@ def generate(run_dir, d, results, maps, cand_maps, params, log=print, progress=N
     _csv(T / 'importance.csv', dg.get('importance', {}).get('rows', []))
     _csv(T / 'wofe_weights.csv', dg.get('wofe_table', []))
     _csv(T / 'contact_buffers.csv', dg.get('contact_buffers', []))
-    (T / 'model_configs.json').write_text(json.dumps(results['finals'], indent=1, default=str))
-    (T / 'statistics.json').write_text(json.dumps(dict(selection=results['stats'], pr_auc=results['stats_pr']), indent=1, default=str))
+    (T / 'model_configs.json').write_text(json.dumps(results['finals'], indent=1, default=str), encoding='utf-8')
+    (T / 'statistics.json').write_text(json.dumps(dict(selection=results['stats'], pr_auc=results['stats_pr']), indent=1, default=str), encoding='utf-8')
     prog(.55)
 
     # ------------------------------------------------------------------ maps (PNG)
@@ -316,7 +316,7 @@ def web_layers(web, d, maps, tg, tc, bg, cg, results):
         g = gdf.to_crs(4326)
         if g.geom_type.iloc[0] != 'Point':
             g['geometry'] = g.geometry.simplify(0.00003, preserve_topology=True)
-        (V / f'{key}.geojson').write_text(g.to_json(drop_id=True))
+        (V / f'{key}.geojson').write_text(g.to_json(drop_id=True), encoding='utf-8')
         man['vectors'].append(dict(key=key, title=title, url=f'vectors/{key}.geojson', style=style, group=group, popup=popup))
     add_vec('priority_targets', 'Priority targets', tg, dict(color='#000', weight=2, fillOpacity=0), 'Result',
             ['TGT_ID', 'RANK', 'AREA_HA', 'MEAN_P', 'MAX_P', 'UNC', 'TESTED', 'N_POS', 'DIST_SAMP'])
@@ -337,7 +337,7 @@ def web_layers(web, d, maps, tg, tc, bg, cg, results):
                 'Inputs', [])
     # grid lookup for click queries (row/col -> values) is served by the blueprint from final_maps.npz
     man['grid'] = dict(x0=d.transform.c, y1=d.transform.f, cell=d.cell, H=d.H, W=d.W, epsg=d.epsg)
-    (web / 'layers.json').write_text(json.dumps(man, indent=1))
+    (web / 'layers.json').write_text(json.dumps(man, indent=1), encoding='utf-8')
     return man
 
 

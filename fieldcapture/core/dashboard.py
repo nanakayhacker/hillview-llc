@@ -537,7 +537,11 @@ def render_dashboard_fragments(repo: Repository, project: str, pit_ids: list[str
         build_secondary_analyte_correlation(repo, project, analyte, pit_ids)
         for analyte in repo.list_project_analytes(project)
     ]
+    from core.insights import polish
+
+    config = {"displaylogo": False, "responsive": True, "toImageButtonOptions": {"format": "png", "scale": 2}}
     return [
-        pio.to_html(fig, include_plotlyjs=False, full_html=False, div_id=f"chart-{i}")
+        pio.to_html(polish(fig, project), include_plotlyjs=False, full_html=False, div_id=f"chart-{i}",
+                    config=config)
         for i, fig in enumerate(figures)
     ]
