@@ -178,6 +178,22 @@ def check(c: Client, synthetic: Path):
         assert need in names, need
     print('prospectivity run OK:', res['winner'], 'bundle files:', len(names))
 
+    # Re-running: a second run beside the finished one (its summary still empty) must not break the runs list --
+    # this used to fail with "UndefinedError: 'dict object' has no attribute 'pr_auc'".
+    code, loc2, _ = c.req(f'/alluvial-prospectivity/p/{pid}/run', data={})
+    assert '/runs/' in loc2, f'second run was not started: {loc2}'
+    rid2 = loc2.rstrip('/').split('/runs/')[1]
+    code, _, body = c.req(f'/alluvial-prospectivity/p/{pid}/runs')
+    assert code == 200 and rid in body.decode('utf-8', 'replace') and rid2 in body.decode('utf-8', 'replace'), code
+    c.req(f'/alluvial-prospectivity/p/{pid}/runs/{rid2}/cancel', data={})
+    t0 = time.time()
+    while time.time() - t0 < 300:
+        if c.json(f'/alluvial-prospectivity/p/{pid}/runs/{rid2}/status')['status'] not in ('queued', 'running'):
+            break
+        time.sleep(3)
+    assert c.req(f'/alluvial-prospectivity/p/{pid}/runs')[0] == 200
+    print('second run started, listed and cancelled; runs page OK')
+
     for path in ('/', '/mre-targets', '/drillhole-3d', '/drillhole-sections', '/analytics', '/gis', '/gis/viewer'):
         code = c.req(path)[0]
         assert code in (200, 302), (path, code)

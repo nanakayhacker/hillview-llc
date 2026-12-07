@@ -15,8 +15,8 @@
     <tr><th>Run</th><th>Status</th><th>Winner</th><th>PR-AUC</th><th>ROC-AUC</th><th>Capture@10%</th><th>Targets</th><th>Minutes</th><th></th></tr>
     {% for r in runs %}{% set s = r.summary or {} %}
     <tr><td><a href="{{ url_for('ap.run_page', pid=p.id, rid=r.id) }}">{{ r.id }}</a><br><span class="muted ap-small">{{ r.created }} &middot; {{ r.preset or 'Custom' }}</span></td>
-      <td><span class="badge {{ {'done': 'badge-complete', 'failed': 'badge-down', 'running': 'badge-open', 'queued': 'badge-open'}.get(r.status, 'badge-locked') }}">{{ r.status }}</span>
-        {% if r.status == 'running' %}<br><span class="ap-small">{{ (100 * r.progress)|round|int }}% {{ r.stage }}</span>{% endif %}</td>
+      <td><span class="badge {{ {'done': 'badge-complete', 'failed': 'badge-down', 'interrupted': 'badge-down', 'running': 'badge-open', 'queued': 'badge-open'}.get(r.status, 'badge-locked') }}">{{ r.status }}</span>
+        {% if r.status == 'running' %}<br><span class="ap-small">{{ (100 * (r.progress or 0))|round|int }}% {{ r.stage or "" }}</span>{% endif %}</td>
       <td>{{ s.winner_label or '-' }}{% if s.algorithm %}<br><span class="muted ap-small">{{ s.algorithm }}</span>{% endif %}</td>
       <td>{{ s.pr_auc|ap_num }}</td><td>{{ s.roc_auc|ap_num }}</td><td>{{ s.capture10|ap_num(2) }}</td><td>{{ s.targets if s.targets is not none else '-' }}</td>
       <td>{{ s.minutes or '-' }}</td>

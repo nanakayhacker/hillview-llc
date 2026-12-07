@@ -121,9 +121,20 @@ def init_app(app, data_dir: str | Path | None = None, inject_nav: bool = True, m
         return dict(ap_base='base.html' if host_has_base else 'ap/standalone_base.html', ap_vendor=vendor,
                     ap_module=MODULE_NAME, ap_version=__version__)
 
+    from jinja2 import Undefined
+
+    # A run that is queued, running, failed, cancelled or interrupted (the app was closed mid-run) has no summary
+    # yet, so its PR-AUC, ROC-AUC... are Jinja "Undefined". float(Undefined) raises UndefinedError, which made the
+    # whole runs page a server error as soon as one such run was listed. Missing values show as "-" instead.
+    def _missing(v):
+        return v is None or isinstance(v, Undefined)
+
     @app.template_filter('ap_size')
     def _size(n):
-        n = float(n or 0)
+        try:
+            n = 0.0 if _missing(n) else float(n)
+        except (TypeError, ValueError):
+            return '-'
         for u in ('B', 'KB', 'MB', 'GB'):
             if n < 1024 or u == 'GB':
                 return f'{n:.0f} {u}' if u == 'B' else f'{n:.1f} {u}'
@@ -131,10 +142,13 @@ def init_app(app, data_dir: str | Path | None = None, inject_nav: bool = True, m
 
     @app.template_filter('ap_num')
     def _num(v, nd=3):
+        if _missing(v):
+            return '-'
         try:
-            return '-' if v is None else f'{float(v):.{nd}f}'
+            x = float(v)
         except (TypeError, ValueError):
             return str(v)
+        return '-' if x != x else f'{x:.{nd}f}'  # NaN (e.g. a metric with one class in a fold) reads as "-"
     return app
 
 
