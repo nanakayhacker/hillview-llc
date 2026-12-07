@@ -23,6 +23,7 @@ on:
       - "fieldcapture/core/**"
       - "fieldcapture/db/**"
       - "fieldcapture/webapp/**"
+      - "fieldcapture/alluvial_prospectivity/**"
       - "fieldcapture/requirements.txt"
       - "amop/alluvial_mcp/core/grade.py"
       - ".github/workflows/windows-build.yml"
@@ -32,6 +33,7 @@ on:
       - "fieldcapture/core/**"
       - "fieldcapture/db/**"
       - "fieldcapture/webapp/**"
+      - "fieldcapture/alluvial_prospectivity/**"
       - "fieldcapture/requirements.txt"
       - "amop/alluvial_mcp/core/grade.py"
       - ".github/workflows/windows-build.yml"
@@ -91,6 +93,13 @@ jobs:
       # produced on a real machine instead of asked to be run on theirs.
       - name: Build the distributable app
         run: pyinstaller desktop/launcher.spec --noconfirm --distpath desktop/dist --workpath desktop/build
+
+      # Runs a complete Alluvial Prospectivity job (every algorithm family, report and bundle) inside the built
+      # app after moving it into a folder whose _internal path is over 200 characters long and pointing
+      # GDAL_DATA/PROJ_LIB/PROJ_DATA at a broken foreign PROJ installation -- the two conditions that made
+      # rasterio fail to load on users' computers. Also opens the MRE, variography and section pages.
+      - name: Full prospectivity run inside the built app, from a deep folder
+        run: python desktop/frozen_e2e.py desktop/dist/FieldCapture
 
       - name: Upload the Windows app bundle
         uses: actions/upload-artifact@v4

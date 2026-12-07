@@ -1,0 +1,33 @@
+{% extends ap_base %}
+{% block title %}Alluvial Prospectivity Mapping: installation check{% endblock %}
+{% block content %}
+{% set p = None %}{% set r = None %}
+{% include "ap/_head.html" %}
+<div class="ap-wide">
+<h1>Installation check</h1>
+<div class="card">
+  <p><b>Result:</b> {% if res.ok %}<span class="ap-ok">ready -- every required library loads and every algorithm fits</span>{% else %}<span class="ap-bad">not ready -- see the failed checks below</span>{% endif %}</p>
+  {% set st = res.startup %}
+  <table class="ap-compact">
+    <tr><th>Packaged application</th><td>{{ 'yes' if st.frozen else 'no (running from source)' }}</td></tr>
+    {% if st.install_dir %}<tr><th>Install folder</th><td>{{ st.install_dir }} ({{ st.install_dir|length }} characters)</td></tr>{% endif %}
+    {% if st.redirected_to %}<tr><th>Deep folder handled</th><td>Libraries are loaded through the short path {{ st.redirected_to }}, because the install folder is too deep for Windows to load every library from it directly.</td></tr>{% endif %}
+    {% if st.redirect_error %}<tr><th>Deep folder</th><td class="ap-bad">{{ st.redirect_error }}. Move the FieldCapture folder to a short location such as C:\FieldCapture.</td></tr>{% endif %}
+    {% if st.removed_env %}<tr><th>Ignored settings from another GIS installation</th><td>{% for k, v in st.removed_env.items() %}{{ k }}={{ v }}<br>{% endfor %}</td></tr>{% endif %}
+    {% if st.removed_from_path %}<tr><th>Ignored PATH folders holding another GDAL/PROJ</th><td>{% for v in st.removed_from_path %}{{ v }}<br>{% endfor %}</td></tr>{% endif %}
+  </table>
+</div>
+<div class="card"><h2>Checks</h2>
+<table class="ap-compact">
+<tr><th>Check</th><th>Result</th><th>Detail</th><th>Seconds</th></tr>
+{% for name, c in res.checks.items() %}
+<tr><td>{{ name }}{% if c.optional %} (optional){% endif %}</td>
+<td>{% if c.ok %}<span class="ap-ok">OK</span>{% else %}<span class="ap-bad">FAILED</span>{% endif %}</td>
+<td>{% if c.detail is mapping %}{% for k, v in c.detail.items() %}{{ k }}: {{ v }}<br>{% endfor %}{% else %}{{ c.detail }}{% endif %}</td>
+<td>{{ c.seconds }}</td></tr>
+{% endfor %}
+</table>
+<p><a href="{{ url_for('ap.selftest_json') }}">Same result as JSON</a></p>
+</div>
+</div>
+{% endblock %}

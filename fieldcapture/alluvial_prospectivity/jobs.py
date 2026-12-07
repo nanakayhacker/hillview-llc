@@ -22,6 +22,10 @@ class JobManager:
         chk = ingest.check_project(proj)
         if not chk['ready']:
             raise ValueError('; '.join(chk['errors']))
+        from . import selftest
+        problems = selftest.preflight()
+        if problems:
+            raise ValueError('the installation is not ready -- ' + ' | '.join(problems))
         run = self.store.new_run(proj)
         ev = threading.Event()
         with self.lock:
@@ -78,8 +82,12 @@ class JobManager:
             self.store.update_run(pid, rid, status='cancelled', stage='Cancelled', finished=time.strftime('%Y-%m-%d %H:%M:%S'))
             log('Cancelled by the user.')
         except Exception as e:
+            from .selftest import explain
             log('ERROR: ' + ''.join(traceback.format_exception(e)))
-            self.store.update_run(pid, rid, status='failed', stage='Failed', error=f'{type(e).__name__}: {e}',
+            msg = explain(f'{type(e).__name__}: {e}')
+            if msg != f'{type(e).__name__}: {e}':
+                log('HOW TO FIX: ' + msg.split(' -- ', 1)[1])
+            self.store.update_run(pid, rid, status='failed', stage='Failed', error=msg,
                                   finished=time.strftime('%Y-%m-%d %H:%M:%S'))
         finally:
             logf.close()

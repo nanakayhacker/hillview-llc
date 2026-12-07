@@ -100,3 +100,4 @@ button[disabled] { opacity: .5; cursor: not-allowed; }
 .leaflet-control-layers-toggle { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232a6f4f' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M12 3 2 8l10 5 10-5-10-5z'/%3E%3Cpath d='m2 13 10 5 10-5'/%3E%3Cpath d='m2 17.5 10 5 10-5'/%3E%3C/svg%3E") !important;
   background-size: 24px 24px !important; background-repeat: no-repeat; background-position: center; }
 .ap-upload button, .ap-row button, .ap-row .btn { white-space: nowrap; display: inline-flex; gap: 5px; align-items: center; }
+.ap-ok { color: #1f7a3a; font-weight: 600; } .ap-bad { color: #b42318; font-weight: 600; }

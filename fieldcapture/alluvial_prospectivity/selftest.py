@@ -102,6 +102,78 @@ def _optimisers():
             for name in O.OPTIMISERS}
 
 
+LONG_PATH_HINT = ('Windows could not load one of the geospatial libraries because a file path is longer than 260 '
+                  'characters. Move the FieldCapture folder to a short location such as C:\\FieldCapture and start it '
+                  'again.')
+FOREIGN_GIS_HINT = ('Another GDAL/PROJ installation (QGIS, OSGeo4W, ArcGIS or conda) is interfering. Start FieldCapture '
+                    'from its own folder, not from a QGIS/OSGeo4W shell, and close any console that sets GDAL_DATA, '
+                    'PROJ_LIB or PROJ_DATA.')
+
+
+def explain(message: str) -> str:
+    """Adds the practical fix to the error messages users actually see on Windows."""
+    low = message.lower()
+    if 'filename or extension is too long' in low or 'winerror 206' in low:
+        return f'{message} -- {LONG_PATH_HINT}'
+    if 'another proj installation' in low or 'proj.db' in low or 'gdal dll' in low:
+        return f'{message} -- {FOREIGN_GIS_HINT}'
+    if 'dll load failed' in low:
+        return (f'{message} -- A native library of the installation could not be loaded. Re-extract the '
+                'FieldCapture zip into a short folder such as C:\\FieldCapture and open Prospectivity > Guide > '
+                '"Check installation" to see which component is affected.')
+    return message
+
+
+def startup_info() -> dict:
+    """Install-folder facts and what desktop/rthook_windows_paths.py changed at start-up (frozen Windows app)."""
+    import json
+    import os
+    import sys
+    info = dict(frozen=bool(getattr(sys, 'frozen', False)), platform=sys.platform,
+                bundle_dir=getattr(sys, '_MEIPASS', None))
+    try:
+        info.update(json.loads(os.environ.get('FIELDCAPTURE_STARTUP_FIXES') or '{}'))
+    except ValueError:
+        pass
+    return info
+
+
+_PREFLIGHT_OK = False
+
+
+def _preflight_gis():
+    import numpy as np
+    import pyogrio  # noqa: F401
+    import rasterio
+    import rasterio.warp  # noqa: F401
+    from pyproj import CRS, Transformer
+    CRS.from_epsg(32621)
+    x, y = Transformer.from_crs(32621, 4326, always_xy=True).transform(300000, 700000)
+    if not np.isfinite([x, y]).all():
+        raise RuntimeError('PROJ returned no coordinates for a test reprojection')
+    with rasterio.Env():
+        pass
+
+
+def preflight() -> list[str]:
+    """Fast check, made before a run is queued, that the native geospatial and machine-learning libraries load.
+    Returns readable problems (empty when ready); the first successful check is remembered for the session."""
+    global _PREFLIGHT_OK
+    if _PREFLIGHT_OK:
+        return []
+    problems = []
+    for label, fn in (('Geospatial libraries (GDAL, PROJ, rasterio, pyogrio)', _preflight_gis),
+                      ('Machine-learning libraries (scikit-learn, SciPy)',
+                       lambda: [importlib.import_module(m) for m in ('scipy.ndimage', 'sklearn.ensemble',
+                                                                       'sklearn.neural_network')])):
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001 -- each failure is reported with its fix
+            problems.append(f'{label}: ' + explain(f'{type(e).__name__}: {e}'))
+    _PREFLIGHT_OK = not problems
+    return problems
+
+
 def run() -> dict:
     checks = {}
     for lib in LIBRARIES:
@@ -114,5 +186,8 @@ def run() -> dict:
     checks['Report writers'] = _check(_reports)
     checks['All algorithms fit'] = _check(_algorithms)
     checks['All optimisers run'] = _check(_optimisers)
+    for c in checks.values():
+        if not c['ok']:
+            c['detail'] = explain(c['detail'])
     ok = all(c['ok'] for c in checks.values() if not c.get('optional'))
-    return dict(ok=ok, checks=checks)
+    return dict(ok=ok, checks=checks, startup=startup_info())

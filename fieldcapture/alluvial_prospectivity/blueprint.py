@@ -401,6 +401,12 @@ def guide():
                            FEATURE_DOC=FEATURE_DOC)
 
 
+@bp.route('/selftest')
+def selftest_page():
+    from . import selftest
+    return render_template('ap/selftest.html', res=selftest.run(), page='guide')
+
+
 @bp.route('/selftest.json')
 def selftest_json():
     from . import selftest

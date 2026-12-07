@@ -177,7 +177,9 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    # Runs first, before PyInstaller's own runtime hooks: makes a deep install folder and another GDAL/PROJ
+    # installation on the computer harmless (see the hook's docstring).
+    runtime_hooks=[os.path.join(SPECPATH, "rthook_windows_paths.py")],  # noqa: F821
     excludes=[],
     noarchive=False,
 )
