@@ -258,7 +258,7 @@ class MreTargetBlock:
     tonnage_t: float
     resource_oz: float
     classification: MreClassification
-    block_size_m: float = 20.0  # usually BLOCK_SIZE_M; finer where sub-blocked, see core/mre_geospatial.py
+    block_size_m: float = 20.0  # plan size of every block (no sub-blocking), see core/block_model.py
     # Real vertical reference level (metres) of the block's own TOP face
     # -- see core/mre_geospatial.py's own `estimate_target` docstring for
     # how this is honestly derived (the gempy top-of-ore wireframe where
@@ -278,6 +278,20 @@ class MreTargetBlock:
     # core/mre_geospatial.py's own docstring on why.
     secondary_grades_g_m3: dict[str, float] = field(default_factory=dict)
     au_eq_grade_g_m3: float | None = None
+    # Regular 3D block model (core/block_model.py): every block is block_size_m x block_size_m in plan and
+    # thickness_m high, block_top_rl is the RL of its top face, depth_m the depth of its centre below the ground
+    # surface. The kriging-quality fields are None for rows stored by the earlier 2D estimator.
+    depth_m: float | None = None
+    n_holes: int | None = None
+    slope_of_regression: float | None = None
+    kriging_efficiency: float | None = None
+    avg_distance_m: float | None = None
+    estimation_pass: int | None = None
+
+    @property
+    def block_z_rl(self) -> float:
+        """RL of the block centre."""
+        return self.block_top_rl - self.thickness_m / 2.0
 
 
 @dataclass(frozen=True)

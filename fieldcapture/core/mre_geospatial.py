@@ -95,26 +95,9 @@ MAX_SEARCH_RADIUS_M_RANGE: tuple[float, float] = (5.0, 200.0)
 GA_POPULATION_SIZE_RANGE: tuple[int, int] = (10, 500)
 GA_GENERATIONS_RANGE: tuple[int, int] = (10, 500)
 
-# Item 6 of the gempy-based 3D drillhole overhaul: sub-blocking. Real
-# implicit-modelling-driven sub-celling (Leapfrog/Datamine's own real
-# feature, under those names) refines a block model's own fixed grid
-# wherever the modelled geological surface has enough real LOCAL
-# RELIEF under one parent block that a single flat 20x20m block would
-# poorly represent the real 3D shape of the unconformity there -- e.g.
-# a channel margin or a locally incised bedrock low. `SUB_BLOCK_SIZE_M`
-# must evenly divide `BLOCK_SIZE_M` (checked at import time below) so
-# every parent block's own footprint is covered exactly by a whole
-# number of sub-blocks, with no gap and no overlap.
-SUB_BLOCK_SIZE_M = 5.0
-assert BLOCK_SIZE_M % SUB_BLOCK_SIZE_M == 0, "SUB_BLOCK_SIZE_M must evenly divide BLOCK_SIZE_M"
-# A real, named threshold: the gempy top-of-ore wireframe's own z-range
-# across one parent block's footprint must exceed this many metres
-# before that block is judged "straddled" by real relief worth sub-
-# blocking for -- a round number clearly smaller than this project's
-# own real ore-zone thicknesses (typically several metres, see
-# core/mre_geospatial.py's own compositing/intercept logic), so routine
-# kriging noise in a near-flat wireframe never triggers sub-blocking.
-SUB_BLOCK_RELIEF_THRESHOLD_M = 1.0
+# The block model is regular: every block is BLOCK_SIZE_M (or the target's own block_size_m) square in plan and
+# EstimationSettings.block_height_m high. There is no sub-blocking (see core/block_model.py).
+DEFAULT_BLOCK_HEIGHT_M = 1.0
 
 # The correct gram-per-troy-ounce constant -- core/mre.py's own
 # corrected value (see docs/DATA_ISSUES.md), reused verbatim rather
@@ -407,59 +390,49 @@ def classify_block(n_samples_used: int, kriging_variance: float, sill: float, th
     return "Inferred"
 
 
-def _top_ore_relief_m(wireframe: OreZoneWireframe, bx: float, by: float, half: float) -> float | None:
-    """The gempy top-of-ore wireframe's own real z-range (max - min)
-    across one block's own footprint (`bx`/`by` +/- `half`), from
-    whichever of the wireframe's own real vertices fall inside it --
-    `None` if too few of the wireframe's own vertices land in this
-    footprint to judge real relief from (never guessed)."""
-    zs = [v[2] for v in wireframe.top_ore_vertices if (bx - half) <= v[0] <= (bx + half) and (by - half) <= v[1] <= (by + half)]
-    if len(zs) < 3:
-        return None
-    return max(zs) - min(zs)
-
-
-def _expand_block_centers_with_subblocking(
-    centers: list[tuple[float, float]],
-    wireframe: OreZoneWireframe | None,
-    block_size_m: float = BLOCK_SIZE_M,
-    sub_block_size_m: float = SUB_BLOCK_SIZE_M,
-    relief_threshold_m: float = SUB_BLOCK_RELIEF_THRESHOLD_M,
-) -> list[tuple[float, float, float]]:
-    """Each parent block centre becomes one `(x, y, block_size_m)`
-    triple -- UNLESS a real gempy wireframe is available and that
-    parent block's own footprint shows real top-of-ore relief past
-    `relief_threshold_m` (see `_top_ore_relief_m`), in which case it is
-    replaced by an `n x n` grid of `(x, y, sub_block_size_m)` triples
-    covering the exact same footprint, `n = block_size_m /
-    sub_block_size_m`. With `wireframe=None` (gempy unavailable, or not
-    enough real data to fit one -- see `core/geomodel_3d.py`), this is
-    a pure no-op: every block stays its plain `block_size_m`, exactly
-    today's existing behaviour, by construction rather than by a
-    separate code path that could silently drift from it."""
-    half = block_size_m / 2.0
-    n_per_axis = int(round(block_size_m / sub_block_size_m))
-    out: list[tuple[float, float, float]] = []
-    for bx, by in centers:
-        relief = _top_ore_relief_m(wireframe, bx, by, half) if wireframe is not None else None
-        if relief is None or relief <= relief_threshold_m:
-            out.append((bx, by, block_size_m))
-            continue
-        origin_x, origin_y = bx - half, by - half
-        for ix in range(n_per_axis):
-            for iy in range(n_per_axis):
-                sx = origin_x + sub_block_size_m * (ix + 0.5)
-                sy = origin_y + sub_block_size_m * (iy + 0.5)
-                out.append((sx, sy, sub_block_size_m))
-    return out
-
-
 @dataclass(frozen=True)
 class TargetEstimationResult:
-    variogram: VariogramModel
+    variogram: VariogramModel          # summary of the 3D model, stored in mre_targets' variogram columns
     blocks: list[MreTargetBlock]
     n_samples: int
     n_pits: int
+    model3d: dict | None = None        # core.variography.Variogram3D.to_dict()
+    run_info: dict | None = None       # settings, statistics and validation of this run
+
+
+def target_composites(repo, target, boundary_layer: GisLayer, layers_dir, flatten: str = "surface"):
+    """(pits, Sample3D composites, core.variography.CompositeSet) of a target -- the data the live variography
+    page and the estimate both use."""
+    from core.variography import composites_from_samples
+
+    pits = pits_in_boundary(repo, target.project, boundary_layer, layers_dir)
+    samples = samples_from_pits(repo, pits)
+    comps = composites_from_samples(samples, {p.pit_id: p.rl for p in pits}, flatten)
+    return pits, samples, comps
+
+
+def pit_domains(repo, pits: list[PitHeader]):
+    """Top and base (vertical depth below collar) of each pit's significant intercepts -- the mineralised domain
+    the block model is built in (core/block_model.py)."""
+    from core.block_model import PitDomain
+
+    out = []
+    for p in pits:
+        ics = repo.get_intercepts(p.pit_id)
+        if not ics:
+            continue
+        f = abs(math.sin(math.radians(p.dip_deg))) or 1.0
+        out.append(PitDomain(x=p.easting, y=p.northing, collar_rl=p.rl,
+                             top_depth=min(ic.from_m for ic in ics) * f, base_depth=max(ic.to_m for ic in ics) * f))
+    return out
+
+
+def _summary_variogram(model) -> VariogramModel:
+    from core.geostatistics import VariogramModel
+
+    s = model.main
+    return VariogramModel(model=s.type, nugget=model.nugget, sill=model.total_sill, range_m=s.major,
+                          anisotropy_ratio=(s.semi / s.major) if s.major else 1.0, azimuth_deg=model.azimuth)
 
 
 def estimate_target(
@@ -470,63 +443,39 @@ def estimate_target(
     ga_config: GAFitConfig | None = None,
     secondary_analytes: list[str] | None = None,
     factors: list[MetalEquivalentFactor] | None = None,
+    settings=None,
+    variogram=None,
+    progress=None,
 ) -> TargetEstimationResult:
-    """Runs the full geospatially-constrained estimation for one
-    target: point-in-polygon pit filtering -> enriched interval samples
-    -> GA variogram fit -> block grid -> ordinary kriging ->
-    dilution/specific-gravity -> indicative classification. Raises
-    GisError (never silently returns an empty/fabricated result) if
-    there is not enough real data to estimate from.
+    """Builds the target's regular 3D block model: pits inside the boundary -> composites of their significant
+    intercepts -> variogram -> mineralised domain -> block ordinary kriging -> dilution, specific gravity and
+    indicative classification. No sub-blocking. Raises GisError (never returns a fabricated result) when there
+    is not enough data.
 
-    `model_name`/`block_size_m`/`max_radius_m`/`ga_config` default to
-    the TARGET's OWN stored input settings (`variogram_model_choice`,
-    `block_size_m`, `max_search_radius_m`, `ga_population_size`/
-    `ga_generations`) -- the geologist's own editable parameters, per
-    the user's explicit request to edit these before each build -- so a
-    caller that passes nothing gets exactly what the target's own
-    "Edit parameters" form last set (or the documented defaults, for a
-    target created before this was editable).
+    Variogram: `variogram` if given (a core.variography.Variogram3D), else the model saved on the live
+    variography page (settings "variogram", unless switched off there), else an automatic fit
+    (core.variography.auto_fit) with the target's own model type. `ga_config` is accepted for backward
+    compatibility only; the automatic fit is a deterministic least-squares fit.
 
-    Each block also gets a real `block_top_rl` (see `MreTargetBlock`'s
-    own docstring), for the real 3D block-model "buildup" view
-    (`core.geomodel_3d.build_block_model_figure`): sampled from the
-    real gempy top-of-ore wireframe (`core.geomodel_3d.
-    sample_wireframe_top_rl`) wherever that wireframe's own real
-    triangulated surface covers this block's footprint; otherwise
-    falling back to this block's own nearby pit COLLARS' real logged
-    RL (ground level), inverse-distance weighted the same way
-    `thickness_m` already is, just below. That fallback is a real,
-    named simplification, not a silent one: it places a
-    wireframe-uncovered block at real ground level rather than
-    attempting to also guess how much overburden sits above its ore
-    there, since this project's own field logs show that overburden
-    depth varies pit to pit too much for one assumed figure to be
-    honest, whereas a pit's own collar RL is never invented. A block
-    with neither a wireframe sample nor any pit collar within
-    `max_radius_m` gets no honest elevation at all and is skipped, the
-    same as a block with no kriging estimate or no IDW thickness just
-    below.
+    Estimation settings (block height, flattening, search and classification): `settings` if given, else those
+    saved on the target (settings "estimation"), else core.block_model.EstimationSettings defaults.
 
-    `secondary_analytes`/`factors` (Feature 1, additive/optional): each
-    named analyte's secondary grade is distance-weighted (IDW, same
-    `max_radius_m`/power as the thickness/collar-RL IDW just above)
-    from the SAME samples used for Au's own kriging here -- not
-    independently kriged per analyte, a real, documented simplification
-    (an independent GA-fit + kriging run per analyte would multiply
-    this already-slow estimation's runtime and failure modes). With
-    neither supplied (every existing call site), every block's own
-    `secondary_grades_g_m3` is `{}` and `au_eq_grade_g_m3` is `None`,
-    exactly as before these fields existed."""
-    from core.geostatistics import GAFitConfig, experimental_variogram, fit_variogram_ga, ordinary_krige_point
+    Secondary analytes are inverse-distance weighted from the pits' intercept grades onto each block column (a
+    documented simplification: they are not kriged)."""
+    from core.block_model import EstimationSettings, build_block_model
+    from core.variography import Variogram3D, auto_fit, statistics
 
     model_name = model_name or target.variogram_model_choice
     block_size_m = block_size_m or target.block_size_m
     max_radius_m = max_radius_m or target.max_search_radius_m
-    if ga_config is None:
-        ga_config = GAFitConfig(population_size=target.ga_population_size, generations=target.ga_generations)
+    stored = repo.get_mre_target_settings(target.target_id) if hasattr(repo, "get_mre_target_settings") else {}
+    if settings is None:
+        settings = EstimationSettings.from_dict(stored.get("estimation"))
+    errs = settings.validate()
+    if errs:
+        raise GisError(f"target {target.target_id!r}: " + "; ".join(errs))
 
-    pits = pits_in_boundary(repo, target.project, boundary_layer, layers_dir)
-    samples = samples_from_pits(repo, pits)
+    pits, samples, comps = target_composites(repo, target, boundary_layer, layers_dir, settings.flatten)
     if len(samples) < 2:
         raise GisError(
             f"target {target.target_id!r}: only {len(samples)} enriched interval sample(s) fall inside its boundary "
@@ -534,113 +483,141 @@ def estimate_target(
             "and krige a block model"
         )
 
-    bins = experimental_variogram(samples, max_lag_m=max_radius_m, n_bins=10)
-    if not bins:
-        raise GisError(
-            f"target {target.target_id!r}: no sample pairs fall within the {max_radius_m:g} m search radius "
-            "-- too sparse to fit a variogram for this target"
-        )
-    variogram = fit_variogram_ga(bins, max_range_m=max_radius_m, model_name=model_name, config=ga_config)
+    saved_vario = stored.get("variogram") or {}
+    fit_info = None
+    if variogram is not None:
+        model = variogram
+    elif saved_vario.get("model") and saved_vario.get("use", True):
+        model = Variogram3D.from_dict(saved_vario["model"])
+        model.source = "live"
+        if model.flatten != settings.flatten:
+            raise GisError(
+                f"target {target.target_id!r}: the saved variogram was modelled with flattening "
+                f"'{model.flatten}' but the estimate is set to '{settings.flatten}' -- re-save the variogram on the "
+                "Variography page or change the estimation setting")
+    else:
+        model, fit_info = auto_fit(comps, kind=model_name, decluster_cell_m=block_size_m)
+    errs = model.validate()
+    if errs:
+        raise GisError(f"target {target.target_id!r}: variogram model: " + "; ".join(errs))
 
     target_epsg = repo.get_project_epsg_code(target.project)
-    centers = generate_block_grid(boundary_layer, layers_dir, target_epsg, block_size_m=block_size_m)
-    thickness_points = pit_intercept_thicknesses(repo, pits)
+    columns = generate_block_grid(boundary_layer, layers_dir, target_epsg, block_size_m=block_size_m)
+    domains = pit_domains(repo, pits)
+    results = build_block_model(comps, model, columns, domains, block_size_m, max_radius_m, settings,
+                                progress=progress)
+    if not results:
+        raise GisError(
+            f"target {target.target_id!r}: no block could be estimated -- no block centre of the {block_size_m:g} m "
+            f"grid lies within {max_radius_m:g} m of a pit with a significant intercept and inside the mineralised "
+            "domain; increase the search radius or check the boundary")
 
-    # Item 6 of the gempy-based 3D drillhole overhaul: sub-blocking.
-    # Gracefully falls back to today's plain uniform-block behaviour
-    # whenever gempy itself is unavailable (Android, or a Desktop
-    # packaging gap) or there is not yet enough real pit data to fit a
-    # wireframe from (see core/geomodel_3d.py's own `None`-returning
-    # contract) -- never an error, since the wireframe overlay is an
-    # enhancement to this estimate, not a precondition for it.
-    wireframe = None
-    sample_wireframe_top_rl = None
-    try:
-        from core.geomodel_3d import build_ore_zone_wireframe, sample_wireframe_top_rl
-
-        wireframe = build_ore_zone_wireframe(repo, [p.pit_id for p in pits])
-    except ImportError:
-        wireframe = None
-        sample_wireframe_top_rl = None
-    block_centers = _expand_block_centers_with_subblocking(centers, wireframe)
-    collar_points = pit_collar_points(pits)
     secondary_points_by_analyte = {
         analyte: pit_intercept_secondary_grades(repo, pits, analyte) for analyte in (secondary_analytes or [])
     }
-
     dilution_fraction = target.dilution_pct / 100.0
+    h = settings.block_height_m
     blocks: list[MreTargetBlock] = []
-    for bx, by, block_size_m in block_centers:
-        kriged = ordinary_krige_point(samples, bx, by, 0.0, variogram, max_radius_m=max_radius_m, min_samples=2)
-        if kriged is None:
-            continue
-        thickness_m = _idw_thickness(thickness_points, bx, by, max_radius_m)
-        if thickness_m is None or thickness_m <= 0:
-            continue
-
-        # block_top_rl: the real gempy wireframe's own top-of-ore
-        # surface where it covers this block's footprint, else this
-        # block's own nearby pit collars' real RL (see this function's
-        # own docstring for why that, specifically, is the honest
-        # fallback). `None` (covered by neither) means this block has
-        # no honest elevation to render in 3D, so it is skipped here --
-        # same treatment as a block with no real kriging estimate or
-        # thickness, never a fabricated RL of 0.0 or similar.
-        block_top_rl = sample_wireframe_top_rl(wireframe, bx, by) if wireframe is not None else None
-        if block_top_rl is None:
-            block_top_rl = _idw_thickness(collar_points, bx, by, max_radius_m)
-        if block_top_rl is None:
-            continue
-
-        raw_volume_m3 = block_size_m * block_size_m * thickness_m
-        # Dilution: grade is reduced and apparent (diluted) volume/mass
-        # is increased by the same factor, so total metal content is
-        # conserved -- raw_volume * raw_grade == diluted_volume *
-        # diluted_grade -- rather than inventing or losing gold.
-        diluted_grade_g_m3 = kriged.estimate_g_m3 / (1.0 + dilution_fraction)
+    for r in results:
+        raw_volume_m3 = block_size_m * block_size_m * h
+        # Dilution reduces grade and increases volume by the same factor, so contained metal is conserved.
+        diluted_grade_g_m3 = r.grade / (1.0 + dilution_fraction)
         diluted_volume_m3 = raw_volume_m3 * (1.0 + dilution_fraction)
-        tonnage_t = diluted_volume_m3 * target.specific_gravity
-        resource_oz = (diluted_volume_m3 * diluted_grade_g_m3) / GRAMS_PER_TROY_OZ
-
-        classification = classify_block(kriged.n_samples_used, kriged.variance, variogram.sill)
-
         secondary_grades_g_m3: dict[str, float] = {}
         for analyte, points in secondary_points_by_analyte.items():
-            if not points:
-                continue
-            grade = _idw_thickness(points, bx, by, max_radius_m)
-            if grade is not None:
-                secondary_grades_g_m3[analyte] = grade
-        au_eq_grade_g_m3 = compute_au_eq_grade(diluted_grade_g_m3, secondary_grades_g_m3, factors or [])
+            if points:
+                grade = _idw_thickness(points, r.x, r.y, max_radius_m)
+                if grade is not None:
+                    secondary_grades_g_m3[analyte] = grade
+        blocks.append(MreTargetBlock(
+            target_id=target.target_id, block_x=r.x, block_y=r.y,
+            grade_g_m3=r.grade, diluted_grade_g_m3=diluted_grade_g_m3,
+            kriging_variance=r.variance, n_samples_used=r.n_samples,
+            thickness_m=h, volume_m3=diluted_volume_m3, tonnage_t=diluted_volume_m3 * target.specific_gravity,
+            resource_oz=(diluted_volume_m3 * diluted_grade_g_m3) / GRAMS_PER_TROY_OZ,
+            classification=r.classification, block_size_m=block_size_m, block_top_rl=r.z + h / 2.0,
+            secondary_grades_g_m3=secondary_grades_g_m3,
+            au_eq_grade_g_m3=compute_au_eq_grade(diluted_grade_g_m3, secondary_grades_g_m3, factors or []),
+            depth_m=r.depth, n_holes=r.n_holes, slope_of_regression=r.slope, kriging_efficiency=r.efficiency,
+            avg_distance_m=r.avg_distance, estimation_pass=r.estimation_pass,
+        ))
 
-        blocks.append(
-            MreTargetBlock(
-                target_id=target.target_id, block_x=bx, block_y=by,
-                grade_g_m3=kriged.estimate_g_m3, diluted_grade_g_m3=diluted_grade_g_m3,
-                kriging_variance=kriged.variance, n_samples_used=kriged.n_samples_used,
-                thickness_m=thickness_m, volume_m3=diluted_volume_m3, tonnage_t=tonnage_t,
-                resource_oz=resource_oz, classification=classification, block_size_m=block_size_m,
-                block_top_rl=block_top_rl,
-                secondary_grades_g_m3=secondary_grades_g_m3, au_eq_grade_g_m3=au_eq_grade_g_m3,
-            )
-        )
+    stats = statistics(comps, decluster_cell_m=block_size_m)
+    vol = sum(b.volume_m3 for b in blocks)
+    block_mean = sum(b.grade_g_m3 * b.volume_m3 for b in blocks) / vol if vol else None
+    run_info = dict(
+        settings=settings.to_dict(), block_size_m=block_size_m, search_radius_m=max_radius_m,
+        variogram=model.to_dict(), variogram_source=model.source,
+        n_columns=len(columns), n_domain_pits=len(domains), n_blocks=len(blocks),
+        n_pass2=sum(1 for b in blocks if b.estimation_pass == 2),
+        composites=dict(n=stats["n"], mean=stats["mean"], variance=stats["variance"],
+                        declustered_mean=stats["declustered_mean"], cv=stats["cv"]),
+        block_mean_grade=block_mean,
+        mean_difference_pct=(100.0 * (block_mean - stats["declustered_mean"]) / stats["declustered_mean"]
+                             if block_mean is not None and stats["declustered_mean"] else None),
+        auto_fit=bool(fit_info),
+    )
+    return TargetEstimationResult(variogram=_summary_variogram(model), blocks=blocks, n_samples=len(samples),
+                                  n_pits=len(pits), model3d=model.to_dict(), run_info=run_info)
 
-    return TargetEstimationResult(variogram=variogram, blocks=blocks, n_samples=len(samples), n_pits=len(pits))
+
+@dataclass(frozen=True)
+class BlockColumn:
+    """All blocks of one plan position of the regular block model, flattened to 2D: the unit of the plan maps
+    and of the shapefile export."""
+
+    x: float
+    y: float
+    size_m: float
+    n_blocks: int
+    ore_thickness_m: float
+    top_rl: float
+    base_rl: float
+    top_depth_m: float | None
+    grade_g_m3: float              # volume-weighted kriged grade
+    diluted_grade_g_m3: float
+    accumulation_g_m2: float       # grade x thickness (g/m3 x m)
+    tonnage_t: float
+    resource_oz: float
+    classification: str            # classification holding most of the column's tonnage
+    kriging_variance: float        # volume-weighted
+
+
+def aggregate_columns(blocks: list[MreTargetBlock], cutoff_g_m3: float = 0.0) -> list[BlockColumn]:
+    """Sums each plan position's blocks at or above `cutoff_g_m3` (diluted grade) into one column."""
+    groups: dict[tuple[float, float], list[MreTargetBlock]] = {}
+    for b in blocks:
+        if b.diluted_grade_g_m3 >= cutoff_g_m3:
+            groups.setdefault((round(b.block_x, 3), round(b.block_y, 3)), []).append(b)
+    out = []
+    for (x, y), bs in groups.items():
+        vol = sum(b.volume_m3 for b in bs) or 1.0
+        thick = sum(b.thickness_m for b in bs)
+        g = sum(b.grade_g_m3 * b.volume_m3 for b in bs) / vol
+        dg = sum(b.diluted_grade_g_m3 * b.volume_m3 for b in bs) / vol
+        by_class: dict[str, float] = {}
+        for b in bs:
+            by_class[b.classification] = by_class.get(b.classification, 0.0) + b.tonnage_t
+        depths = [b.depth_m - b.thickness_m / 2 for b in bs if b.depth_m is not None]
+        out.append(BlockColumn(
+            x=bs[0].block_x, y=bs[0].block_y, size_m=bs[0].block_size_m, n_blocks=len(bs), ore_thickness_m=thick,
+            top_rl=max(b.block_top_rl for b in bs), base_rl=min(b.block_top_rl - b.thickness_m for b in bs),
+            top_depth_m=min(depths) if depths else None, grade_g_m3=g, diluted_grade_g_m3=dg,
+            accumulation_g_m2=g * thick, tonnage_t=sum(b.tonnage_t for b in bs),
+            resource_oz=sum(b.resource_oz for b in bs), classification=max(by_class, key=by_class.get),
+            kriging_variance=sum(b.kriging_variance * b.volume_m3 for b in bs) / vol))
+    return out
 
 
 def export_target_blocks_shapefile(repo, target, layers_dir, out_dir) -> "Path":
-    """The "2D surface output map ... transformed into downloadable
-    ESRI shapefile with all its associated working files" deliverable:
-    every one of this target's own stored 20x20m (or whatever
-    `target.block_size_m` was at estimation time) blocks becomes one
-    real square Polygon feature, with every `MreTargetBlock` field as
-    an attribute, in the target's own project CRS (the same CRS the
-    kriging itself ran in -- block_x/block_y are already in it, so no
-    reprojection). Zipped into one `.zip` containing the real
-    `.shp`/`.shx`/`.dbf`/`.prj` set a GIS tool expects, the same way a
-    geologist already uploads a boundary polygon to this app. Raises
-    GisError if the target has not been estimated yet (never writes an
-    empty/fabricated shapefile)."""
+    """The 2D (flattened) block model as an ESRI shapefile, plus the full 3D block model as CSV, zipped.
+
+    The shapefile has one square polygon per block COLUMN (core/mre_geospatial.aggregate_columns) in the
+    project CRS, with ore thickness, accumulation, volume-weighted grades, tonnage, ounces, top/base RL and the
+    dominant classification as attributes. blocks_3d.csv lists every block (centre X/Y/Z, size, grade, kriging
+    variance, slope of regression...) for import into mining software. Raises GisError when the target has no
+    block model yet."""
+    import csv
     import zipfile
     from pathlib import Path
 
@@ -655,21 +632,23 @@ def export_target_blocks_shapefile(repo, target, layers_dir, out_dir) -> "Path":
     if target_epsg is None:
         raise GisError(f"project {target.project!r} has no epsg_code set -- cannot export a georeferenced shapefile")
 
-    half = target.block_size_m / 2
+    cols = aggregate_columns(blocks)
     gdf = gpd.GeoDataFrame(
         {
-            "target_id": [b.target_id for b in blocks],
-            "grade_gm3": [b.grade_g_m3 for b in blocks],
-            "dil_grade": [b.diluted_grade_g_m3 for b in blocks],
-            "krig_var": [b.kriging_variance for b in blocks],
-            "n_samples": [b.n_samples_used for b in blocks],
-            "thick_m": [b.thickness_m for b in blocks],
-            "volume_m3": [b.volume_m3 for b in blocks],
-            "tonnage_t": [b.tonnage_t for b in blocks],
-            "resrc_oz": [b.resource_oz for b in blocks],
-            "class": [b.classification for b in blocks],
+            "target_id": [target.target_id for _ in cols],
+            "n_blocks": [c.n_blocks for c in cols],
+            "thick_m": [round(c.ore_thickness_m, 3) for c in cols],
+            "top_rl": [round(c.top_rl, 3) for c in cols],
+            "base_rl": [round(c.base_rl, 3) for c in cols],
+            "grade_gm3": [c.grade_g_m3 for c in cols],
+            "dil_grade": [c.diluted_grade_g_m3 for c in cols],
+            "accum_gm2": [c.accumulation_g_m2 for c in cols],
+            "krig_var": [c.kriging_variance for c in cols],
+            "tonnage_t": [c.tonnage_t for c in cols],
+            "resrc_oz": [c.resource_oz for c in cols],
+            "class": [c.classification for c in cols],
         },
-        geometry=[box(b.block_x - half, b.block_y - half, b.block_x + half, b.block_y + half) for b in blocks],
+        geometry=[box(c.x - c.size_m / 2, c.y - c.size_m / 2, c.x + c.size_m / 2, c.y + c.size_m / 2) for c in cols],
         crs=f"EPSG:{target_epsg}",
     )
 
@@ -679,6 +658,20 @@ def export_target_blocks_shapefile(repo, target, layers_dir, out_dir) -> "Path":
     shp_dir.mkdir(exist_ok=True)
     shp_path = shp_dir / f"{target.target_id}_blocks.shp"
     gdf.to_file(shp_path, driver="ESRI Shapefile")
+    csv_path = shp_dir / f"{target.target_id}_blocks_3d.csv"
+    with open(csv_path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["XC", "YC", "ZC", "XINC", "YINC", "ZINC", "DEPTH_M", "GRADE_GM3", "DIL_GRADE_GM3", "KRIG_VAR",
+                    "N_SAMPLES", "N_PITS", "SLOPE_REG", "KRIG_EFF", "AVG_DIST_M", "PASS", "VOLUME_M3", "TONNES",
+                    "OZ", "CLASS"])
+        for b in blocks:
+            w.writerow([round(b.block_x, 3), round(b.block_y, 3), round(b.block_z_rl, 3), b.block_size_m,
+                        b.block_size_m, b.thickness_m, None if b.depth_m is None else round(b.depth_m, 3),
+                        round(b.grade_g_m3, 5), round(b.diluted_grade_g_m3, 5), round(b.kriging_variance, 6),
+                        b.n_samples_used, b.n_holes, None if b.slope_of_regression is None else round(b.slope_of_regression, 4),
+                        None if b.kriging_efficiency is None else round(b.kriging_efficiency, 4),
+                        None if b.avg_distance_m is None else round(b.avg_distance_m, 2), b.estimation_pass,
+                        round(b.volume_m3, 2), round(b.tonnage_t, 2), round(b.resource_oz, 5), b.classification])
 
     zip_path = out_dir / f"{target.target_id}_blocks.zip"
     with zipfile.ZipFile(zip_path, "w") as zf:
@@ -709,9 +702,7 @@ def build_target_shells(repo, target, shells_config: list[MreTargetShell]) -> li
     """One `ShellResult` per configured cutoff, smallest cutoff (the
     outermost, most inclusive shell) first. For each cutoff, every
     stored `MreTargetBlock` whose own `diluted_grade_g_m3` clears it is
-    reconstructed as its own real square (using THAT block's own
-    `block_size_m` -- correct even where sub-blocking, see
-    `estimate_target`, has given different blocks different sizes) and
+    reconstructed as its own real square (its own `block_size_m`) and
     dissolved into one polygon via `unary_union`, the same box
     reconstruction `export_target_blocks_shapefile` already uses.
 

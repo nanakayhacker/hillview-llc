@@ -6,21 +6,48 @@
   Dilution {{ target.dilution_pct }}%, specific gravity {{ target.specific_gravity }} t/m³.</p>
 
 <div class="card">
+  <h3>Workflow</h3>
+  <ol style="margin:4px 0 8px 18px; padding:0; line-height:1.7;">
+    <li><a href="{{ url_for('mre_variography', target_id=target.target_id) }}">Live variography</a> --
+      statistics, down-hole variogram, variogram map, directional variograms, model and save.
+      {% if saved_variogram.model %}<b>Saved model in use</b> ({{ saved_variogram.model.structures[0].type }},
+        nugget {{ '%.4g'|format(saved_variogram.model.nugget) }}, major azimuth {{ '%.0f'|format(saved_variogram.model.azimuth) }}°,
+        ranges {{ '%.1f'|format(saved_variogram.model.structures[0].major) }} / {{ '%.1f'|format(saved_variogram.model.structures[0].semi) }} /
+        {{ '%.2f'|format(saved_variogram.model.structures[0].minor) }} m, saved {{ saved_variogram.saved_at }}).
+      {% else %}<span class="muted">No saved model: the estimate fits one automatically.</span>{% endif %}</li>
+    <li>Estimation settings (below), then run the estimation.</li>
+    <li>Review: <a href="{{ url_for('mre_target_block_model_3d', target_id=target.target_id) }}">3D block model</a>,
+      <a href="{{ url_for('mre_plans', target_id=target.target_id) }}">2D plans, grade-tonnage and swath plots</a>,
+      <a href="{{ url_for('drillhole_sections_page', project=target.project, target=target.target_id) }}">drillhole sections</a>.</li>
+    <li>Reports and exports.</li>
+  </ol>
   <form method="post" action="{{ url_for('mre_target_estimate', target_id=target.target_id) }}">
     <button type="submit">{{ "Re-run" if target.estimated_at else "Run" }} estimation</button>
   </form>
   {% if target.estimated_at %}
   <p>Last estimated {{ target.estimated_at.strftime("%Y-%m-%d %H:%M") }}.
-    Variogram: {{ target.variogram_model }} (nugget {{ "%.4f"|format(target.nugget) }}, sill {{ "%.4f"|format(target.sill) }},
-    range {{ "%.1f"|format(target.range_m) }} m).</p>
+    {% if run.variogram %}
+      Variogram ({{ 'saved live model' if run.variogram.source == 'live' else 'automatic fit' }}):
+      nugget {{ '%.4g'|format(run.variogram.nugget) }}{% for s in run.variogram.structures %} + {{ s.type }}
+      (sill {{ '%.4g'|format(s.sill) }}, ranges {{ '%.1f'|format(s.major) }} / {{ '%.1f'|format(s.semi) }} / {{ '%.2f'|format(s.minor) }} m){% endfor %},
+      major azimuth {{ '%.0f'|format(run.variogram.azimuth) }}°, {{ 'flattened' if run.variogram.flatten == 'surface' else 'true RL' }} coordinates.
+    {% else %}
+      Variogram: {{ target.variogram_model }} (nugget {{ "%.4f"|format(target.nugget) }}, sill {{ "%.4f"|format(target.sill) }},
+      range {{ "%.1f"|format(target.range_m) }} m).
+    {% endif %}</p>
+  {% if run.mean_difference_pct is defined and run.mean_difference_pct is not none %}
+  <p class="muted">Validation: block mean {{ '%.3f'|format(run.block_mean_grade) }} g/m³ against declustered composite mean
+    {{ '%.3f'|format(run.composites.declustered_mean) }} g/m³ ({{ '%+.1f'|format(run.mean_difference_pct) }}%);
+    {{ run.n_pass2 }} of {{ run.n_blocks }} blocks needed the second (wider) search pass.</p>
+  {% endif %}
   {% else %}
   <p class="muted">Not yet estimated.</p>
   {% endif %}
 </div>
 
 <div class="card">
-  <h3>Estimation parameters <span class="muted">(editable any time before running -- changing any of these clears
-    an existing block model, since it was built from the OLD settings)</span></h3>
+  <h3>Target parameters <span class="muted">(changing any of these clears an existing block model, since it was built
+    from the old settings)</span></h3>
   <form method="post" action="{{ url_for('mre_target_params', target_id=target.target_id) }}">
     <div class="grid-2">
       <div class="field"><label for="dilution_pct">Dilution %</label>
@@ -29,62 +56,119 @@
         <input type="number" step="any" min="1.2" max="1.5" name="specific_gravity" id="specific_gravity" value="{{ target.specific_gravity }}" required></div>
     </div>
     <div class="grid-2">
-      <div class="field"><label for="variogram_model_choice">Variogram model</label>
+      <div class="field"><label for="variogram_model_choice">Variogram model type for the automatic fit</label>
         <select name="variogram_model_choice" id="variogram_model_choice">
           {% for m in ("spherical", "exponential", "gaussian") %}
             <option value="{{ m }}" {% if target.variogram_model_choice == m %}selected{% endif %}>{{ m }}</option>
           {% endfor %}
         </select>
       </div>
-      <div class="field"><label for="block_size_m">Block size (m)</label>
+      <div class="field"><label for="block_size_m">Block size in plan (m)</label>
         <input type="number" step="any" min="5" max="100" name="block_size_m" id="block_size_m" value="{{ target.block_size_m }}" required></div>
     </div>
     <div class="grid-2">
-      <div class="field"><label for="max_search_radius_m">Max search radius (m)</label>
+      <div class="field"><label for="max_search_radius_m">Search radius along the major axis (m)</label>
         <input type="number" step="any" min="5" max="200" name="max_search_radius_m" id="max_search_radius_m" value="{{ target.max_search_radius_m }}" required></div>
-      <div class="field"><label for="ga_population_size">GA population size</label>
-        <input type="number" step="1" min="10" max="500" name="ga_population_size" id="ga_population_size" value="{{ target.ga_population_size }}" required></div>
     </div>
-    <div class="field"><label for="ga_generations">GA generations</label>
-      <input type="number" step="1" min="10" max="500" name="ga_generations" id="ga_generations" value="{{ target.ga_generations }}" required></div>
+    <input type="hidden" name="ga_population_size" value="{{ target.ga_population_size }}">
+    <input type="hidden" name="ga_generations" value="{{ target.ga_generations }}">
     <button type="submit" class="btn-small">Update parameters</button>
   </form>
 </div>
+
+{% if est %}
+<div class="card">
+  <h3>Block model and kriging settings <span class="muted">(regular blocks, no sub-blocking; saved now, applied at the next run)</span></h3>
+  <form method="post" action="{{ url_for('mre_estimation_settings', target_id=target.target_id) }}">
+    <div class="grid-2">
+      <div class="field"><label>Block height (m)</label>
+        <input type="number" step="any" min="0.1" max="20" name="block_height_m" value="{{ est.block_height_m }}"></div>
+      <div class="field"><label>Coordinates for the variogram and the search</label>
+        <select name="flatten">
+          <option value="surface" {% if est.flatten == 'surface' %}selected{% endif %}>flattened: depth below the ground surface</option>
+          <option value="none" {% if est.flatten == 'none' %}selected{% endif %}>true RL</option>
+        </select></div>
+    </div>
+    <div class="grid-2">
+      <div class="field"><label>Block discretisation (x, y, z points)</label>
+        <span style="display:flex; gap:6px;">
+          <input type="number" step="1" min="1" max="10" name="disc_x" value="{{ est.discretisation[0] }}" style="width:70px">
+          <input type="number" step="1" min="1" max="10" name="disc_y" value="{{ est.discretisation[1] }}" style="width:70px">
+          <input type="number" step="1" min="1" max="10" name="disc_z" value="{{ est.discretisation[2] }}" style="width:70px"></span></div>
+      <div class="field"><label>Samples per block: minimum / maximum / maximum per pit</label>
+        <span style="display:flex; gap:6px;">
+          <input type="number" step="1" min="1" max="100" name="min_samples" value="{{ est.min_samples }}" style="width:70px">
+          <input type="number" step="1" min="1" max="200" name="max_samples" value="{{ est.max_samples }}" style="width:70px">
+          <input type="number" step="1" min="1" max="100" name="max_per_hole" value="{{ est.max_per_hole }}" style="width:70px"></span></div>
+    </div>
+    <div class="grid-2">
+      <div class="field"><label>Minimum pits per block (pass 1)</label>
+        <input type="number" step="1" min="1" max="20" name="min_holes" value="{{ est.min_holes }}"></div>
+      <div class="field"><label>Second-pass search factor (×)</label>
+        <input type="number" step="any" min="1" max="5" name="pass2_factor" value="{{ est.pass2_factor }}"></div>
+    </div>
+    <div class="grid-2">
+      <div class="field"><label>Measured: min pits / min slope / min kriging efficiency</label>
+        <span style="display:flex; gap:6px;">
+          <input type="number" step="1" min="1" max="20" name="measured_min_holes" value="{{ est.measured_min_holes }}" style="width:70px">
+          <input type="number" step="any" min="0" max="1" name="measured_min_slope" value="{{ est.measured_min_slope }}" style="width:70px">
+          <input type="number" step="any" min="0" max="1" name="measured_min_efficiency" value="{{ est.measured_min_efficiency }}" style="width:70px"></span></div>
+      <div class="field"><label>Indicated: min pits / min slope</label>
+        <span style="display:flex; gap:6px;">
+          <input type="number" step="1" min="1" max="20" name="indicated_min_holes" value="{{ est.indicated_min_holes }}" style="width:70px">
+          <input type="number" step="any" min="0" max="1" name="indicated_min_slope" value="{{ est.indicated_min_slope }}" style="width:70px"></span></div>
+    </div>
+    <p class="muted" style="font-size:.85rem">Blocks are {{ target.block_size_m }} × {{ target.block_size_m }} m in plan and
+      the block height above in depth; a block is estimated when its centre lies inside the mineralised domain between
+      the interpolated top and base of the significant intercepts. Ordinary block kriging uses the variogram's
+      anisotropic search ellipsoid; blocks that do not find enough samples are tried again with the search × the
+      second-pass factor. Everything else is Inferred.</p>
+    <button type="submit" class="btn-small">Save settings</button>
+  </form>
+</div>
+{% endif %}
 
 {% if totals %}
 <div class="card">
   <h3>Resource estimate <span class="muted">(indicative -- pending Competent Person review)</span></h3>
   <table>
-    <tr><td>Blocks (20m x 20m, sub-blocked where applicable -- see each block's own Size column below)</td><td>{{ totals.n_blocks }}</td></tr>
-    <tr><td>Tonnage (t)</td><td>{{ "%.1f"|format(totals.tonnage_t) }}</td></tr>
+    <tr><td>Blocks ({{ '%g'|format(target.block_size_m) }} × {{ '%g'|format(target.block_size_m) }} × {{ '%g'|format(totals.block_height_m) }} m, regular, no sub-blocks)</td>
+        <td>{{ totals.n_blocks }} in {{ totals.n_columns }} columns</td></tr>
+    <tr><td>Volume (m³)</td><td>{{ "{:,.0f}".format(totals.volume_m3) }}</td></tr>
+    <tr><td>Tonnage (t)</td><td>{{ "{:,.1f}".format(totals.tonnage_t) }}</td></tr>
     <tr><td>Resource (Oz)</td><td>{{ "%.2f"|format(totals.resource_oz) }}</td></tr>
     <tr><td>Measured / Indicated / Inferred blocks</td>
         <td>{{ totals.by_class.Measured }} / {{ totals.by_class.Indicated }} / {{ totals.by_class.Inferred }}</td></tr>
+    <tr><td>Measured / Indicated / Inferred (Oz)</td>
+        <td>{{ "%.2f"|format(totals.by_class_oz.Measured) }} / {{ "%.2f"|format(totals.by_class_oz.Indicated) }} / {{ "%.2f"|format(totals.by_class_oz.Inferred) }}</td></tr>
   </table>
 
-  <h3>Reports</h3>
+  <h3>Views, reports and exports</h3>
   <p>
     <a class="btn-small" href="{{ url_for('mre_target_block_model_3d', target_id=target.target_id) }}">3D Block Model</a>
+    <a class="btn-small" href="{{ url_for('mre_plans', target_id=target.target_id) }}">2D plans and validation</a>
+    <a class="btn-small" href="{{ url_for('drillhole_sections_page', project=target.project, target=target.target_id) }}">Sections</a>
     <a class="btn-small" href="{{ url_for('mre_target_map', target_id=target.target_id) }}">Map (JPEG)</a>
     <a class="btn-small" href="{{ url_for('mre_target_report', target_id=target.target_id, fmt='pdf') }}">PDF report</a>
     <a class="btn-small" href="{{ url_for('mre_target_report', target_id=target.target_id, fmt='xlsx') }}">Excel</a>
     <a class="btn-small" href="{{ url_for('mre_target_report', target_id=target.target_id, fmt='docx') }}">Word</a>
-    <a class="btn-small" href="{{ url_for('mre_target_blocks_shapefile', target_id=target.target_id) }}">Block shapefile (ZIP)</a>
+    <a class="btn-small" href="{{ url_for('mre_target_blocks_shapefile', target_id=target.target_id) }}">Block shapefile and 3D CSV (ZIP)</a>
     <a class="btn-small" href="{{ url_for('mre_target_shells', target_id=target.target_id) }}">Pit shells</a>
   </p>
 
+  {% if totals.n_blocks > table_limit %}<p class="muted">Showing the first {{ table_limit }} of {{ totals.n_blocks }} blocks; the ZIP export has all of them.</p>{% endif %}
   <div class="table-wrap">
   <table>
     <tr>
-      <th>X</th><th>Y</th><th>Size (m)</th><th>Grade (g/m³)</th><th>Diluted</th>
+      <th>X</th><th>Y</th><th>Z (RL)</th><th>Depth (m)</th><th>Grade (g/m³)</th><th>Diluted</th>
       {% for analyte in secondary_analytes %}<th>{{ analyte }} (g/m³)</th>{% endfor %}
       {% if secondary_analytes %}<th>AuEq (g/m³)</th>{% endif %}
-      <th>Samples</th><th>Tonnage (t)</th><th>Oz</th><th>Class</th>
+      <th>Samples</th><th>Pits</th><th>Pass</th><th>Kriging var.</th><th>Slope</th><th>Tonnage (t)</th><th>Oz</th><th>Class</th>
     </tr>
     {% for b in blocks %}
     <tr>
       <td>{{ "%.1f"|format(b.block_x) }}</td><td>{{ "%.1f"|format(b.block_y) }}</td>
-      <td>{{ "%.1f"|format(b.block_size_m) }}</td>
+      <td>{{ "%.2f"|format(b.block_z_rl) }}</td><td>{{ "%.2f"|format(b.depth_m) if b.depth_m is not none else "-" }}</td>
       <td>{{ "%.4f"|format(b.grade_g_m3) }}</td><td>{{ "%.4f"|format(b.diluted_grade_g_m3) }}</td>
       {% for analyte in secondary_analytes %}
       <td>{{ "%.4f"|format(b.secondary_grades_g_m3[analyte]) if analyte in b.secondary_grades_g_m3 else "-" }}</td>
@@ -92,7 +176,11 @@
       {% if secondary_analytes %}
       <td>{{ "%.4f"|format(b.au_eq_grade_g_m3) if b.au_eq_grade_g_m3 is not none else "-" }}</td>
       {% endif %}
-      <td>{{ b.n_samples_used }}</td><td>{{ "%.1f"|format(b.tonnage_t) }}</td>
+      <td>{{ b.n_samples_used }}</td><td>{{ b.n_holes if b.n_holes is not none else "-" }}</td>
+      <td>{{ b.estimation_pass if b.estimation_pass is not none else "-" }}</td>
+      <td>{{ "%.4g"|format(b.kriging_variance) }}</td>
+      <td>{{ "%.2f"|format(b.slope_of_regression) if b.slope_of_regression is not none else "-" }}</td>
+      <td>{{ "%.1f"|format(b.tonnage_t) }}</td>
       <td>{{ "%.3f"|format(b.resource_oz) }}</td><td>{{ b.classification }}</td>
     </tr>
     {% endfor %}

@@ -8,32 +8,93 @@ always has.
 Built in response to an explicit request for a geospatially-bounded
 estimation workflow: upload a target's own boundary polygon, let the
 app find which of the project's own pits fall inside it, build a 3D
-grade point cloud from their logged intervals, fit a variogram, krige
-a 20m x 20m block model, apply dilution and specific gravity, classify
-each block, and generate reports.
+grade point cloud from their logged intervals, model a 3D variogram on
+the live variography page (or let the app fit one), krige a regular 3D
+block model (no sub-blocking), apply dilution and specific gravity,
+classify each block, review it in 3D, in 2D flattened plans and in
+drillhole sections, and generate reports.
 
 ## Files
 
-- `core/geostatistics.py` -- the pure math (no geospatial dependency):
-  experimental semivariogram, a real genetic algorithm that fits an
-  isotropic variogram model's nugget/sill/range, and 3D ordinary
-  kriging. Verified against the two properties any correct
-  implementation must have (parameter recovery from known-model
-  synthetic data; exact interpolation at a sample's own location) --
-  see its own docstring and `tests/test_geostatistics.py`.
+- `core/variography.py` -- composites, statistics with cell
+  declustering, down-hole / directional / omnidirectional experimental
+  variograms, the variogram map and radial ranges, the 3D anisotropic
+  model (`Variogram3D`: nugget plus one or two nested spherical /
+  exponential / gaussian structures with major, semi-major and minor
+  ranges and a major azimuth) and the assisted fit (`auto_fit`).
+- `core/block_model.py` -- the regular block model: mineralised domain
+  from the intercepts, ordinary block kriging with an anisotropic search
+  ellipsoid, two search passes, slope of regression, kriging efficiency
+  and classification (`EstimationSettings` holds every setting).
 - `core/mre_geospatial.py` -- the orchestration layer (Desktop-only:
   geopandas/shapely for the boundary-polygon read): point-in-polygon
-  pit filtering, enriched-interval sample construction, the 20x20m
-  block grid, dilution/specific-gravity application, and the
-  indicative classification heuristic.
+  pit filtering, enriched-interval composites, `estimate_target`,
+  dilution/specific gravity, column aggregation and the shapefile/CSV
+  export.
+- `core/mre_plots.py` -- the interactive 3D block model, 2D flattened
+  plans, level plans, grade-tonnage and swath plots (Plotly), and their
+  static PNG versions for the reports (matplotlib).
+- `core/drillhole_sections.py` -- section lines, projection of pits,
+  intercepts, the domain and the blocks onto a section, section figures
+  and the PDF section series.
+- `core/geostatistics.py` -- the original isotropic GA variogram fit and
+  point kriging (still used by other modules and kept for them).
 - `core/mapping.py`'s `generate_target_resource_map` -- the
-  georeferenced map (boundary, kriged blocks coloured by diluted
-  grade, member pits).
-- `core/mre_report.py` -- XLSX/DOCX/PDF report generation in a
-  JORC-style layout.
-- `db/schema.sql`'s `mre_targets`/`mre_target_blocks` tables,
-  `db/repository.py`'s matching methods.
-- `webapp/app.py`'s `/mre-targets*` routes and their templates.
+  georeferenced map.
+- `core/mre_report.py` -- XLSX/DOCX/PDF reports.
+- `db/schema.sql`'s `mre_targets`/`mre_target_blocks`/
+  `mre_target_settings` tables, `db/repository.py`'s matching methods.
+- `webapp/app.py`'s `/mre-targets*` routes and `webapp/mre_extra.py`
+  (variography, settings, plans, figures, sections).
+
+## Workflow
+
+1. **Live variography** (`/mre-targets/<id>/variography`), six steps on
+   one page:
+   1. *Statistics -> sill*: histogram, mean, variance and CV of the
+      composites, optionally cell-declustered; "Set total sill =
+      variance".
+   2. *Down-hole variogram -> nugget*: pairs within the same pit by
+      vertical separation; its first points give the nugget, its range
+      the vertical (minor) range.
+   3. *Variogram map and radial ranges -> major direction*: low
+      semivariance stretches along the direction of best continuity; the
+      rose shows the range reached in each direction (click a bar to take
+      it).
+   4. *Directional variograms*: major, semi-major (major + 90°) and minor
+      (vertical) with lag, number of lags, angle tolerance, bandwidth and
+      vertical tolerance.
+   5. *Model*: nugget plus up to two nested structures; every slider
+      redraws the model curves instantly in the browser; "Assisted fit"
+      gives a starting point (sill from the variance, nugget and vertical
+      range from the down-hole variogram, azimuth from the radial ranges,
+      horizontal ranges by pair-weighted least squares).
+   6. *Save*: the model is stored on the target
+      (`mre_target_settings.variogram`) and the next estimate krige with
+      it. Without a saved model the estimate fits one automatically.
+
+   Vertical coordinates are *flattened* by default (depth below each
+   pit's collar), so a sloping ground surface does not mix different
+   gravel horizons; "true RL" is available.
+2. **Block model and kriging settings** on the target page (block
+   height, discretisation, samples per block, per pit, minimum pits,
+   second-pass factor, classification thresholds).
+3. **Run the estimation.** Blocks are regular: block size × block size
+   in plan and the block height in depth -- **no sub-blocking**. A block
+   is estimated when its centre is inside the mineralised domain (the
+   top and base of the significant intercepts interpolated between pits).
+   Each block is an ordinary *block* kriging estimate (the block is
+   discretised, default 3×3×1) using the saved/fitted 3D variogram and a
+   search ellipsoid aligned with it (major radius = the target's search
+   radius; semi-major and vertical scaled by the range ratios, never
+   narrower than 1.5 × the mean pit spacing or one block height). Blocks
+   that do not find enough samples are tried again with the search ×
+   the second-pass factor. Each block keeps its kriging variance, slope
+   of regression, kriging efficiency, number of samples and pits, mean
+   sample distance and pass.
+4. **Review**: the 3D block model, the 2D plans and validation, and the
+   drillhole sections (below).
+5. **Reports and exports.**
 
 ## How a target is scoped
 
@@ -64,21 +125,14 @@ intercept is never collapsed to one point.
 
 ## Variogram, kriging, search radius
 
-`core/geostatistics.py`'s genetic algorithm (population, elitist
-selection, crossover, Gaussian mutation over generations -- a real
-evolutionary metaheuristic, not a label on a plain least-squares call)
-fits an **isotropic** spherical/exponential/gaussian variogram to the
-experimental semivariogram of a target's own samples. Ordinary kriging
-then estimates each 20m x 20m block from samples within a
-**25 m maximum radial search distance**, per the explicit request.
-
-**Honesty note**: the fit is isotropic (`anisotropy_ratio=1.0`,
-`azimuth_deg=0.0`) because directional variogram fitting needs
-directional experimental-variogram bins this module does not build.
-`VariogramModel.gamma()` itself supports anisotropy (used and tested in
-`tests/test_geostatistics.py`), but nothing in this app's own fitting
-pipeline estimates a real ratio/azimuth from data yet -- a real,
-documented simplification, not a silently invented anisotropy.
+The variogram is 3D and anisotropic (see Workflow). The earlier
+isotropic genetic-algorithm fit (`core/geostatistics.py`) is no longer
+used by this module; the target's `variogram_model_choice` now chooses
+the structure type of the automatic fit, and the GA population/
+generation fields are kept in the database for compatibility but hidden.
+The summary `variogram_model`/`nugget`/`sill`/`range_m` columns on the
+target still record the main structure for older views; the full model
+of each run is kept in `mre_target_settings.run.variogram`.
 
 ## Dilution and specific gravity
 
@@ -100,10 +154,13 @@ invent or destroy gold.
 
 ## Classification -- indicative only
 
-`classify_block` buckets each block into Measured/Indicated/Inferred
-from its own sample count and kriging variance relative to the fitted
-model's sill (`core/mre_geospatial.ClassificationThresholds`, named and
-documented, not buried literals).
+Each block is classified from how well the kriging informed it
+(`core/block_model.classify`, thresholds editable per target):
+
+- **Measured**: estimated in the first search pass from at least 3 pits,
+  slope of regression ≥ 0.8 and kriging efficiency ≥ 0.5;
+- **Indicated**: first pass, at least 2 pits, slope ≥ 0.5;
+- **Inferred**: everything else (including every second-pass block).
 
 **This is never presented as a JORC-compliant Mineral Resource
 statement.** The JORC Code (the Australasian Code for Reporting of
@@ -113,20 +170,56 @@ explicit disclaimer (`core/mre_report.JORC_DISCLAIMER`) saying exactly
 this, and the webapp labels the classification "indicative" everywhere
 it appears.
 
+## Validation
+
+Every run stores, in `mre_target_settings.run`, the settings and
+variogram used, the composite statistics, the volume-weighted block mean
+and its difference from the declustered composite mean, and the number
+of second-pass blocks. The plans page adds a grade-tonnage curve and
+swath plots (block grade against declustered composite grade by easting,
+northing and depth).
+
+## Views
+
+- **3D block model** (`/mre-targets/<id>/block-model-3d`): every block
+  as a cuboid, coloured by grade class, continuous grade,
+  classification, kriging variance, slope of regression, kriging
+  efficiency, search pass, depth or pit shell; a grade cut-off; the pits
+  drawn from their collars with their composites; the interpolated
+  ground surface; adjustable vertical exaggeration; optional gempy
+  wireframe. Up to 30,000 blocks are drawn as one mesh.
+- **2D plans and validation** (`/mre-targets/<id>/plans`): the model
+  flattened to columns (accumulation, average grade, thickness, tonnage,
+  ounces, depth to ore, kriging variance, classification) with collars
+  and the boundary; level plans; grade-tonnage; swath plots; PNG
+  downloads of every report figure (`/mre-targets/<id>/figures/<name>.png`).
+- **Drillhole sections** (Insights → Drillhole Sections,
+  `/drillhole-sections`): click two points on the plan or give an
+  azimuth; pits within the half-width are projected with lithology or
+  grade, the significant intercepts, the domain top and base and the
+  ground surface, over the blocks of an estimated target the line
+  crosses. True RL or flattened, automatic or chosen vertical
+  exaggeration, a series of parallel sections with previous/next, a 3D
+  view of the section slab, PNG of one section and a PDF of the series
+  with a plan.
+
 ## Reports
 
-Four outputs per estimated target, all generated on demand from the
-current stored block model (never a stale cached report):
+Generated on demand from the current block model:
 
-- a georeferenced map (JPEG) -- boundary, kriged blocks by diluted-
-  grade class, member pits
-- a PDF report -- methodology, the classification summary table, the
-  map, the Competent Person disclaimer
-- an XLSX workbook -- a classification-summary sheet plus the full
-  per-block listing (every number in the PDF/DOCX traces back to a row
-  here)
-- a DOCX report -- the same JORC-style narrative as the PDF, as an
-  editable Word document
+- a georeferenced map (JPEG);
+- a PDF and a DOCX report: Competent Person statement, methodology (the
+  variogram, block model, kriging and classification settings actually
+  used), the resource statement, parameters, validation, grade-tonnage
+  table, the map, and the figures (variography panel, accumulation,
+  grade, thickness and classification plans, 3D view, long and cross
+  section, grade-tonnage curve, swath plots);
+- an XLSX workbook: summary and parameters, the full block listing (with
+  Z, depth, slope, efficiency, pits, pass) and the grade-tonnage table;
+- a ZIP with one polygon per block column (thickness, top/base RL,
+  grade, accumulation, tonnage, ounces, class) and `<id>_blocks_3d.csv`
+  with every block (XC, YC, ZC, XINC, YINC, ZINC, ...) for any mining
+  package.
 
 `python-docx`/`reportlab` are Desktop-only additions to `requirements.
 txt` (not `requirements-android.txt`), matching the existing Module 6
@@ -142,10 +235,8 @@ longer fixed at the original hardcoded defaults:
 - variogram model (spherical / exponential / gaussian)
 - block size (m) -- default 20, the user's own original spec
 - max search radius (m) -- default 25, the user's own original spec
-- GA population size and generations (the two most meaningful fit-
-  quality/runtime levers; the GA's own `elite_fraction`/`mutation_rate`/
-  `mutation_scale` stay at their code defaults, to avoid an over-
-  exposed form a field geologist isn't expected to tune)
+- the block-model and kriging settings (`mre_target_settings.estimation`,
+  see Workflow); these are saved separately and do not clear the model
 
 **Design decision**: these are set on the `MreTarget` row itself (new
 `variogram_model_choice`/`block_size_m`/`max_search_radius_m`/

@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Plans and validation -- {{ target.target_id }}{% endblock %}
+{% block content %}
+<h1>{{ icon('map', size=28) }} 2D plans and validation -- {{ target.target_id }} <span class="muted">({{ target.project }})</span></h1>
+<p class="muted">The regular 3D block model flattened to 2D: each column of blocks under a {{ '%g'|format(target.block_size_m) }} m
+  cell becomes one value (accumulation, average grade, ore thickness, tonnage, ounces, depth to ore, kriging variance or
+  the dominant classification), drawn with the pit collars and the target boundary. {{ n_cols }} columns
+  carry blocks at the chosen cut-off. Level plans show one block level at a time; the grade-tonnage curve and the swath
+  plots check the model against the composites.</p>
+<script src="{{ url_for('static', filename='vendor/plotly.min.js') }}"></script>
+
+<form method="get" class="inline-form" style="display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; margin-bottom:10px;">
+  <label>Value <select name="value" onchange="this.form.submit()">
+    {% for k, v in values.items() %}<option value="{{ k }}" {% if k == value %}selected{% endif %}>{{ v[0] }}</option>{% endfor %}
+  </select></label>
+  <label>Blocks ≥ <input type="number" name="cutoff" step="any" min="0" value="{{ cutoff }}" style="width:80px"> g/m³</label>
+  {% if levels %}
+  <label>Level (depth of block centre) <select name="level" onchange="this.form.submit()">
+    {% for lv in levels %}<option value="{{ lv }}" {% if lv == level %}selected{% endif %}>{{ '%.2f'|format(lv) }} m</option>{% endfor %}
+  </select></label>
+  {% endif %}
+  <button type="submit" class="btn-small">Update</button>
+</form>
+
+<div class="card">{{ plan | safe }}</div>
+<p class="muted" style="font-size:.85rem">Download report figures (PNG):
+  {% for k in ('accumulation', 'grade', 'thickness', 'classification') %}
+  <a href="{{ url_for('mre_figure_png', target_id=target.target_id, name='plan_' ~ k, download=1) }}">{{ values[k][0] }}</a>{% if not loop.last %} ·{% endif %}
+  {% endfor %} · <a href="{{ url_for('mre_figure_png', target_id=target.target_id, name='block_model_3d', download=1) }}">3D block model</a>
+  · <a href="{{ url_for('mre_figure_png', target_id=target.target_id, name='variography', download=1) }}">variography</a>
+  · <a href="{{ url_for('mre_figure_png', target_id=target.target_id, name='section_long', download=1) }}">long section</a>
+  · <a href="{{ url_for('mre_figure_png', target_id=target.target_id, name='section_cross', download=1) }}">cross section</a></p>
+
+{% if level_html %}
+<h2>Level plan</h2>
+<div class="card">{{ level_html | safe }}</div>
+{% endif %}
+
+<h2>Grade-tonnage curve</h2>
+<div class="card">{{ gt_html | safe }}</div>
+{% if gt %}
+<details><summary>Table</summary>
+<table class="data-table"><thead><tr><th>Cut-off (g/m³)</th><th>Volume (m³)</th><th>Tonnage (t)</th><th>Mean grade (g/m³)</th><th>Gold (oz)</th></tr></thead>
+<tbody>{% for r in gt %}<tr><td>{{ '%.3f'|format(r.cutoff) }}</td><td>{{ '{:,.0f}'.format(r.volume_m3) }}</td><td>{{ '{:,.0f}'.format(r.tonnage_t) }}</td>
+<td>{{ '%.3f'|format(r.grade) if r.grade is not none else '-' }}</td><td>{{ '{:,.1f}'.format(r.ounces) }}</td></tr>{% endfor %}</tbody></table>
+</details>
+{% endif %}
+
+{% if sw_html %}
+<h2>Swath plots</h2>
+<p class="muted">Volume-weighted block grade against the declustered composite grade in slices east-west, north-south and
+  by depth. The two lines should follow each other; the block line is smoother, as kriging is meant to be.
+  {% if run and run.mean_difference_pct is not none %}Global check: block mean {{ '%.3f'|format(run.block_mean_grade) }} g/m³
+  against declustered composite mean {{ '%.3f'|format(run.composites.declustered_mean) }} g/m³
+  ({{ '%+.1f'|format(run.mean_difference_pct) }}%).{% endif %}</p>
+<div class="card">{{ sw_html | safe }}</div>
+{% endif %}
+
+<p><a href="{{ url_for('mre_target_detail', target_id=target.target_id) }}">&larr; back to target {{ target.target_id }}</a> ·
+  <a href="{{ url_for('mre_target_block_model_3d', target_id=target.target_id) }}">3D block model</a></p>
+{% endblock %}

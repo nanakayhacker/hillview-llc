@@ -231,7 +231,7 @@ CREATE TABLE IF NOT EXISTS mre_target_blocks (
     target_id        TEXT NOT NULL REFERENCES mre_targets(target_id),
     block_x          REAL NOT NULL,  -- block centre easting
     block_y          REAL NOT NULL,  -- block centre northing
-    block_size_m     REAL NOT NULL DEFAULT 20.0,  -- usually BLOCK_SIZE_M; finer where sub-blocked, see core/mre_geospatial.py
+    block_size_m     REAL NOT NULL DEFAULT 20.0,  -- plan size of every block (regular model, no sub-blocking)
     grade_g_m3       REAL NOT NULL,  -- kriged, un-diluted
     diluted_grade_g_m3 REAL NOT NULL,
     kriging_variance REAL NOT NULL,
@@ -250,7 +250,22 @@ CREATE TABLE IF NOT EXISTS mre_target_blocks (
     block_top_rl     REAL NOT NULL DEFAULT 0.0,
     -- Feature 1: same meaning as block_estimates' own pair above.
     secondary_grades_json TEXT,
-    au_eq_grade_g_m3      REAL
+    au_eq_grade_g_m3      REAL,
+    -- Regular 3D block model (core/block_model.py): thickness_m is the block height, depth_m the depth of the
+    -- block centre below the ground surface; the rest describe the kriging of the block.
+    depth_m             REAL,
+    n_holes             INTEGER,
+    slope_of_regression REAL,
+    kriging_efficiency  REAL,
+    avg_distance_m      REAL,
+    estimation_pass     INTEGER
+);
+
+-- Live variography model, estimation settings and the summary of the last run of one target, as JSON
+-- (keys "variogram", "estimation", "run"; see core/variography.py and core/block_model.py).
+CREATE TABLE IF NOT EXISTS mre_target_settings (
+    target_id     TEXT PRIMARY KEY REFERENCES mre_targets(target_id),
+    settings_json TEXT NOT NULL
 );
 
 -- Feature 1 (multi-grade blocks + metal equivalents): a secondary analyte

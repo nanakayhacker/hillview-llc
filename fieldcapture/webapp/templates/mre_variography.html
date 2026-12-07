@@ -1,0 +1,340 @@
+{% extends "base.html" %}
+{% block title %}Variography -- {{ target.target_id }}{% endblock %}
+{% block content %}
+<h1>{{ icon('bar-chart', size=28) }} Live variography -- {{ target.target_id }} <span class="muted">({{ target.project }})</span></h1>
+<p class="muted">{{ exp.stats.n }} composites from {{ exp.stats.n_pits }} pits inside the boundary and their significant
+  intercepts{% if settings.flatten == 'surface' %}, flattened to depth below each pit collar{% else %}, in true RL{% endif %}.
+  Model shown: <b id="model-source">{{ source }}</b>{% if saved.saved_at %} (saved {{ saved.saved_at }}){% endif %}.
+  Work through the six steps; the model curves follow the sliders instantly, and the experimental variograms are recomputed
+  when you change lags, tolerances or the direction. <b>Save</b> stores the model; the next estimate krige with it.</p>
+
+<script src="{{ url_for('static', filename='vendor/plotly.min.js') }}"></script>
+<style>
+  .vg-grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 12px; }
+  .vg-card { background:#fff; border:1px solid #e3e3e3; border-radius:8px; padding:10px 12px; }
+  .vg-card h3 { margin:2px 0 6px; font-size:1rem; }
+  .vg-row { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; margin:4px 0; font-size:.88rem; }
+  .vg-row label { display:flex; gap:6px; align-items:center; }
+  .vg-row input[type=number] { width:86px; }
+  .vg-row input[type=range] { width:170px; }
+  .vg-note { font-size:.82rem; color:#555; margin:4px 0; }
+  .vg-kpi { display:inline-block; margin-right:14px; font-size:.86rem; }
+  .vg-kpi b { font-size:1rem; }
+  .vg-warn { color:#b00020; }
+  .vg-bar { position:sticky; top:0; z-index:5; background:#f7f9fc; border:1px solid #dfe6f0; padding:8px 12px; border-radius:8px; margin-bottom:10px; }
+</style>
+
+<div class="vg-bar">
+  <span class="vg-kpi">Nugget <b id="k-nugget"></b></span>
+  <span class="vg-kpi">Total sill <b id="k-sill"></b> <span class="muted">(variance <span id="k-var"></span>)</span></span>
+  <span class="vg-kpi">Nugget / sill <b id="k-ns"></b></span>
+  <span class="vg-kpi">Major <b id="k-az"></b>°</span>
+  <span class="vg-kpi">Ranges <b id="k-ranges"></b> m</span>
+  <span class="vg-kpi">Mean pit spacing <b>{{ '%.1f'|format(exp.stats.mean_pit_spacing_m or 0) }}</b> m</span>
+  <button type="button" id="btn-save">Save variogram</button>
+  <span id="save-msg" class="muted"></span>
+</div>
+
+<div class="vg-grid">
+  <div class="vg-card">
+    <h3>1. Statistics &rarr; sill</h3>
+    <div id="p-hist" style="height:260px"></div>
+    <div class="vg-row">
+      <label>Declustering cell (m) <input type="number" id="s-decluster_cell" step="any" min="0" value="{{ settings.decluster_cell or 0 }}"></label>
+      <label>Coordinates <select id="s-flatten">
+        <option value="surface" {% if settings.flatten == 'surface' %}selected{% endif %}>flattened (depth below surface)</option>
+        <option value="none" {% if settings.flatten == 'none' %}selected{% endif %}>true RL</option></select></label>
+    </div>
+    <p class="vg-note" id="stats-text"></p>
+    <button type="button" class="btn-small" id="btn-sill">Set total sill = variance</button>
+  </div>
+
+  <div class="vg-card">
+    <h3>2. Down-hole variogram &rarr; nugget</h3>
+    <div id="p-downhole" style="height:260px"></div>
+    <div class="vg-row">
+      <label>Down-hole lag (m) <input type="number" id="s-downhole_lag" step="any" min="0.05" value="{{ settings.downhole_lag }}"></label>
+    </div>
+    <p class="vg-note">Pairs inside the same pit, by vertical separation. Read the nugget where the first points extrapolate
+      to zero separation; the curve is the model's vertical (minor) direction.</p>
+  </div>
+
+  <div class="vg-card">
+    <h3>3. Variogram map and radial ranges &rarr; major direction</h3>
+    <div style="display:flex; gap:6px;">
+      <div id="p-map" style="height:280px; flex:1"></div>
+      <div id="p-rose" style="height:280px; flex:1"></div>
+    </div>
+    <div class="vg-row">
+      <label>Major azimuth (°) <input type="range" id="s-azimuth" min="0" max="179" step="1" value="{{ settings.azimuth|round(0)|int }}">
+        <input type="number" id="s-azimuth-n" min="0" max="179" step="1" value="{{ settings.azimuth|round(0)|int }}"></label>
+      <span class="muted" id="rose-suggest"></span>
+    </div>
+    <p class="vg-note">Low semivariance (dark) stretches along the direction of best continuity. The rose shows the
+      range reached in each direction; hollow bars never reached the sill within the lags used (the range is longer).
+      Click a bar to take its direction.</p>
+  </div>
+
+  <div class="vg-card">
+    <h3>4. Directional variograms</h3>
+    <div class="vg-row">
+      <label>Lag (m) <input type="number" id="s-lag" step="any" min="0.5" value="{{ settings.lag }}"></label>
+      <label>Lags <input type="number" id="s-n_lags" step="1" min="3" max="40" value="{{ settings.n_lags }}"></label>
+      <label>Angle tolerance (°) <input type="number" id="s-angle_tol" step="any" min="2" max="90" value="{{ settings.angle_tol }}"></label>
+      <label>Bandwidth (m) <input type="number" id="s-bandwidth" step="any" min="0" value="{{ settings.bandwidth or '' }}" placeholder="none"></label>
+      <label>Vertical tolerance (m) <input type="number" id="s-vertical_tol" step="any" min="0.05" value="{{ settings.vertical_tol }}"></label>
+    </div>
+    <div id="p-major" style="height:240px"></div>
+    <div id="p-semi" style="height:240px"></div>
+  </div>
+
+  <div class="vg-card">
+    <h3>5. Model</h3>
+    <div class="vg-row">
+      <label>Nugget <input type="range" id="m-nugget-r" min="0" step="any"><input type="number" id="m-nugget" step="any" min="0"></label>
+    </div>
+    {% for i in (0, 1) %}
+    <fieldset style="border:1px solid #e6e6e6; border-radius:6px; margin:6px 0; padding:4px 8px;">
+      <legend style="font-size:.85rem;">Structure {{ i + 1 }}{% if i == 1 %} <span class="muted">(optional, sill 0 = off)</span>{% endif %}</legend>
+      <div class="vg-row">
+        <label>Type <select id="m{{ i }}-type"><option>spherical</option><option>exponential</option><option>gaussian</option></select></label>
+        <label>Sill <input type="range" id="m{{ i }}-sill-r" min="0" step="any"><input type="number" id="m{{ i }}-sill" step="any" min="0"></label>
+      </div>
+      <div class="vg-row">
+        <label>Major <input type="range" id="m{{ i }}-major-r" min="0.5" step="any"><input type="number" id="m{{ i }}-major" step="any" min="0.1"></label>
+        <label>Semi-major <input type="range" id="m{{ i }}-semi-r" min="0.5" step="any"><input type="number" id="m{{ i }}-semi" step="any" min="0.1"></label>
+        <label>Minor (vertical) <input type="range" id="m{{ i }}-minor-r" min="0.05" step="any"><input type="number" id="m{{ i }}-minor" step="any" min="0.05"></label>
+      </div>
+    </fieldset>
+    {% endfor %}
+    <div class="vg-row">
+      <button type="button" class="btn-small" id="btn-fit">Assisted fit</button>
+      <label><input type="checkbox" id="fit-keep-az"> keep my major azimuth</label>
+    </div>
+    <p class="vg-note">Assisted fit: sill from the (declustered) variance, nugget and vertical range from the down-hole
+      variogram, major direction from the radial ranges, horizontal ranges by pair-weighted least squares. Adjust anything afterwards.</p>
+    <p class="vg-note" id="fit-quality"></p>
+  </div>
+
+  <div class="vg-card">
+    <h3>4b. Minor (vertical) direction</h3>
+    <div id="p-minor" style="height:240px"></div>
+    <h3>6. Use the model</h3>
+    <p class="vg-note">Saving stores this model on the target; <a href="{{ url_for('mre_target_detail', target_id=target.target_id) }}">re-run the estimation</a>
+      to krige the block model with it. The block search ellipsoid follows the model's major azimuth and the ratios of
+      its ranges. Remove the saved model to go back to the automatic fit.</p>
+    <form method="post" action="{{ url_for('mre_variography_reset', target_id=target.target_id) }}">
+      <button type="submit" class="btn-small">Remove saved model (use automatic fit)</button>
+    </form>
+  </div>
+</div>
+<p><a href="{{ url_for('mre_target_detail', target_id=target.target_id) }}">&larr; back to target {{ target.target_id }}</a></p>
+
+<script>
+(function () {
+  const TID = {{ target.target_id|tojson }};
+  const URL_DATA = {{ url_for('mre_variography_data', target_id=target.target_id)|tojson }};
+  const URL_FIT = {{ url_for('mre_variography_fit', target_id=target.target_id)|tojson }};
+  const URL_SAVE = {{ url_for('mre_variography_save', target_id=target.target_id)|tojson }};
+  let EXP = {{ exp|tojson }};
+  let MODEL = {{ model|tojson }};
+  const BLUE = '#257de0', ORANGE = '#f47230', GREY = '#999';
+  const LAY = {margin: {l: 50, r: 10, t: 30, b: 40}, paper_bgcolor: '#fff', plot_bgcolor: '#fff', showlegend: false,
+               xaxis: {gridcolor: '#eee', title: 'Separation (m)'}, yaxis: {gridcolor: '#eee', title: 'γ(h)', rangemode: 'tozero'}};
+  const CFG = {displaylogo: false, responsive: true};
+  const $ = (id) => document.getElementById(id);
+
+  // ---- model evaluation (same formulas as core/variography.py)
+  function unit(type, h) {
+    if (type === 'spherical') return h >= 1 ? 1 : 1.5 * h - 0.5 * h * h * h;
+    if (type === 'exponential') return 1 - Math.exp(-3 * h);
+    return 1 - Math.exp(-3 * h * h);
+  }
+  function gammaAxis(m, h, axis) {
+    if (h <= 0) return 0;
+    let g = m.nugget;
+    for (const s of m.structures) {
+      if (!(s.sill > 0)) continue;
+      const a = axis === 'major' ? s.major : axis === 'semi' ? s.semi : s.minor;
+      g += s.sill * unit(s.type, h / a);
+    }
+    return g;
+  }
+  const totalSill = (m) => m.nugget + m.structures.reduce((t, s) => t + (s.sill > 0 ? s.sill : 0), 0);
+  function curve(axis, hmax) {
+    const xs = [], ys = [];
+    for (let i = 0; i <= 80; i++) { const h = hmax * i / 80; xs.push(h); ys.push(gammaAxis(MODEL, h, axis)); }
+    return {x: xs, y: ys, mode: 'lines', line: {color: ORANGE, width: 2.5}, name: 'Model', hoverinfo: 'skip'};
+  }
+  function pts(points, name) {
+    const mx = Math.max(1, ...points.map(p => p.pairs));
+    return {x: points.map(p => p.h), y: points.map(p => p.gamma), mode: 'markers', name: name,
+            marker: {color: BLUE, size: points.map(p => 6 + 12 * p.pairs / mx), line: {color: '#fff', width: 1}},
+            text: points.map(p => p.pairs + ' pairs'), hovertemplate: 'h %{x:.2f} m<br>γ %{y:.4g}<br>%{text}<extra></extra>'};
+  }
+  function sillRef() { const s = EXP.stats; return (EXP.settings.decluster_cell > 0 ? s.declustered_variance : s.variance) || 0; }
+  function sillLine(hmax) { return {x: [0, hmax], y: [sillRef(), sillRef()], mode: 'lines', line: {color: GREY, dash: 'dash', width: 1}, hoverinfo: 'skip', name: 'Variance'}; }
+  function wsse(points, axis) {
+    let e = 0, n = 0; for (const p of points) { e += p.pairs * Math.pow(p.gamma - gammaAxis(MODEL, p.h, axis), 2); n += p.pairs; }
+    return n ? e / n : null;
+  }
+
+  function drawModelPlots() {
+    const az = MODEL.azimuth;
+    const hmaxH = Math.max(EXP.settings.lag * (EXP.settings.n_lags + 0.5), ...MODEL.structures.map(s => (s.sill > 0 ? s.major * 1.2 : 0)));
+    const dh = EXP.downhole || [];
+    const hmaxV = Math.max(EXP.settings.downhole_lag * 4, ...dh.map(p => p.h * 1.1), ...MODEL.structures.map(s => (s.sill > 0 ? s.minor * 1.3 : 0)));
+    const expMax = Math.max(0, ...dh.map(p => p.gamma), ...(EXP.major || []).map(p => p.gamma), ...(EXP.semi || []).map(p => p.gamma));
+    const top = Math.max(totalSill(MODEL), sillRef(), expMax) * 1.15 || 1;
+    const mk = (title, extra) => Object.assign({}, LAY, {title: {text: title, font: {size: 12}}, yaxis: Object.assign({}, LAY.yaxis, {range: [0, top]})}, extra || {});
+    Plotly.react('p-downhole', [pts(dh, 'Down-hole'), curve('minor', hmaxV), sillLine(hmaxV)], mk('Down-hole (vertical)'), CFG);
+    Plotly.react('p-minor', [pts(dh, 'Minor'), curve('minor', hmaxV), sillLine(hmaxV)], mk('Minor: vertical'), CFG);
+    Plotly.react('p-major', [pts(EXP.major || [], 'Major'), curve('major', hmaxH), sillLine(hmaxH)],
+                 mk('Major: azimuth ' + EXP.settings.azimuth.toFixed(0) + '°'), CFG);
+    Plotly.react('p-semi', [pts(EXP.semi || [], 'Semi-major'), curve('semi', hmaxH), sillLine(hmaxH)],
+                 mk('Semi-major: azimuth ' + ((EXP.settings.azimuth + 90) % 180).toFixed(0) + '°'), CFG);
+    // KPIs
+    const ts = totalSill(MODEL), v = sillRef();
+    $('k-nugget').textContent = MODEL.nugget.toPrecision(3);
+    $('k-sill').textContent = ts.toPrecision(3);
+    $('k-var').textContent = v.toPrecision(3);
+    $('k-ns').textContent = ts > 0 ? (100 * MODEL.nugget / ts).toFixed(0) + '%' : '-';
+    $('k-az').textContent = az.toFixed(0);
+    const s0 = MODEL.structures.reduce((a, b) => (b.sill > a.sill ? b : a));
+    $('k-ranges').textContent = s0.major.toFixed(1) + ' / ' + s0.semi.toFixed(1) + ' / ' + s0.minor.toFixed(2);
+    const q = ['major', 'semi', 'minor'].map(a => { const pp = a === 'minor' ? dh : (EXP[a] || []); const e = wsse(pp, a); return e == null ? a + ': no pairs' : a + ' ' + e.toExponential(2); });
+    let warn = '';
+    if (v > 0 && Math.abs(ts - v) / v > 0.25) warn += ' <span class="vg-warn">Total sill differs from the variance by more than 25%.</span>';
+    if (s0.semi > s0.major) warn += ' <span class="vg-warn">Semi-major range is longer than the major range: swap them or turn the azimuth by 90°.</span>';
+    $('fit-quality').innerHTML = 'Pair-weighted mean squared misfit: ' + q.join(', ') + '.' + warn;
+  }
+
+  function drawExperimentalOnly() {
+    const s = EXP.stats;
+    Plotly.react('p-hist', [{x: s.hist_edges.slice(0, -1).map((e, i) => (e + s.hist_edges[i + 1]) / 2), y: s.hist_counts, type: 'bar',
+                             marker: {color: '#9dc8f7', line: {color: '#2370cd', width: 1}}, hovertemplate: '%{x:.3f} g/m³: %{y}<extra></extra>'}],
+                 Object.assign({}, LAY, {title: {text: 'Composite grades', font: {size: 12}}, xaxis: {title: 'Grade (g/m³)'}, yaxis: {title: 'Count'}}), CFG);
+    $('stats-text').innerHTML = `n ${s.n}, mean ${s.mean.toFixed(3)}, variance <b>${s.variance.toPrecision(4)}</b>, CV ${s.cv == null ? '-' : s.cv.toFixed(2)}`
+      + (EXP.settings.decluster_cell > 0 ? `; declustered (cell ${EXP.settings.decluster_cell} m): mean ${s.declustered_mean.toFixed(3)}, variance <b>${s.declustered_variance.toPrecision(4)}</b>` : '')
+      + `; median ${s.median.toFixed(3)}, P90 ${s.p90.toFixed(3)}, max ${s.max.toFixed(3)}; depth ${s.depth_min.toFixed(1)}-${s.depth_max.toFixed(1)} m.`;
+    const vm = EXP.map;
+    const r = Math.max(...vm.dx.map(Math.abs));
+    const t = MODEL.azimuth * Math.PI / 180;
+    Plotly.react('p-map', [{z: vm.gamma, x: vm.dx, y: vm.dy, type: 'heatmap', colorscale: 'Viridis', showscale: false,
+                            customdata: vm.pairs, hovertemplate: 'dx %{x} dy %{y}<br>γ %{z:.4g}<br>%{customdata} pairs<extra></extra>'},
+                           {x: [-r * Math.sin(t), r * Math.sin(t)], y: [-r * Math.cos(t), r * Math.cos(t)], mode: 'lines', line: {color: '#fff', width: 2}, hoverinfo: 'skip'}],
+                 {margin: {l: 40, r: 5, t: 30, b: 35}, title: {text: 'Variogram map', font: {size: 12}}, showlegend: false,
+                  xaxis: {title: 'dx east (m)'}, yaxis: {title: 'dy north (m)', scaleanchor: 'x'}}, CFG);
+    const rows = EXP.radial.rows.filter(rw => rw.range != null);
+    const th = rows.map(rw => rw.azimuth).concat(rows.map(rw => rw.azimuth + 180));
+    const rr = rows.map(rw => rw.range).concat(rows.map(rw => rw.range));
+    const fill = rows.map(rw => rw.reached ? BLUE : 'rgba(37,125,224,0.15)'); const fills = fill.concat(fill);
+    Plotly.react('p-rose', [{type: 'barpolar', theta: th, r: rr, marker: {color: fills, line: {color: BLUE, width: 1}},
+                             customdata: rows.map(rw => rw.azimuth).concat(rows.map(rw => rw.azimuth)),
+                             hovertemplate: '%{customdata}°: range %{r:.1f} m<extra></extra>'}],
+                 {margin: {l: 20, r: 20, t: 30, b: 20}, title: {text: 'Radial ranges', font: {size: 12}}, showlegend: false,
+                  polar: {angularaxis: {direction: 'clockwise', rotation: 90}, radialaxis: {ticksuffix: ' m'}}}, CFG);
+    const sug = EXP.radial.suggested_major_azimuth;
+    $('rose-suggest').textContent = sug == null ? '' : 'Suggested major: ' + sug.toFixed(0) + '°';
+    const rose = $('p-rose');
+    if (!rose._clickBound) {
+      rose.on('plotly_click', (ev) => { const az = ev.points[0].customdata; setAzimuth(az, true); });
+      rose._clickBound = true;
+    }
+  }
+
+  // ---- model <-> form
+  const STRUCT_FIELDS = ['sill', 'major', 'semi', 'minor'];
+  function ranges() {
+    const ts = Math.max(totalSill(MODEL), sillRef(), 1e-9);
+    const hmax = Math.max(EXP.settings.lag * (EXP.settings.n_lags + 0.5) * 2, 10);
+    const vmax = Math.max(EXP.settings.downhole_lag * 15, 10);
+    $('m-nugget-r').max = ts * 1.5; $('m-nugget-r').step = ts / 200;
+    for (let i = 0; i < 2; i++) {
+      $(`m${i}-sill-r`).max = ts * 1.5; $(`m${i}-sill-r`).step = ts / 200;
+      $(`m${i}-major-r`).max = hmax; $(`m${i}-semi-r`).max = hmax; $(`m${i}-minor-r`).max = vmax;
+      $(`m${i}-major-r`).step = hmax / 400; $(`m${i}-semi-r`).step = hmax / 400; $(`m${i}-minor-r`).step = vmax / 400;
+    }
+  }
+  function modelToForm() {
+    while (MODEL.structures.length < 2) {
+      const s = MODEL.structures[0] || {major: 50, semi: 50, minor: 2};
+      MODEL.structures.push({type: 'spherical', sill: 0, major: s.major * 2, semi: s.semi * 2, minor: s.minor * 2});
+    }
+    ranges();
+    $('m-nugget').value = +MODEL.nugget.toPrecision(4); $('m-nugget-r').value = MODEL.nugget;
+    MODEL.structures.forEach((s, i) => {
+      $(`m${i}-type`).value = s.type;
+      for (const f of STRUCT_FIELDS) { $(`m${i}-${f}`).value = +(+s[f]).toPrecision(4); $(`m${i}-${f}-r`).value = s[f]; }
+    });
+    $('s-azimuth').value = Math.round(MODEL.azimuth); $('s-azimuth-n').value = Math.round(MODEL.azimuth);
+  }
+  function bindModel() {
+    const link = (numId, rangeId, setter) => {
+      $(numId).addEventListener('input', () => { const v = parseFloat($(numId).value); if (isFinite(v)) { setter(v); $(rangeId).value = v; drawModelPlots(); } });
+      $(rangeId).addEventListener('input', () => { const v = parseFloat($(rangeId).value); setter(v); $(numId).value = +v.toPrecision(4); drawModelPlots(); });
+    };
+    link('m-nugget', 'm-nugget-r', (v) => { MODEL.nugget = Math.max(0, v); });
+    for (let i = 0; i < 2; i++) {
+      $(`m${i}-type`).addEventListener('change', () => { MODEL.structures[i].type = $(`m${i}-type`).value; drawModelPlots(); });
+      for (const f of STRUCT_FIELDS) link(`m${i}-${f}`, `m${i}-${f}-r`, (v) => { MODEL.structures[i][f] = Math.max(f === 'sill' ? 0 : 0.01, v); });
+    }
+  }
+
+  // ---- experimental settings -> server
+  const SETTING_IDS = ['lag', 'n_lags', 'angle_tol', 'bandwidth', 'vertical_tol', 'downhole_lag', 'decluster_cell'];
+  function settingsQuery() {
+    const q = new URLSearchParams();
+    for (const k of SETTING_IDS) { const v = $('s-' + k).value; if (v !== '') q.set(k, v); }
+    q.set('azimuth', $('s-azimuth-n').value); q.set('flatten', $('s-flatten').value);
+    return q;
+  }
+  let timer = null;
+  function refresh() {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const r = await fetch(URL_DATA + '?' + settingsQuery().toString());
+      if (!r.ok) return;
+      EXP = await r.json(); drawExperimentalOnly(); ranges(); drawModelPlots();
+    }, 250);
+  }
+  function setAzimuth(az, fetchNow) {
+    az = ((Math.round(az) % 180) + 180) % 180;
+    MODEL.azimuth = az; $('s-azimuth').value = az; $('s-azimuth-n').value = az;
+    drawModelPlots(); if (fetchNow) refresh();
+  }
+  for (const k of SETTING_IDS) $('s-' + k).addEventListener('change', refresh);
+  $('s-flatten').addEventListener('change', () => { MODEL.flatten = $('s-flatten').value; refresh(); });
+  $('s-azimuth').addEventListener('input', () => setAzimuth(parseFloat($('s-azimuth').value), false));
+  $('s-azimuth').addEventListener('change', refresh);
+  $('s-azimuth-n').addEventListener('change', () => setAzimuth(parseFloat($('s-azimuth-n').value), true));
+  $('btn-sill').addEventListener('click', () => {
+    const v = sillRef(); const rest = MODEL.structures.slice(1).reduce((t, s) => t + (s.sill > 0 ? s.sill : 0), 0);
+    MODEL.structures[0].sill = Math.max(0, v - MODEL.nugget - rest); modelToForm(); drawModelPlots();
+  });
+  $('btn-fit').addEventListener('click', async () => {
+    const body = Object.fromEntries(settingsQuery().entries());
+    body.type = $('m0-type').value; body.keep_azimuth = $('fit-keep-az').checked;
+    $('btn-fit').disabled = true;
+    const r = await fetch(URL_FIT, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    $('btn-fit').disabled = false;
+    if (!r.ok) { alert('Fit failed'); return; }
+    const d = await r.json(); MODEL = d.model; EXP = d.exp;
+    $('model-source').textContent = 'assisted fit (not saved yet)';
+    modelToForm(); drawExperimentalOnly(); drawModelPlots();
+  });
+  $('btn-save').addEventListener('click', async () => {
+    const m = JSON.parse(JSON.stringify(MODEL));
+    m.structures = m.structures.filter((s, i) => i === 0 || s.sill > 0);
+    m.flatten = $('s-flatten').value;
+    const settings = Object.fromEntries(settingsQuery().entries());
+    const r = await fetch(URL_SAVE, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({model: m, settings: settings})});
+    const d = await r.json();
+    if (d.ok) { $('save-msg').textContent = 'Saved ' + new Date().toLocaleTimeString() + '. Re-run the estimation to use it.'; $('model-source').textContent = 'saved'; }
+    else { $('save-msg').innerHTML = '<span class="vg-warn">' + (d.errors || ['not saved']).join('; ') + '</span>'; }
+  });
+
+  bindModel(); modelToForm(); drawExperimentalOnly(); drawModelPlots();
+})();
+</script>
+{% endblock %}

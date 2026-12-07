@@ -172,6 +172,12 @@ class Repository:
             self.conn.execute("ALTER TABLE mre_target_blocks ADD COLUMN secondary_grades_json TEXT")
         if "au_eq_grade_g_m3" not in existing_block_columns:
             self.conn.execute("ALTER TABLE mre_target_blocks ADD COLUMN au_eq_grade_g_m3 REAL")
+        # Regular 3D block model (core/block_model.py): NULL for rows of the earlier 2D estimator.
+        for column, sql_type in (("depth_m", "REAL"), ("n_holes", "INTEGER"), ("slope_of_regression", "REAL"),
+                                 ("kriging_efficiency", "REAL"), ("avg_distance_m", "REAL"),
+                                 ("estimation_pass", "INTEGER")):
+            if column not in existing_block_columns:
+                self.conn.execute(f"ALTER TABLE mre_target_blocks ADD COLUMN {column} {sql_type}")
 
         existing_block_estimate_columns = {
             row["name"] for row in self.conn.execute("PRAGMA table_info(block_estimates)").fetchall()
@@ -1139,6 +1145,7 @@ class Repository:
     @_locked
     def delete_mre_target(self, target_id: str) -> None:
         self.conn.execute("DELETE FROM mre_target_blocks WHERE target_id = ?", (target_id,))
+        self.conn.execute("DELETE FROM mre_target_settings WHERE target_id = ?", (target_id,))
         self.conn.execute("DELETE FROM mre_targets WHERE target_id = ?", (target_id,))
         self.conn.commit()
 
@@ -1154,13 +1161,16 @@ class Repository:
                 """INSERT INTO mre_target_blocks
                        (target_id, block_x, block_y, block_size_m, grade_g_m3, diluted_grade_g_m3, kriging_variance,
                         n_samples_used, thickness_m, volume_m3, tonnage_t, resource_oz, classification, block_top_rl,
-                        secondary_grades_json, au_eq_grade_g_m3)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        secondary_grades_json, au_eq_grade_g_m3, depth_m, n_holes, slope_of_regression,
+                        kriging_efficiency, avg_distance_m, estimation_pass)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     b.target_id, b.block_x, b.block_y, b.block_size_m, b.grade_g_m3, b.diluted_grade_g_m3,
                     b.kriging_variance, b.n_samples_used, b.thickness_m, b.volume_m3, b.tonnage_t, b.resource_oz,
                     b.classification, b.block_top_rl,
                     json.dumps(b.secondary_grades_g_m3) if b.secondary_grades_g_m3 else None, b.au_eq_grade_g_m3,
+                    b.depth_m, b.n_holes, b.slope_of_regression, b.kriging_efficiency, b.avg_distance_m,
+                    b.estimation_pass,
                 ),
             )
         self.conn.execute(
@@ -1178,9 +1188,35 @@ class Repository:
     @_locked
     def get_mre_target_blocks(self, target_id: str) -> list[MreTargetBlock]:
         rows = self.conn.execute(
-            "SELECT * FROM mre_target_blocks WHERE target_id = ? ORDER BY block_x, block_y", (target_id,)
+            "SELECT * FROM mre_target_blocks WHERE target_id = ? ORDER BY block_x, block_y, block_top_rl DESC",
+            (target_id,)
         ).fetchall()
         return [_row_to_mre_target_block(r) for r in rows]
+
+    @_locked
+    def get_mre_target_settings(self, target_id: str) -> dict:
+        """Live variography model, estimation settings and last-run summary of a target ({} when none)."""
+        row = self.conn.execute(
+            "SELECT settings_json FROM mre_target_settings WHERE target_id = ?", (target_id,)
+        ).fetchone()
+        return json.loads(row["settings_json"]) if row else {}
+
+    @_locked
+    def update_mre_target_settings(self, target_id: str, **sections) -> dict:
+        """Replaces the given top-level sections ("variogram", "estimation", "run"); a value of None removes it."""
+        current = self.get_mre_target_settings(target_id)
+        for key, value in sections.items():
+            if value is None:
+                current.pop(key, None)
+            else:
+                current[key] = value
+        self.conn.execute(
+            "INSERT INTO mre_target_settings (target_id, settings_json) VALUES (?, ?) "
+            "ON CONFLICT(target_id) DO UPDATE SET settings_json = excluded.settings_json",
+            (target_id, json.dumps(current)),
+        )
+        self.conn.commit()
+        return current
 
     # ------------------------------------------------------------------
     # Feature 2 -- pit-shell nested-floor config. Plain CRUD, no cascade
@@ -1469,4 +1505,11 @@ def _row_to_mre_target_block(row: sqlite3.Row) -> MreTargetBlock:
         block_size_m=row["block_size_m"], block_top_rl=row["block_top_rl"],
         secondary_grades_g_m3=json.loads(row["secondary_grades_json"]) if row["secondary_grades_json"] else {},
         au_eq_grade_g_m3=row["au_eq_grade_g_m3"],
+        depth_m=_opt(row, "depth_m"), n_holes=_opt(row, "n_holes"),
+        slope_of_regression=_opt(row, "slope_of_regression"), kriging_efficiency=_opt(row, "kriging_efficiency"),
+        avg_distance_m=_opt(row, "avg_distance_m"), estimation_pass=_opt(row, "estimation_pass"),
     )
+
+
+def _opt(row: sqlite3.Row, key: str):
+    return row[key] if key in row.keys() else None

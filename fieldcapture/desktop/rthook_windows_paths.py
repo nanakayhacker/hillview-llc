@@ -28,7 +28,10 @@ import sys
 
 REDIRECT_ABOVE = 80
 FOREIGN_DATA_VARS = ('GDAL_DATA', 'GDAL_DRIVER_PATH', 'PROJ_LIB', 'PROJ_DATA', 'PROJ_CURL_CA_BUNDLE')
-FOREIGN_DLL_PREFIXES = ('gdal', 'proj', 'geos')
+# Exact names of GDAL/PROJ/GEOS libraries as other installs ship them (gdal.dll, gdal309.dll, gdal_309.dll,
+# proj.dll, proj_9.dll, proj_9_3.dll, geos.dll, geos_c.dll). A bare prefix is not enough: System32 holds
+# ProjectedFSLib.dll, and an earlier prefix test dropped System32 from PATH.
+FOREIGN_DLL_PATTERN = r'^(gdal_?\d*|proj(_\d+)*|geos(_c)?)\.dll$'
 
 
 def _norm(p):
@@ -108,15 +111,19 @@ def _clean_environment(bundle_roots, fixes):
     if removed:
         fixes['removed_env'] = removed
 
+    import re
+    pattern = re.compile(FOREIGN_DLL_PATTERN, re.IGNORECASE)
+    system_roots = [_norm(r) for r in (os.environ.get('SystemRoot'), os.environ.get('windir')) if r]
     kept, dropped = [], []
     for entry in os.environ.get('PATH', '').split(os.pathsep):
         foreign = False
-        if entry and not _inside(entry, bundle_roots) and os.path.isdir(entry):
+        if (entry and not _inside(entry, bundle_roots) and not _inside(entry, system_roots)
+                and os.path.isdir(entry)):
             try:
                 names = os.listdir(entry)
             except OSError:
                 names = []
-            foreign = any(n.lower().endswith('.dll') and n.lower().startswith(FOREIGN_DLL_PREFIXES) for n in names)
+            foreign = any(pattern.match(n) for n in names)
         (dropped if foreign else kept).append(entry)
     if dropped:
         os.environ['PATH'] = os.pathsep.join(kept)

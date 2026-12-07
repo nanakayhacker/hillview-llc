@@ -94,7 +94,13 @@ def _foreign_proj(base: Path) -> dict:
     (share / 'proj').mkdir(parents=True, exist_ok=True)
     (share / 'gdal').mkdir(parents=True, exist_ok=True)
     (share / 'proj' / 'proj.db').write_bytes(b'not a PROJ database' * 100)
-    return dict(PROJ_LIB=str(share / 'proj'), PROJ_DATA=str(share / 'proj'), GDAL_DATA=str(share / 'gdal'))
+    # A foreign GDAL bin folder first on PATH, with a fake gdal DLL: the app must take it off PATH.
+    bin_dir = base / 'OSGeo4W' / 'bin'
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    (bin_dir / 'gdal309.dll').write_bytes(b'MZ not a real library')
+    path = str(bin_dir) + os.pathsep + os.environ.get('PATH', '')
+    return dict(PROJ_LIB=str(share / 'proj'), PROJ_DATA=str(share / 'proj'), GDAL_DATA=str(share / 'gdal'),
+                PATH=path)
 
 
 def _start(exe: Path, home: Path, extra_env: dict):
@@ -125,6 +131,10 @@ def check(c: Client, synthetic: Path):
     assert st['ok'] and not failed, f'self-test failed: {failed}'
     assert st['startup'].get('redirected_to'), 'the deep install folder was not redirected'
     assert st['startup'].get('removed_env', {}).get('PROJ_LIB'), 'the foreign PROJ_LIB was not ignored'
+    removed = [p.lower() for p in st['startup'].get('removed_from_path', [])]
+    assert any(p.endswith(os.path.join('osgeo4w', 'bin')) for p in removed), f'foreign GDAL bin kept: {removed}'
+    windir = os.environ.get('SystemRoot', 'C:\\Windows').lower()
+    assert not any(p.startswith(windir) for p in removed), f'a Windows system folder was taken off PATH: {removed}'
     assert c.req('/alluvial-prospectivity/selftest')[0] == 200
 
     code, loc, _ = c.req('/alluvial-prospectivity/projects', data=dict(name='Deep folder check'))
@@ -168,7 +178,7 @@ def check(c: Client, synthetic: Path):
         assert need in names, need
     print('prospectivity run OK:', res['winner'], 'bundle files:', len(names))
 
-    for path in ('/', '/mre-targets', '/drillhole-3d'):
+    for path in ('/', '/mre-targets', '/drillhole-3d', '/drillhole-sections'):
         code = c.req(path)[0]
         assert code in (200, 302), (path, code)
 

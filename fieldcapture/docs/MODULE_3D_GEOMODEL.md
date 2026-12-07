@@ -164,6 +164,9 @@ mocked).
 
 `core/mre_geospatial.py` gained `_top_ore_relief_m` (the gempy top-of-
 ore wireframe's own real z-range across one block's footprint) and
+**Update: sub-blocking has been removed.** The geospatial MRE now builds a regular block model (see
+`docs/MODULE_4B_GEOSPATIAL_MRE.md`); the paragraph below describes the earlier behaviour.
+
 `_expand_block_centers_with_subblocking`: a parent 20x20m block whose
 footprint shows top-of-ore relief past `SUB_BLOCK_RELIEF_THRESHOLD_M`
 (1.0m) is split into a 4x4 grid of 5x5m sub-blocks

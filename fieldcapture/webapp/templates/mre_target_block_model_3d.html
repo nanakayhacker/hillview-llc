@@ -2,32 +2,40 @@
 {% block title %}3D Block Model -- {{ target.target_id }}{% endblock %}
 {% block content %}
 <h1>{{ icon('cube', size=28) }} 3D Block Model -- {{ target.target_id }} <span class="muted">({{ target.project }})</span></h1>
-<p class="muted">Every kriged block drawn as a real 3D cuboid at its own real (Easting, Northing, RL) --
-  {% if has_wireframe %}with the target's own real gempy ore-zone wireframe overlaid for context.
-  {% else %}no gempy ore-zone wireframe is available for this target's own pits (too little real contact data to
-    fit one, or gempy itself is unavailable) -- the blocks alone, still at their own real elevation.
-  {% endif %}
-  Built with Plotly (<code>core/geomodel_3d.py</code>'s <code>build_block_model_figure</code>), the same library the
-  rest of this app's 3D/Analytics views use.</p>
+<p class="muted">The regular block model (no sub-blocks): every kriged block drawn as a cuboid at its real
+  Easting, Northing and RL, with the pits drilled down from their collars and the ground surface interpolated
+  between them. The vertical scale is exaggerated so thin alluvial layers stay readable; hover a block for its
+  grade, depth, classification, slope of regression and the pits that informed it.
+  {% if show_wireframe %}{% if has_wireframe %}The gempy ore-zone wireframe is overlaid.{% else %}No gempy ore-zone
+  wireframe could be fitted for these pits.{% endif %}{% endif %}</p>
 
-<form method="get" class="inline-form" style="margin-bottom:12px;">
-  <label for="color_by">Colour by</label>
+<form method="get" class="inline-form" style="margin-bottom:12px; display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center;">
+  <label for="color_by">Colour by
   <select name="color_by" id="color_by" onchange="this.form.submit()">
     {% for choice in color_by_choices %}
-      <option value="{{ choice }}" {% if choice == color_by %}selected{% endif %}>
-        {% if choice == "grade" %}Diluted grade (g/m³)
-        {% elif choice == "classification" %}Classification (Measured/Indicated/Inferred)
-        {% else %}Pit shell{% endif %}
-      </option>
+      <option value="{{ choice }}" {% if choice == color_by %}selected{% endif %}>{{ color_labels[choice] }}</option>
     {% endfor %}
-  </select>
+  </select></label>
+  <label>Show blocks ≥ <input type="number" name="cutoff" step="any" min="0" value="{{ cutoff }}" style="width:80px"> g/m³</label>
+  <label>Vertical exaggeration <input type="number" name="ve" step="any" min="1" max="100" value="{{ ve if ve else '' }}"
+         placeholder="auto ({{ '%.0f'|format(auto_ve) }}x)" style="width:110px"></label>
+  <input type="hidden" name="holes" value="0">
+  <label><input type="checkbox" name="holes" value="1" {% if show_holes %}checked{% endif %}> pits</label>
+  <input type="hidden" name="surface" value="0">
+  <label><input type="checkbox" name="surface" value="1" {% if show_surface %}checked{% endif %}> ground surface</label>
+  <label><input type="checkbox" name="wireframe" value="1" {% if show_wireframe %}checked{% endif %}> gempy wireframe</label>
+  <button type="submit" class="btn-small">Update</button>
 </form>
+<p class="muted" style="font-size:.85rem">Other views:
+  <a href="{{ url_for('mre_plans', target_id=target.target_id) }}">2D flattened plans, grade-tonnage and swath plots</a> ·
+  <a href="{{ url_for('drillhole_sections_page', project=target.project, target=target.target_id) }}">drillhole sections through the model</a> ·
+  <a href="{{ url_for('mre_variography', target_id=target.target_id) }}">variography</a></p>
 
 {% if truncated %}
   <div class="flash flash-error" style="margin-bottom:10px;">
-    This target has {{ n_blocks }} blocks -- showing the first {{ block_limit }} so this page stays responsive
-    (rendering all of them at once as individual 3D cuboids can freeze the tab). The full block model is still in
-    the table and shapefile export on the target's own detail page.
+    This target has {{ n_blocks }} blocks -- showing the first {{ block_limit }} so this page stays responsive.
+    Raise the cut-off to see the higher-grade part of the model. The full block model is in the table, the CSV and
+    the shapefile export on the target's own detail page.
   </div>
 {% endif %}
 

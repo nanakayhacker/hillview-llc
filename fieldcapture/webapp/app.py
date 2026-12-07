@@ -136,7 +136,7 @@ DRILLHOLE_3D_DEFAULT_PIT_LIMIT = 15
 # 12-face cuboid), and rendering all of them into one WebGL scene the
 # instant the page loads risks the exact same frozen-tab, unclickable-
 # nav bug DRILLHOLE_3D_DEFAULT_PIT_LIMIT already guards against there.
-BLOCK_MODEL_3D_DEFAULT_BLOCK_LIMIT = 600
+BLOCK_MODEL_3D_DEFAULT_BLOCK_LIMIT = 30000
 
 
 def _import_error_message(feature: str, exc: Exception) -> str:
@@ -259,6 +259,17 @@ def _webapp_dir() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys._MEIPASS) / "webapp"  # type: ignore[attr-defined]
     return Path(__file__).resolve().parent
+
+
+def _run_summary(run_info: dict | None) -> str:
+    """One line for the estimate flash message: variogram source and the block-vs-composite mean check."""
+    if not run_info:
+        return "regular blocks, no sub-blocking"
+    v = run_info.get("variogram") or {}
+    src = "saved live variogram" if v.get("source") == "live" else "automatic variogram fit"
+    diff = run_info.get("mean_difference_pct")
+    tail = f"; block mean {diff:+.1f}% vs declustered composites" if isinstance(diff, (int, float)) else ""
+    return f"regular {run_info.get('settings', {}).get('block_height_m', '?')} m blocks, {src}{tail}"
 
 
 def create_app(db_path: str | None = None, exports_dir: str | None = None, layers_dir: str | None = None) -> Flask:
@@ -1600,9 +1611,27 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                 if analyte not in secondary_analytes:
                     secondary_analytes.append(analyte)
         secondary_analytes.sort()
+        stored = repo.get_mre_target_settings(target_id)
+        try:
+            from core.block_model import EstimationSettings
+
+            est = EstimationSettings.from_dict(stored.get("estimation")).to_dict()
+        except ImportError:
+            est = {}
+        if totals is not None:
+            totals["volume_m3"] = sum(b.volume_m3 for b in blocks)
+            totals["n_columns"] = len({(round(b.block_x, 3), round(b.block_y, 3)) for b in blocks})
+            totals["block_height_m"] = blocks[0].thickness_m
+            totals["by_class_oz"] = {
+                cls: sum(b.resource_oz for b in blocks if b.classification == cls)
+                for cls in ("Measured", "Indicated", "Inferred")
+            }
+        # A big model's table is capped on the page; the CSV/shapefile export carries every block.
+        table_limit = 1000
         return render_template(
-            "mre_target_detail.html", target=target, boundary_layer=boundary_layer, blocks=blocks, totals=totals,
-            secondary_analytes=secondary_analytes,
+            "mre_target_detail.html", target=target, boundary_layer=boundary_layer, blocks=blocks[:table_limit],
+            totals=totals, secondary_analytes=secondary_analytes, est=est, run=stored.get("run") or {},
+            saved_variogram=stored.get("variogram") or {}, table_limit=table_limit,
         )
 
     @app.route("/mre-targets/<target_id>/estimate", methods=["POST"])
@@ -1620,9 +1649,12 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                 secondary_analytes=secondary_analytes, factors=factors,
             )
             repo.save_target_estimation(target_id, result.variogram, result.blocks)
+            if result.run_info is not None:
+                repo.update_mre_target_settings(target_id, run=result.run_info)
             flash(
                 f"Estimated {len(result.blocks)} blocks from {result.n_samples} samples across "
-                f"{result.n_pits} pits. Classification is INDICATIVE pending Competent Person review.",
+                f"{result.n_pits} pits ({_run_summary(result.run_info)}). Classification is INDICATIVE pending "
+                "Competent Person review.",
                 "success",
             )
         except GisError as exc:
@@ -1667,9 +1699,10 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
 
         reports_dir = app.layers_dir / target.project / "mre_reports"
         reports_dir.mkdir(parents=True, exist_ok=True)
+        run_info = repo.get_mre_target_settings(target_id).get("run")
         try:
             if fmt == "xlsx":
-                out_path = generate_target_xlsx(target, blocks, reports_dir / f"{target_id}.xlsx")
+                out_path = generate_target_xlsx(target, blocks, reports_dir / f"{target_id}.xlsx", run_info=run_info)
             else:
                 # Always regenerated fresh, never reused from a previous
                 # run -- this used to skip regeneration whenever a file
@@ -1686,10 +1719,20 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
                 map_path = app.layers_dir / target.project / "mre_maps" / f"{target_id}.jpg"
                 map_path.parent.mkdir(parents=True, exist_ok=True)
                 generate_target_resource_map(repo, target, boundary_layer, app.layers_dir, map_path)
+                from webapp.mre_extra import report_figures
+
+                try:
+                    figures = report_figures(repo, target, boundary_layer, app.layers_dir)
+                except (GisError, ValueError, RuntimeError) as exc:
+                    # The figures enrich the report; a figure failure must not cost the user the report itself.
+                    app.logger.warning("Report figures for %s failed: %s", target_id, exc)
+                    figures = {}
                 if fmt == "docx":
-                    out_path = generate_target_docx(target, blocks, map_path, reports_dir / f"{target_id}.docx")
+                    out_path = generate_target_docx(target, blocks, map_path, reports_dir / f"{target_id}.docx",
+                                                    run_info=run_info, figures=figures)
                 else:
-                    out_path = generate_target_pdf(target, blocks, map_path, reports_dir / f"{target_id}.pdf")
+                    out_path = generate_target_pdf(target, blocks, map_path, reports_dir / f"{target_id}.pdf",
+                                                   run_info=run_info, figures=figures)
         except (GisError, ImportError) as exc:
             flash(f"Could not generate the {fmt.upper()} report: {exc}", "error")
             return redirect(url_for("mre_target_detail", target_id=target_id))
@@ -1798,48 +1841,82 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
             flash(f"Target {target_id!r} has not been estimated yet.", "error")
             return redirect(url_for("mre_target_detail", target_id=target_id))
 
-        color_by = request.args.get("color_by", "grade")
-        if color_by not in BLOCK_MODEL_COLOR_BY_CHOICES:
-            color_by = "grade"
+        from core import mre_plots
 
-        # Same "never trap the user" care drillhole_3d_page's own
-        # pit-count cap already takes -- see
-        # BLOCK_MODEL_3D_DEFAULT_BLOCK_LIMIT's own comment.
+        color_choices = dict(mre_plots.COLOR_BY)
+        color_choices["shell"] = "Pit shell"
+        color_by = request.args.get("color_by", "grade")
+        if color_by not in color_choices:
+            color_by = "grade"
+        try:
+            cutoff = max(0.0, float(request.args.get("cutoff") or 0.0))
+        except ValueError:
+            cutoff = 0.0
+        try:
+            ve = float(request.args.get("ve")) if request.args.get("ve") else None
+            ve = min(max(ve, 1.0), 100.0) if ve is not None else None
+        except ValueError:
+            ve = None
+        def _flag(name: str, default: bool) -> bool:
+            # The form sends a hidden "0" then the checkbox's "1": the last value wins.
+            values = request.args.getlist(name)
+            return values[-1] == "1" if values else default
+
+        show_holes = _flag("holes", True)
+        show_surface = _flag("surface", True)
+        show_wireframe = _flag("wireframe", False)
+
+        # Same "never trap the user" care drillhole_3d_page's own pit-count cap already takes -- see
+        # BLOCK_MODEL_3D_DEFAULT_BLOCK_LIMIT's own comment. All blocks of a column stay together: the cap
+        # keeps whole columns, so the view never shows half-built columns.
         truncated = len(blocks) > BLOCK_MODEL_3D_DEFAULT_BLOCK_LIMIT
         rendered_blocks = blocks[:BLOCK_MODEL_3D_DEFAULT_BLOCK_LIMIT] if truncated else blocks
 
         wireframe = None
+        pits = []
         try:
             pits = pits_in_boundary(repo, target.project, boundary_layer, app.layers_dir)
-            wireframe = build_ore_zone_wireframe(repo, [p.pit_id for p in pits])
-        except ImportError as exc:
-            # gempy unavailable, or a real Desktop packaging bug -- the
-            # blocks themselves (built above with no gempy dependency)
-            # still render; only the wireframe overlay is skipped, same
-            # degrade-gracefully pattern as drillhole_3d_page's own.
-            flash(_import_error_message("The gempy 3D ore-zone wireframe overlay", exc), "error")
-        except GisError:
-            # Already-estimated targets always had a usable boundary/
-            # project EPSG at estimation time, so this should not
-            # happen in practice -- but the wireframe overlay is purely
-            # an enhancement to this view, never a precondition for it,
-            # so a real geospatial read failure here degrades the same
-            # way an unavailable gempy does rather than a hard 500.
-            wireframe = None
-
-        shells_config = repo.list_mre_target_shells(target_id) if color_by == "shell" else None
+        except (GisError, ImportError):
+            pits = []
+        if show_wireframe or color_by == "shell":
+            try:
+                wireframe = build_ore_zone_wireframe(repo, [p.pit_id for p in pits])
+            except ImportError as exc:
+                # gempy unavailable, or a real Desktop packaging bug -- the blocks still render; only the
+                # wireframe overlay is skipped.
+                flash(_import_error_message("The gempy 3D ore-zone wireframe overlay", exc), "error")
 
         import plotly.io as pio
 
-        fig = build_block_model_figure(rendered_blocks, wireframe=wireframe, color_by=color_by, shells=shells_config)
+        if color_by == "shell":
+            shells_config = repo.list_mre_target_shells(target_id)
+            fig = build_block_model_figure(rendered_blocks, wireframe=wireframe, color_by="shell",
+                                           shells=shells_config)
+        else:
+            surface = None
+            if show_surface and len(pits) >= 3:
+                xs = [b.block_x for b in rendered_blocks]
+                ys = [b.block_y for b in rendered_blocks]
+                pad = target.block_size_m
+                surface = mre_plots.surface_grid(pits, (min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad))
+            drillholes = mre_plots.drillholes_for_pits(repo, pits) if show_holes else None
+            fig = mre_plots.block_model_3d(
+                rendered_blocks, color_by=color_by, cutoff=cutoff, exaggeration=ve, drillholes=drillholes,
+                wireframe=wireframe if show_wireframe else None, surface=surface,
+                title=f"{target.target_id}: {len(rendered_blocks)} regular blocks "
+                      f"({target.block_size_m:g} x {target.block_size_m:g} x "
+                      f"{rendered_blocks[0].thickness_m:g} m), coloured by {color_choices[color_by].lower()}"
+                      if rendered_blocks else target.target_id)
         fragment = pio.to_html(fig, include_plotlyjs=False, full_html=False, div_id="block-model-3d-chart")
 
         return render_template(
             "mre_target_block_model_3d.html",
             target=target, fragment=fragment, color_by=color_by,
-            color_by_choices=BLOCK_MODEL_COLOR_BY_CHOICES,
+            color_by_choices=list(color_choices), color_labels=color_choices,
             n_blocks=len(blocks), truncated=truncated, block_limit=BLOCK_MODEL_3D_DEFAULT_BLOCK_LIMIT,
-            has_wireframe=wireframe is not None,
+            has_wireframe=wireframe is not None, cutoff=cutoff, ve=ve, show_holes=show_holes,
+            show_surface=show_surface, show_wireframe=show_wireframe,
+            auto_ve=mre_plots.auto_exaggeration(blocks) if blocks else 1.0,
         )
 
     # ------------------------------------------------------------------
@@ -2502,6 +2579,9 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
     except ImportError:
         app.alluvial_prospectivity = False
 
+    from webapp import mre_extra
+
+    mre_extra.register(app, repo, _import_error_message)
     return app
 
 

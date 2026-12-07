@@ -78,7 +78,7 @@ def test_generate_target_xlsx_has_summary_and_block_sheets(estimated_target):
     _, target, _, blocks, tmp_path = estimated_target
     out = generate_target_xlsx(target, blocks, tmp_path / "report.xlsx")
     wb = openpyxl.load_workbook(out)
-    assert wb.sheetnames == ["Resource Summary", "Block Model"]
+    assert wb.sheetnames == ["Resource Summary", "Block Model", "Grade-Tonnage"]
     assert wb["Block Model"].max_row == len(blocks) + 1
 
 

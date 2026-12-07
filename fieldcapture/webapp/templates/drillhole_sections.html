@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% block title %}Drillhole Sections{% endblock %}
+{% block content %}
+<h1>{{ icon('drill', size=28) }} Drillhole sections</h1>
+<p class="muted">Cut a vertical section through the pits, and through the block model of an estimated target. Pits
+  within the section's half-width are projected onto it with their lithology or grade, the significant intercepts
+  and the ore-domain top and base are drawn between them, and the kriged blocks the section line crosses fill the
+  background. Draw the line by clicking two points on the plan, or give an azimuth; add a series of parallel
+  sections to step through the deposit, and export one section as PNG or the whole series as a PDF.
+  The <b>flattened</b> view hangs everything from the ground surface (depth below collar) instead of true RL.</p>
+
+<form method="get" id="sec-form" class="card" style="display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; padding:10px 12px;">
+  <label>Project <select name="project" onchange="clearLine(); this.form.submit()">
+    {% for p in projects %}<option value="{{ p }}" {% if p == project %}selected{% endif %}>{{ p }}</option>{% endfor %}
+  </select></label>
+  <label>Block model <select name="target" onchange="this.form.submit()">
+    <option value="">(pits only)</option>
+    {% for t in targets %}<option value="{{ t.target_id }}" {% if target and t.target_id == target.target_id %}selected{% endif %}
+      {% if not t.estimated_at %}disabled{% endif %}>{{ t.target_id }}{% if not t.estimated_at %} (not estimated){% endif %}</option>{% endfor %}
+  </select></label>
+  <label>Azimuth (°) <input type="number" name="azimuth" step="any" min="0" max="360" value="{{ args.get('azimuth', '') }}" placeholder="90" style="width:70px"></label>
+  <label>Length (m) <input type="number" name="length" step="any" min="5" value="{{ args.get('length', '') }}" placeholder="auto" style="width:80px"></label>
+  <label>Half-width (m) <input type="number" name="half_width" step="any" min="0.5" value="{{ args.get('half_width', '') }}" placeholder="auto" style="width:70px"></label>
+  <label>Sections <input type="number" name="count" step="1" min="1" max="60" value="{{ args.get('count', 1) }}" style="width:60px"></label>
+  <label>Spacing (m) <input type="number" name="spacing" step="any" min="0.5" value="{{ args.get('spacing', '') }}" placeholder="auto" style="width:70px"></label>
+  <label>Colour pits by <select name="color_by">
+    <option value="lithology" {% if color_by == 'lithology' %}selected{% endif %}>lithology</option>
+    <option value="grade" {% if color_by == 'grade' %}selected{% endif %}>grade</option></select></label>
+  <label><input type="checkbox" name="flattened" value="1" {% if flattened %}checked{% endif %}> flattened</label>
+  <label>Vertical exaggeration <input type="number" name="ve" step="any" min="1" max="100" value="{{ args.get('ve', '') }}" placeholder="auto{% if auto_ve %} ({{ '%g'|format(auto_ve) }}x){% endif %}" style="width:90px"></label>
+  <input type="hidden" name="x1" id="x1" value="{{ args.get('x1', '') }}">
+  <input type="hidden" name="y1" id="y1" value="{{ args.get('y1', '') }}">
+  <input type="hidden" name="x2" id="x2" value="{{ args.get('x2', '') }}">
+  <input type="hidden" name="y2" id="y2" value="{{ args.get('y2', '') }}">
+  <input type="hidden" name="idx" id="idx" value="{{ idx }}">
+  <button type="submit">Draw section</button>
+  <button type="button" class="btn-small" onclick="clearLine(); document.getElementById('sec-form').submit()">Use azimuth instead of clicked line</button>
+</form>
+
+{% if not projects %}
+  <p class="muted">No projects yet.</p>
+{% elif n_pits == 0 %}
+  <p class="muted">Project {{ project }} has no pits yet.</p>
+{% elif section %}
+<script src="{{ url_for('static', filename='vendor/plotly.min.js') }}"></script>
+<div style="display:grid; grid-template-columns: minmax(320px, 1fr) minmax(420px, 2fr); gap:12px; align-items:start;">
+  <div class="card">
+    <p style="margin:2px 0 6px; font-size:.9rem;"><b>Plan.</b> <span id="click-msg">Click two points to draw a new section line.</span></p>
+    {{ plan_html | safe }}
+  </div>
+  <div class="card">
+    <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-size:.9rem;">
+      <b>Section {{ section.name }}</b>
+      <span class="muted">azimuth {{ '%.0f'|format(section.azimuth) }}°, length {{ '%.0f'|format(section.length) }} m,
+        ±{{ '%g'|format(section.half_width) }} m, {{ holes|length }} pits{% if target %}, model {{ target.target_id }}{% endif %}</span>
+      {% if series|length > 1 %}
+        <button type="button" class="btn-small" {% if idx == 0 %}disabled{% endif %} onclick="go({{ idx - 1 }})">&larr; previous</button>
+        <span>{{ idx + 1 }} / {{ series|length }}</span>
+        <button type="button" class="btn-small" {% if idx + 1 >= series|length %}disabled{% endif %} onclick="go({{ idx + 1 }})">next &rarr;</button>
+      {% endif %}
+      <a class="btn-small" href="{{ url_for('drillhole_sections_export', fmt='png', **args.to_dict()) }}">PNG</a>
+      <a class="btn-small" href="{{ url_for('drillhole_sections_export', fmt='pdf', **args.to_dict()) }}">PDF ({{ series|length }} section{{ 's' if series|length != 1 }} + plan)</a>
+    </div>
+    {{ section_html | safe }}
+  </div>
+</div>
+{% if view3d_html %}
+<h2>The section slab in 3D</h2>
+<div class="card">{{ view3d_html | safe }}</div>
+{% endif %}
+{% if holes %}
+<details style="margin-top:10px;"><summary>Pits on this section ({{ holes|length }})</summary>
+<table class="data-table"><thead><tr><th>Pit</th><th>Chainage (m)</th><th>Offset (m)</th><th>Collar RL</th><th>EOH depth (m)</th><th>Significant intercepts</th></tr></thead>
+<tbody>{% for h in holes %}<tr><td>{{ h.pit_id }}</td><td>{{ '%.1f'|format(h.chainage) }}</td><td>{{ '%+.1f'|format(h.offset) }}</td>
+<td>{{ '%.2f'|format(h.collar_rl) }}</td><td>{{ '%.2f'|format(h.eoh_depth) }}</td>
+<td>{% for i in h.intercepts %}{{ '%.1f'|format(i[0]) }}-{{ '%.1f'|format(i[1]) }} m @ {{ '%.3f'|format(i[3]) }} g/m³{% if not loop.last %}; {% endif %}{% else %}-{% endfor %}</td></tr>{% endfor %}</tbody></table>
+</details>
+{% endif %}
+{% else %}
+  <p class="muted">Could not place a section through these pits.</p>
+{% endif %}
+
+<script>
+function clearLine() { for (const k of ['x1', 'y1', 'x2', 'y2']) document.getElementById(k).value = ''; document.getElementById('idx').value = 0; }
+function go(i) { document.getElementById('idx').value = i; document.getElementById('sec-form').submit(); }
+(function () {
+  const plan = document.getElementById('section-plan');
+  if (!plan || !plan.on) return;
+  let first = null;
+  plan.on('plotly_click', (ev) => {
+    const p = ev.points && ev.points[0];
+    if (!p) return;
+    if (!first) {
+      first = [p.x, p.y];
+      document.getElementById('click-msg').textContent = 'Start set at ' + p.x.toFixed(0) + ', ' + p.y.toFixed(0) + ': click the end point.';
+      Plotly.addTraces(plan, {x: [p.x], y: [p.y], mode: 'markers', marker: {color: '#d62728', size: 12, symbol: 'x'}, name: 'Start', hoverinfo: 'skip'});
+      return;
+    }
+    document.getElementById('x1').value = first[0]; document.getElementById('y1').value = first[1];
+    document.getElementById('x2').value = p.x; document.getElementById('y2').value = p.y;
+    document.getElementById('idx').value = 0;
+    document.getElementById('sec-form').submit();
+  });
+})();
+</script>
+{% endblock %}
