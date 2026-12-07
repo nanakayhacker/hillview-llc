@@ -90,6 +90,8 @@ def _class_edges(params):
 def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, project_name: str = '',
         progress=None, log=print, cancel=None, run_id: str = '') -> dict:
     run_dir = Path(run_dir); work = run_dir / 'work'; work.mkdir(parents=True, exist_ok=True)
+    from .. import catalog
+    params = {**catalog.default_params(params.get('mode', 'alluvial')), **params}   # every key of the module's mode
     R = Reporter(progress, log, cancel)
     seed = int(params['seed']); workers = max(1, int(params['workers']))
     warnings.filterwarnings('ignore')
@@ -280,8 +282,10 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
     R.emit(.5)
     top_feats = [r_['feature'] for r_ in diag.get('importance', {}).get('rows', []) if r_['feature'] in d.names][:8]
     if len(top_feats) < 4:
-        top_feats = (top_feats + [n for n in ('trap_score', 'dist_contact', 'log_spi', 'log_sti', 'hand', 'dist_stream')
-                                  if n in d.names and n not in top_feats])[:8]
+        fallback = (('hardrock_score', 'dist_structure', 'dist_struct_contact', 'dist_contact', 'tpi_regional', 'rel_relief')
+                    if params.get('mode') == 'hardrock' else
+                    ('trap_score', 'dist_contact', 'log_spi', 'log_sti', 'hand', 'dist_stream'))
+        top_feats = (top_feats + [n for n in fallback if n in d.names and n not in top_feats])[:8]
     diag['response'] = CV.response_curves(d, win_pct, top_feats)
     # uncertainty: disagreement between the top candidates and spread of the winner's fold models
     top_c = [r_['cand'] for r_ in board if r_['cand'] in final and not r_['cand'].startswith('ens:')][:5]
@@ -358,7 +362,8 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
         results['outputs']['reports'] = report.write(_jsonable(results), dict(id=run_id), run_dir / 'outputs', log=log)
     for p in run_dir.glob('*.zip'):
         p.unlink()
-    bz = outputs.bundle(run_dir, f'alluvial_prospectivity_{run_id or "run"}')
+    slug = 'hardrock_prospectivity' if params.get('mode') == 'hardrock' else 'alluvial_prospectivity'
+    bz = outputs.bundle(run_dir, f'{slug}_{run_id or "run"}')
     results['outputs']['bundle'] = bz.name
     log(f'Outputs written: {len(out["rasters"])} rasters, {len(out["vectors"])} vector layers, {len(out["figures"])} figures, '
         f'{out["targets"]} priority targets; bundle {bz.name} ({bz.stat().st_size / 1e6:.1f} MB).')

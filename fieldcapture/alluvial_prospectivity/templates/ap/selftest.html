@@ -1,5 +1,5 @@
 {% extends ap_base %}
-{% block title %}Alluvial Prospectivity Mapping: installation check{% endblock %}
+{% block title %}{{ ap_module }}: installation check{% endblock %}
 {% block content %}
 {% set p = None %}{% set r = None %}
 {% include "ap/_head.html" %}
@@ -27,7 +27,7 @@
 <td>{{ c.seconds }}</td></tr>
 {% endfor %}
 </table>
-<p><a href="{{ url_for('ap.selftest_json') }}">Same result as JSON</a></p>
+<p><a href="{{ url_for('.selftest_json') }}">Same result as JSON</a></p>
 </div>
 </div>
 {% endblock %}

@@ -199,11 +199,74 @@ def check(c: Client, synthetic: Path):
         assert code in (200, 302), (path, code)
 
 
+def check_hardrock(c: Client, synthetic: Path):
+    """Hard Rock Gold Prospectivity Mapping: same engine, hard-rock heuristics, medium/high terrain only."""
+    HR = '/hardrock-prospectivity'
+    home = c.req('/')[2].decode('utf-8', 'replace')
+    assert HR + '/' in home, 'Hard Rock Prospectivity menu entry missing'
+    for page in ('/', '/guide', '/selftest'):
+        code, _, body = c.req(HR + page)
+        assert code == 200 and b'Hard Rock Gold Prospectivity Mapping' in body, page
+    code, loc, _ = c.req(HR + '/projects', data=dict(name='Hard rock check'))
+    pid = loc.split('/p/')[1].split('/')[0]
+    for role, slot, f in [('input', 'boundary', 'boundary.geojson'), ('input', 'geology', 'geology.gpkg'),
+                          ('input', 'dem', 'dem.tif'), ('input', 'structures', 'faults.gpkg'),
+                          ('target', 'geochem', 'soil_geochem.gpkg')]:
+        code, _, _ = c.req(f'{HR}/p/{pid}/upload/{role}/{slot}', files={'file': synthetic / f})
+        assert code in (200, 302), (slot, code)
+    assert c.json(f'{HR}/p/{pid}/check.json')['ready']
+    code, _, _ = c.req(f'{HR}/p/{pid}/params', data=dict(
+        budget=8, population=6, inner_folds=2, n_autoencoders=2, workers=2, repeats=1,
+        algorithms=['RandomForest', 'XGBoost', 'LogReg', 'GMDH', 'CNN'], optimisers=['DE', 'Wildcat'],
+        baselines='on', use_autoencoders='on', use_wofe_features='on', ensembles='on', write_report='on',
+        selection_metric='PR-AUC'))
+    assert code == 302, code
+    code, loc, _ = c.req(f'{HR}/p/{pid}/run', data={})
+    assert '/runs/' in loc, f'hard-rock run was not started: {loc}'
+    rid = loc.rstrip('/').split('/runs/')[1]
+    t0 = time.time(); s = {}
+    while time.time() - t0 < 2400:
+        s = c.json(f'{HR}/p/{pid}/runs/{rid}/status')
+        if s['status'] not in ('queued', 'running'):
+            break
+        time.sleep(5)
+    print(f'hard-rock run {rid}: {s["status"]} after {time.time() - t0:.0f} s')
+    print('\n'.join(s.get('log', [])[-25:]))
+    assert s['status'] == 'done', s.get('error')
+    res = c.json(f'{HR}/p/{pid}/runs/{rid}/results.json')
+    assert res['diagnostics']['sentinel']['passed']
+    assert res['stack']['terrain']['modelled_ha'] < res['stack']['terrain']['property_ha']
+    assert 'hardrock_score' in res['stack']['features'] and 'trap_score' not in res['stack']['features']
+    for page in ('map', 'validation', 'downloads'):
+        assert c.req(f'{HR}/p/{pid}/runs/{rid}/{page}')[0] == 200, page
+    dl = c.req(f'{HR}/p/{pid}/runs/{rid}/downloads')[2].decode('utf-8', 'replace')
+    bundle = re.search(r'/bundle/([^"\']+\.zip)', dl)
+    assert bundle, 'no bundle link on the hard-rock downloads page'
+    z = c.req(f'{HR}/p/{pid}/runs/{rid}/bundle/{bundle.group(1)}', timeout=300)[2]
+    names = zipfile.ZipFile(__import__('io').BytesIO(z)).namelist()
+    for need in ('rasters/terrain_domain.tif', 'vectors/terrain_domain.shp', 'vectors/priority_targets.shp',
+                 'report/hardrock_prospectivity_report.pdf'):
+        assert need in names, need
+    code, loc2, _ = c.req(f'{HR}/p/{pid}/run', data={})
+    rid2 = loc2.rstrip('/').split('/runs/')[1]
+    assert c.req(f'{HR}/p/{pid}/runs')[0] == 200
+    c.req(f'{HR}/p/{pid}/runs/{rid2}/cancel', data={})
+    t0 = time.time()
+    while time.time() - t0 < 300:
+        if c.json(f'{HR}/p/{pid}/runs/{rid2}/status')['status'] not in ('queued', 'running'):
+            break
+        time.sleep(3)
+    assert c.req(f'{HR}/p/{pid}/runs')[0] == 200
+    print('hard-rock run OK:', res['winner'], 'terrain:', json.dumps({k: v for k, v in res['stack']['terrain'].items()
+                                                                     if k != 'targets'}))
+
+
 def main():
     app_dir = Path(sys.argv[1]).resolve()
-    from tests.ap_synthetic import make
+    from tests.ap_synthetic import make, make_hardrock
     work = Path(tempfile.mkdtemp(prefix='fc-e2e-'))
     synthetic = make(work / 'synthetic')
+    synthetic_hr = make_hardrock(work / 'synthetic_hardrock')
     deep_parent = _deep_dir(Path(os.environ.get('RUNNER_TEMP', work)) / 'deep')
     deep_parent.mkdir(parents=True, exist_ok=True)
     deep = deep_parent / 'FieldCapture'
@@ -216,6 +279,7 @@ def main():
         proc, port, lines = _start(deep / 'FieldCapture.exe', home, _foreign_proj(work))
         try:
             check(Client(port), synthetic)
+            check_hardrock(Client(port), synthetic_hr)
         except BaseException:
             print('--- app output ---\n' + ''.join(lines[-200:]))
             raise

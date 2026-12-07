@@ -1,24 +1,24 @@
 {# Module header: stylesheet, title and the module's own tab bar. Expects `page`, optional `p` and `r`. #}
-<link rel="stylesheet" href="{{ url_for('ap.static', filename='ap.css') }}?v={{ ap_version }}">
+<link rel="stylesheet" href="{{ url_for('.static', filename='ap.css') }}?v={{ ap_version }}">
 <div class="ap-header">
   <div class="ap-crumbs">
-    <a href="{{ url_for('ap.index') }}">{{ icon('target') }} {{ ap_module }}</a>
-    {% if p %}<span>/</span><a href="{{ url_for('ap.data', pid=p.id) }}">{{ p.name }}</a>{% endif %}
-    {% if r %}<span>/</span><a href="{{ url_for('ap.run_page', pid=p.id, rid=r.id) }}">Run {{ r.id }}</a>{% endif %}
+    <a href="{{ url_for('.index') }}">{{ icon('target') }} {{ ap_module }}</a>
+    {% if p %}<span>/</span><a href="{{ url_for('.data', pid=p.id) }}">{{ p.name }}</a>{% endif %}
+    {% if r %}<span>/</span><a href="{{ url_for('.run_page', pid=p.id, rid=r.id) }}">Run {{ r.id }}</a>{% endif %}
   </div>
   <nav class="ap-tabs">
     {% if p %}
-      <a class="{{ 'on' if page == 'data' }}" href="{{ url_for('ap.data', pid=p.id) }}">{{ icon('upload') }} 1 Data</a>
-      <a class="{{ 'on' if page == 'params' }}" href="{{ url_for('ap.params', pid=p.id) }}">{{ icon('ruler') }} 2 Parameters</a>
-      <a class="{{ 'on' if page == 'runs' }}" href="{{ url_for('ap.runs', pid=p.id) }}">{{ icon('flask') }} 3 Runs</a>
+      <a class="{{ 'on' if page == 'data' }}" href="{{ url_for('.data', pid=p.id) }}">{{ icon('upload') }} 1 Data</a>
+      <a class="{{ 'on' if page == 'params' }}" href="{{ url_for('.params', pid=p.id) }}">{{ icon('ruler') }} 2 Parameters</a>
+      <a class="{{ 'on' if page == 'runs' }}" href="{{ url_for('.runs', pid=p.id) }}">{{ icon('flask') }} 3 Runs</a>
       {% if r and r.status == 'done' %}
-        <a class="{{ 'on' if page == 'map' }}" href="{{ url_for('ap.results_map', pid=p.id, rid=r.id) }}">{{ icon('map') }} 4 Map</a>
-        <a class="{{ 'on' if page == 'validation' }}" href="{{ url_for('ap.validation', pid=p.id, rid=r.id) }}">{{ icon('bar-chart') }} 5 Validation</a>
-        <a class="{{ 'on' if page == 'downloads' }}" href="{{ url_for('ap.downloads', pid=p.id, rid=r.id) }}">{{ icon('download') }} 6 Outputs</a>
+        <a class="{{ 'on' if page == 'map' }}" href="{{ url_for('.results_map', pid=p.id, rid=r.id) }}">{{ icon('map') }} 4 Map</a>
+        <a class="{{ 'on' if page == 'validation' }}" href="{{ url_for('.validation', pid=p.id, rid=r.id) }}">{{ icon('bar-chart') }} 5 Validation</a>
+        <a class="{{ 'on' if page == 'downloads' }}" href="{{ url_for('.downloads', pid=p.id, rid=r.id) }}">{{ icon('download') }} 6 Outputs</a>
       {% endif %}
     {% else %}
-      <a class="{{ 'on' if page == 'projects' }}" href="{{ url_for('ap.index') }}">{{ icon('folder') }} Projects</a>
+      <a class="{{ 'on' if page == 'projects' }}" href="{{ url_for('.index') }}">{{ icon('folder') }} Projects</a>
     {% endif %}
-    <a class="{{ 'on' if page == 'guide' }} right" href="{{ url_for('ap.guide') }}">{{ icon('layers') }} Guide</a>
+    <a class="{{ 'on' if page == 'guide' }} right" href="{{ url_for('.guide') }}">{{ icon('layers') }} Guide</a>
   </nav>
 </div>

@@ -7,8 +7,8 @@
 <h1>{{ icon('map', size=28) }} Prospectivity map <span class="muted ap-small">{{ res.winner_label }} &middot; {{ res.selection_metric }} {{ (res.leaderboard[0][res.selection_metric])|ap_num }}</span></h1>
 <div class="ap-mapwrap">
   <div id="ap-map" class="ap-map"
-       data-web="{{ url_for('ap.web_file', pid=p.id, rid=r.id, fn='') }}"
-       data-query="{{ url_for('ap.query', pid=p.id, rid=r.id) }}"></div>
+       data-web="{{ url_for('.web_file', pid=p.id, rid=r.id, fn='') }}"
+       data-query="{{ url_for('.query', pid=p.id, rid=r.id) }}"></div>
   <aside class="ap-mappanel">
     <div class="ap-panelsec"><h4>Layers</h4><div id="ap-layerlist"></div></div>
     <div class="ap-panelsec"><h4>Legend</h4><div id="ap-legend"></div></div>
@@ -21,5 +21,5 @@
 </div>
 </div>
 <script src="{{ ap_vendor('leaflet/leaflet.js') }}"></script>
-<script src="{{ url_for('ap.static', filename='ap-map.js') }}?v={{ ap_version }}"></script>
+<script src="{{ url_for('.static', filename='ap-map.js') }}?v={{ ap_version }}"></script>
 {% endblock %}

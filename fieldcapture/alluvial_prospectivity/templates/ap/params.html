@@ -52,7 +52,7 @@
 </div>
 {% endfor %}
 <div class="ap-row"><button type="submit">Save parameters</button>
-  <a class="btn btn-secondary" href="{{ url_for('ap.data', pid=p.id) }}">Back to data</a></div>
+  <a class="btn btn-secondary" href="{{ url_for('.data', pid=p.id) }}">Back to data</a></div>
 </form>
 </div>
 {% endblock %}

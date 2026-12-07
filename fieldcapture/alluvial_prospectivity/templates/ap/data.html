@@ -33,10 +33,10 @@
       <p class="ap-small">Preset: <b>{{ p.preset or 'Custom' }}</b> &middot; {{ p.params.algorithms|length }} algorithms &middot;
         {{ p.params.optimisers|length }} optimisers &middot; budget {{ p.params.budget }}</p>
       <div class="ap-row">
-        <a class="btn btn-small btn-secondary" href="{{ url_for('ap.params', pid=p.id) }}">Parameters</a>
-        <form method="post" action="{{ url_for('ap.run_start', pid=p.id) }}"><button class="btn-small" type="submit" {{ 'disabled' if not check.ready }}>{{ icon('flask') }} Run model</button></form>
+        <a class="btn btn-small btn-secondary" href="{{ url_for('.params', pid=p.id) }}">Parameters</a>
+        <form method="post" action="{{ url_for('.run_start', pid=p.id) }}"><button class="btn-small" type="submit" {{ 'disabled' if not check.ready }}>{{ icon('flask') }} Run model</button></form>
       </div>
-      {% if runs %}<p class="ap-small">Last run: <a href="{{ url_for('ap.run_page', pid=p.id, rid=runs[0].id) }}">{{ runs[0].id }}</a> ({{ runs[0].status }})</p>{% endif %}
+      {% if runs %}<p class="ap-small">Last run: <a href="{{ url_for('.run_page', pid=p.id, rid=runs[0].id) }}">{{ runs[0].id }}</a> ({{ runs[0].status }})</p>{% endif %}
     </div>
     <div class="card">
       <h3>{{ icon('map') }} Layer preview</h3>
@@ -44,7 +44,7 @@
       <p class="muted ap-small">Previews are simplified (WGS84); tick layers in the map's control.</p>
     </div>
     <div class="card">
-      <form method="post" action="{{ url_for('ap.project_delete', pid=p.id) }}" onsubmit="return confirm('Delete project {{ p.name }} with all layers and runs?')">
+      <form method="post" action="{{ url_for('.project_delete', pid=p.id) }}" onsubmit="return confirm('Delete project {{ p.name }} with all layers and runs?')">
         <button class="btn-small btn-secondary" type="submit">Delete project</button></form>
     </div>
   </aside>
@@ -55,10 +55,10 @@
 window.AP_LAYERS = [
 {% for l in p.layers %}{name: {{ l.name|tojson }}, role: {{ l.role|tojson }}, slot: {{ l.slot|tojson }}, kind: {{ l.info.kind|tojson }},
  geometry: {{ l.info.geometry|tojson }},
- geojson: {{ url_for('ap.layer_preview', pid=p.id, lid=l.id, kind='geojson')|tojson }},
- png: {{ url_for('ap.layer_preview', pid=p.id, lid=l.id, kind='png')|tojson }},
- bounds: {{ url_for('ap.layer_preview', pid=p.id, lid=l.id, kind='bounds')|tojson }}},
+ geojson: {{ url_for('.layer_preview', pid=p.id, lid=l.id, kind='geojson')|tojson }},
+ png: {{ url_for('.layer_preview', pid=p.id, lid=l.id, kind='png')|tojson }},
+ bounds: {{ url_for('.layer_preview', pid=p.id, lid=l.id, kind='bounds')|tojson }}},
 {% endfor %}];
 </script>
-<script src="{{ url_for('ap.static', filename='ap-data.js') }}?v={{ ap_version }}"></script>
+<script src="{{ url_for('.static', filename='ap-data.js') }}?v={{ ap_version }}"></script>
 {% endblock %}

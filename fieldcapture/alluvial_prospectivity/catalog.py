@@ -227,14 +227,15 @@ PRESETS = {
 }
 
 
-def default_params() -> dict:
-    return {p['key']: (list(p['default']) if isinstance(p['default'], list) else p['default']) for p in PARAMETERS}
+def default_params(mode: str = 'alluvial') -> dict:
+    return {p['key']: (list(p['default']) if isinstance(p['default'], list) else p['default'])
+            for p in parameters(mode)}
 
 
-def coerce_params(raw: dict, base: dict | None = None) -> dict:
+def coerce_params(raw: dict, base: dict | None = None, mode: str = 'alluvial') -> dict:
     """Turn submitted form values into typed parameters, keeping unknown keys out."""
-    out = dict(base or default_params())
-    for p in PARAMETERS:
+    out = dict(default_params(mode)); out.update(base or {})
+    for p in parameters(mode):
         k = p['key']
         if p['type'] == 'multi':
             if k in raw:
@@ -260,8 +261,131 @@ def coerce_params(raw: dict, base: dict | None = None) -> dict:
         if 'min' in p and isinstance(v, (int, float)): v = max(p['min'], v)
         if 'max' in p and isinstance(v, (int, float)): v = min(p['max'], v)
         out[k] = v
+    if mode == HARDROCK and out.get('terrain_high_pct', 0) <= out.get('terrain_low_pct', 0):
+        raise ValueError('The high-terrain percentile must be above the low-terrain percentile.')
     return out
 
 
 def parse_number_list(text: str) -> list[float]:
     return [float(x) for x in str(text).replace(';', ',').split(',') if x.strip()]
+
+
+# ====================================================================================================
+# Hard Rock Gold Prospectivity Mapping: the same engine, inputs and targets, with hard-rock heuristics and a
+# terrain domain (only medium and high terrain is modelled; valley floors belong to the alluvial module).
+# ====================================================================================================
+ALLUVIAL, HARDROCK = 'alluvial', 'hardrock'
+MODES = (ALLUVIAL, HARDROCK)
+HR_MODULE_NAME = 'Hard Rock Gold Prospectivity Mapping'
+HR_MODULE_SLUG = 'hardrock_prospectivity'
+
+_HR_INPUT = {
+    'boundary': dict(derives='Defines the model extent and the grid; the model is then restricted to the medium- and '
+                             'high-terrain part of the property (the hard-rock domain). Low terrain is shown as excluded.'),
+    'geology': dict(derives='One-hot lithology layers; lithological contacts and the distance to any contact and to each '
+                            'contact type; contact proximity exp(-d/scale); contact density and lithological diversity '
+                            'within the structural radius (geological complexity); distance to points where structures '
+                            'cross contacts (rheological / chemical traps); weights-of-evidence classes for lithology and '
+                            'contact-distance bands.'),
+    'contours': dict(derives='DEM (linear interpolation of contour vertices), slope, curvature, local and regional '
+                             'topographic position, ruggedness and relative relief; D8 flow and height above drainage. '
+                             'Elevation rank and height above drainage classify the terrain into low, medium and high: '
+                             'only medium and high terrain is modelled.'),
+    'dem': dict(derives='Same as contours: the DEM is resampled to the grid, then used for the terrain classes and the '
+                        'terrain evidence (resistant, silicified or veined rock tends to stand high).'),
+    'streams': dict(derives='Stream mask, distance to stream and height above drainage: valley floors are excluded from '
+                            'the hard-rock domain; drainage density measures dissection and exposure.'),
+    'spi': dict(derives='Erosive power: log SPI (dissection and bedrock exposure on the slopes). Not used as a trap.'),
+    'sti': dict(derives='Erosion and transport: log STI separates residual from transported regolith on the slopes.'),
+    'structures': dict(derives='Distance to the nearest fault / lineament, structural proximity exp(-d/scale), structural '
+                               'density (km per km2), distance to structure intersections, distance to structure-contact '
+                               'intersections, and structural-distance bands for weights of evidence. Strongly recommended: '
+                               'structures are the main pathway and trap of hard-rock (lode) gold.',
+                       fallback='Skipped: the model then relies on lithology, contacts and terrain only.'),
+}
+_HR_TARGET = {
+    'pits': dict(label='Pits / trenches / prospecting results',
+                 derives='Positive cells (grade >= cutoff) and true-negative cells (grade < cutoff). Results on low terrain '
+                         '(valley floors) are re-assigned to the nearest medium- or high-terrain cell upslope within the '
+                         'projection distance (the slope they were shed from), or dropped when none is that close.'),
+    'geochem': dict(label='Geochemistry samples (soil / rock chip / stream sediment)',
+                    derives='Positive cells where the value is >= the cutoff. Low-terrain samples are re-assigned upslope '
+                            'as for pits.'),
+    'zones': dict(label='Known mineralised zones / workings / reefs',
+                  derives='Every grid cell inside a zone and inside the hard-rock domain is positive; zone cells on low '
+                          'terrain are re-assigned upslope as for pits.'),
+    'raster_target': dict(derives='Positive cells where the raster is >= the threshold, within the hard-rock domain.'),
+}
+
+HR_PARAMETERS = [
+    dict(key='terrain_low_pct', group='Hard-rock terrain domain', label='Low-terrain limit (terrain-index percentile)',
+         type='float', default=33.0, min=0, max=90,
+         help='Terrain index = mean of the elevation rank and the height-above-drainage rank inside the property. '
+              'Cells below this percentile are low terrain and are not modelled.'),
+    dict(key='terrain_high_pct', group='Hard-rock terrain domain', label='High-terrain limit (terrain-index percentile)',
+         type='float', default=67.0, min=5, max=99, help='Cells at or above this percentile are high terrain.'),
+    dict(key='terrain_domain', group='Hard-rock terrain domain', label='Terrain modelled', type='choice',
+         default='Medium and high', choices=['Medium and high', 'High only']),
+    dict(key='valley_hand_m', group='Hard-rock terrain domain', label='Valley-floor height above drainage (m)',
+         type='float', default=3.0, min=0,
+         help='Cells less than this high above the stream they drain to are valley floor (low terrain), whatever '
+              'their elevation.'),
+    dict(key='low_target_projection_m', group='Hard-rock terrain domain',
+         label='Low-terrain target projection distance (m)', type='float', default=250.0, min=0,
+         help='Target results on low terrain are moved to the nearest medium/high-terrain cell upslope within this '
+              'distance; 0 drops them.'),
+    dict(key='regional_window_m', group='Hard-rock heuristics', label='Regional topographic position window (m)',
+         type='float', default=1000.0, min=100),
+    dict(key='structure_scale_m', group='Hard-rock heuristics', label='Structure proximity scale (m)', type='float',
+         default=250.0, min=10, help='Proximity weight = exp(-distance / scale).'),
+    dict(key='complexity_radius_m', group='Hard-rock heuristics',
+         label='Radius for structural density, contact density and diversity (m)', type='float', default=500.0, min=50),
+    dict(key='structure_bands', group='Hard-rock heuristics', label='Structure distance bands for WofE (m)', type='text',
+         default='50,100,250,500,1000'),
+]
+
+
+def parameters(mode: str = ALLUVIAL) -> list[dict]:
+    if mode != HARDROCK:
+        return PARAMETERS
+    out = []
+    for p in PARAMETERS:
+        out.append(p)
+        if p['key'] == 'wofe_classes':          # the hard-rock groups follow the shared terrain group
+            out.extend(HR_PARAMETERS)
+    return out
+
+
+def _merged(slots, over):
+    return [dict(s, **over.get(s['key'], {})) for s in slots]
+
+
+class _View:
+    """The catalogue as one module sees it: templates use it exactly like the catalog module."""
+
+    def __init__(self, mode):
+        self.mode = mode if mode in MODES else ALLUVIAL
+        hr = self.mode == HARDROCK
+        self.MODULE_NAME = HR_MODULE_NAME if hr else MODULE_NAME
+        self.MODULE_SLUG = HR_MODULE_SLUG if hr else MODULE_SLUG
+        self.INPUT_SLOTS = _merged(INPUT_SLOTS, _HR_INPUT) if hr else INPUT_SLOTS
+        self.TARGET_SLOTS = _merged(TARGET_SLOTS, _HR_TARGET) if hr else TARGET_SLOTS
+        self.PARAMETERS = parameters(self.mode)
+        self.PRESETS, self.ALGORITHMS, self.OPTIMISERS = PRESETS, ALGORITHMS, OPTIMISERS
+        self.VECTOR_FORMATS, self.RASTER_FORMATS = VECTOR_FORMATS, RASTER_FORMATS
+        self.POLYGON, self.LINE, self.POINT, self.RASTER = POLYGON, LINE, POINT, RASTER
+
+    def default_params(self):
+        return default_params(self.mode)
+
+    def coerce_params(self, raw, base=None):
+        return coerce_params(raw, base, self.mode)
+
+
+_VIEWS = {}
+
+
+def view(mode: str = ALLUVIAL) -> _View:
+    if mode not in _VIEWS:
+        _VIEWS[mode] = _View(mode)
+    return _VIEWS[mode]

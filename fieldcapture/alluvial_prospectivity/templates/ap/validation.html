@@ -3,7 +3,7 @@
 {% block content %}
 {% include "ap/_head.html" %}
 {% set win = res.leaderboard[0] %}{% set dg = res.diagnostics %}{% set da = res.data %}
-<div class="ap-wide" id="ap-val" data-results="{{ url_for('ap.results_json', pid=p.id, rid=r.id) }}">
+<div class="ap-wide" id="ap-val" data-results="{{ url_for('.results_json', pid=p.id, rid=r.id) }}">
 <h1>{{ icon('bar-chart', size=28) }} Validation dashboard</h1>
 
 <div class="card">
@@ -35,7 +35,7 @@
     <div>
       <table class="ap-compact"><tr><th>Repeat</th><th>Fold</th><th>Train rows</th><th>Test rows</th><th>Test positives</th></tr>
       {% for rep, fl in res.folds.items() %}{% for f in fl %}<tr><td>{{ rep|int + 1 }}</td><td>{{ loop.index }}</td><td>{{ f.train }}</td><td>{{ f.test }}</td><td>{{ f.test_pos }}</td></tr>{% endfor %}{% endfor %}</table>
-      <a href="{{ url_for('ap.output_file', pid=p.id, rid=r.id, rel='maps/val_fold_map.png', inline=1) }}" target="_blank">Fold map</a>
+      <a href="{{ url_for('.output_file', pid=p.id, rid=r.id, rel='maps/val_fold_map.png', inline=1) }}" target="_blank">Fold map</a>
     </div>
   </div>
 </div>
@@ -122,5 +122,5 @@
 </div>
 </div>
 <script src="{{ ap_vendor('plotly.min.js') }}"></script>
-<script src="{{ url_for('ap.static', filename='ap-validation.js') }}?v={{ ap_version }}"></script>
+<script src="{{ url_for('.static', filename='ap-validation.js') }}?v={{ ap_version }}"></script>
 {% endblock %}

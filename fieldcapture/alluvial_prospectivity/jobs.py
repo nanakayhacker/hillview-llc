@@ -14,7 +14,7 @@ from .engine.optimizers import Cancelled
 class JobManager:
     def __init__(self, store, max_parallel_runs=1):
         self.store = store
-        self.pool = ThreadPoolExecutor(max_parallel_runs, thread_name_prefix='ap-run')
+        self.pool = ThreadPoolExecutor(max_parallel_runs, thread_name_prefix=f"{getattr(store, 'mode', 'ap')}-run")
         self.cancel_flags: dict[str, threading.Event] = {}
         self.lock = threading.Lock()
 
@@ -67,7 +67,11 @@ class JobManager:
         self.store.update_run(pid, rid, status='running', started=time.strftime('%Y-%m-%d %H:%M:%S'))
         log(f'Run {rid} for project "{proj["name"]}" (EPSG:{epsg}).')
         try:
-            res = pipeline.run(rdir, run['layers'], run['params'], epsg, self.store.pdir(pid), proj['name'],
+            from . import catalog
+            mode = getattr(self.store, 'mode', 'alluvial')
+            # defaults first, so a project saved by an older version still gets every parameter of its mode
+            params = {**catalog.default_params(mode), **(run['params'] or {}), 'mode': mode}
+            res = pipeline.run(rdir, run['layers'], params, epsg, self.store.pdir(pid), proj['name'],
                                progress=progress, log=log, cancel=ev.is_set, run_id=rid)
             win = next(r for r in res['leaderboard'] if r['cand'] == res['winner'])
             summary = dict(winner=res['winner'], winner_label=res['winner_label'], metric=res['selection_metric'],

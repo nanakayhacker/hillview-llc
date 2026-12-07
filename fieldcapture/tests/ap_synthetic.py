@@ -46,3 +46,42 @@ def make(folder, seed=1, epsg=32620, cell=25.0, n=120):
     gpd.GeoDataFrame(dict(Au_ppb=[v for _, _, v in P]), geometry=gpd.points_from_xy([a for a, _, _ in P], [b for _, b, _ in P]),
                      crs=epsg).to_file(folder / 'soil_geochem.gpkg')
     return folder
+
+
+def make_hardrock(folder, seed=2, epsg=32620, cell=25.0, n=120):
+    """The same property (DEM, geology, boundary) with a crossing fault set and lode-style gold: on medium and high
+    ground near faults, near the granite-greenstone contact and near where the faults cross it, plus a few results
+    on the valley floors just below (shed from the slopes), which the hard-rock module must move upslope."""
+    import geopandas as gpd
+    import shapely
+    folder = make(folder, seed=seed, epsg=epsg, cell=cell, n=n)
+    rng = np.random.default_rng(seed + 100)
+    x0, y1 = 500000.0, 800000.0
+    W = n * cell
+    faults = [shapely.LineString([(x0 + .2 * W, y1 - .1 * W), (x0 + .8 * W, y1 - .9 * W)]),
+              shapely.LineString([(x0 + .15 * W, y1 - .75 * W), (x0 + .85 * W, y1 - .3 * W)]),
+              shapely.LineString([(x0 + .45 * W, y1 - .05 * W), (x0 + .55 * W, y1 - .95 * W)])]
+    gpd.GeoDataFrame(dict(id=[1, 2, 3]), geometry=faults, crs=epsg).to_file(folder / 'faults.gpkg')
+    yy, xx = np.mgrid[0:n, 0:n]
+    cx, cy = x0 + (xx + .5) * cell, y1 - (yy + .5) * cell
+    fu = shapely.union_all(faults)
+    dfault = shapely.distance(fu, shapely.points(cx.ravel(), cy.ravel())).reshape(n, n)
+    dcontact = np.abs(xx * cell - .45 * W)
+    ridge = np.sin(xx / 9.0) > 0.2                      # medium and high ground between the valleys
+    inner = (xx > 4) & (xx < n - 4) & (yy > 4) & (yy < n - 4)
+    fav = ridge & inner & (dfault < 300) & (dcontact < 900)
+    r, c = np.nonzero(fav)
+    pick = rng.choice(len(r), min(55, len(r)), replace=False)
+    pos = [(cx[r[i], c[i]], cy[r[i], c[i]], float(rng.uniform(15, 400))) for i in pick]
+    valley = (np.sin(xx / 9.0) < -0.85) & inner & (dfault < 400) & (dcontact < 900)
+    r, c = np.nonzero(valley)
+    pick = rng.choice(len(r), min(8, len(r)), replace=False)
+    pos += [(cx[r[i], c[i]], cy[r[i], c[i]], float(rng.uniform(15, 100))) for i in pick]
+    neg_ok = inner & (dfault > 600)
+    r, c = np.nonzero(neg_ok)
+    pick = rng.choice(len(r), 45, replace=False)
+    neg = [(cx[r[i], c[i]], cy[r[i], c[i]], float(rng.uniform(0, 4))) for i in pick]
+    P = pos + neg
+    gpd.GeoDataFrame(dict(Au_ppb=[v for _, _, v in P]), geometry=gpd.points_from_xy([a for a, _, _ in P], [b for _, b, _ in P]),
+                     crs=epsg).to_file(folder / 'soil_geochem.gpkg')
+    return folder

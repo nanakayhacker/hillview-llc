@@ -6,6 +6,8 @@ outputs/
                candidate_maps.tif (one band per candidate), input_stack.tif, target_layer.tif
   vectors/     prospectivity_grid.shp, prospect_classes.shp, priority_targets.shp, training_cells.shp,
                cv_blocks.shp, contacts.shp (+ derived_streams.shp), alluvial_prospectivity.gpkg (all layers)
+               hard-rock runs: hardrock_prospectivity.gpkg, terrain_domain.tif/.shp, structure_intersections.shp,
+               tables/projected_targets.csv
   tables/      leaderboard.csv, cv_outer_folds.csv, priority_targets.csv, importance.csv, wofe_weights.csv,
                contact_buffers.csv, model_configs.json, statistics.json, results.json
   maps/        PNG maps and validation figures
@@ -25,6 +27,8 @@ import numpy as np
 CLASS_NAMES = {1: 'Low', 2: 'Moderate', 3: 'High', 4: 'Very High'}
 CLASS_COLORS = {1: '#4575b4', 2: '#fee090', 3: '#f46d43', 4: '#a50026'}
 NODATA = -9999.0
+TERRAIN_NAMES = {1: 'Low terrain (not modelled)', 2: 'Medium terrain', 3: 'High terrain'}
+TERRAIN_COLORS = {1: '#bdbdbd', 2: '#a6d96a', 3: '#8c510a'}
 
 RASTER_STYLE = {   # band -> (title, colormap, vmin, vmax, legend unit)
     'prospectivity': ('Prospectivity (percentile)', 'turbo', 0, 1, 'percentile'),
@@ -103,7 +107,8 @@ def generate(run_dir, d, results, maps, cand_maps, params, log=print, progress=N
     prog(.15)
 
     # ------------------------------------------------------------------ vectors
-    V = out / 'vectors'; gpkg = V / 'alluvial_prospectivity.gpkg'
+    hr = params.get('mode') == 'hardrock'
+    V = out / 'vectors'; gpkg = V / ('hardrock_prospectivity.gpkg' if hr else 'alluvial_prospectivity.gpkg')
     if gpkg.exists(): gpkg.unlink()
     layers_written = []
 
@@ -203,7 +208,9 @@ def generate(run_dir, d, results, maps, cand_maps, params, log=print, progress=N
                           crs=crs)
     bg.insert(0, 'BLOCK_M', d.block_m)
     save(bg, 'cv_blocks')
-    for extra in ('contacts.gpkg', 'derived_streams.gpkg'):
+    if hr:
+        _hardrock_outputs(d, work, R, out / 'tables', save, crs)
+    for extra in ('contacts.gpkg', 'derived_streams.gpkg', 'structure_intersections.gpkg'):
         if (work / extra).exists():
             g = gpd.read_file(work / extra)
             g.columns = [c[:10] if c != 'geometry' else c for c in g.columns]
@@ -335,6 +342,21 @@ def web_layers(web, d, maps, tg, tc, bg, cg, results):
         import geopandas as gpd
         add_vec('derived_streams', 'Derived streams', gpd.read_file(work / 'derived_streams.gpkg'), dict(color='#08519c', weight=1.5),
                 'Inputs', [])
+    if (work / 'structure_intersections.gpkg').exists():
+        import geopandas as gpd
+        add_vec('structure_intersections', 'Structure intersections', gpd.read_file(work / 'structure_intersections.gpkg'),
+                dict(color='#e31a1c', weight=1, radius=4), 'Inputs', ['KIND'])
+    aux = np.load(work / 'stack_aux.npz')
+    if 'terrain_class' in aux.files:                  # hard rock: where the model applies and where it does not
+        tcl = aux['terrain_class'].astype(np.float32); tcl[tcl == 0] = NODATA
+        w, bounds = _warp_png(None, tcl, d, NODATA, 'nearest')
+        rgba = np.zeros(w.shape + (4,), np.uint8)
+        for k, col in TERRAIN_COLORS.items():
+            rgba[(w != NODATA) & (np.round(w) == k)] = _hex(col) + (170,)
+        _save_png(web / 'rasters' / 'terrain_domain.png', rgba)
+        man['rasters'].append(dict(key='terrain_domain', title='Terrain domain (low terrain is not modelled)', group='Inputs',
+                                   url='rasters/terrain_domain.png', bounds=bounds, vmin=1, vmax=3, unit='class',
+                                   legend=[dict(label=TERRAIN_NAMES[k], color=c) for k, c in TERRAIN_COLORS.items()]))
     # grid lookup for click queries (row/col -> values) is served by the blueprint from final_maps.npz
     man['grid'] = dict(x0=d.transform.c, y1=d.transform.f, cell=d.cell, H=d.H, W=d.W, epsg=d.epsg)
     (web / 'layers.json').write_text(json.dumps(man, indent=1), encoding='utf-8')
@@ -349,3 +371,30 @@ def bundle(run_dir, name):
             if p.is_file():
                 zf.write(p, p.relative_to(run_dir / 'outputs'))
     return z
+
+
+def _hardrock_outputs(d, work, R, T, save, crs):
+    """Terrain-domain raster and polygons, and the table of low-terrain targets moved upslope."""
+    import geopandas as gpd
+    import shapely
+    from rasterio import features as rfeat
+    aux = np.load(work / 'stack_aux.npz')
+    if 'terrain_class' not in aux.files:
+        return
+    tcl = aux['terrain_class'].astype(np.uint8)
+    dom = aux['prop'].astype(bool)
+    cmap = {0: (0, 0, 0, 0), **{k: _hex(v) + (255,) for k, v in TERRAIN_COLORS.items()}}
+    _write(R / 'terrain_domain.tif', d, [tcl, dom.astype(np.uint8)], ['terrain_class', 'modelled'], 'uint8', 0, colormap=cmap)
+    geoms, vals = [], []
+    for geom, v in rfeat.shapes(tcl, mask=tcl > 0, transform=d.transform, connectivity=8):
+        geoms.append(shapely.geometry.shape(geom)); vals.append(int(v))
+    if geoms:
+        tg = gpd.GeoDataFrame(dict(TCLASS=vals), geometry=geoms, crs=crs).dissolve('TCLASS', as_index=False)
+        tg['TERRAIN'] = tg.TCLASS.map(TERRAIN_NAMES)
+        modelled = set(np.unique(tcl[dom]).tolist())
+        tg['MODELLED'] = np.where(tg.TCLASS.isin(modelled), 'yes', 'no')
+        tg['AREA_HA'] = (tg.area / 1e4).round(2)
+        save(tg[['TCLASS', 'TERRAIN', 'MODELLED', 'AREA_HA', 'geometry']], 'terrain_domain')
+    pj = work / 'projected_targets.json'
+    rows = json.loads(pj.read_text(encoding='utf-8')) if pj.exists() else []
+    _csv(T / 'projected_targets.csv', rows, ['from_x', 'from_y', 'value', 'status', 'to_x', 'to_y', 'distance_m', 'climb_m'])

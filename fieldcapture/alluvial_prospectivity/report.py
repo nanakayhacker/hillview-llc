@@ -19,8 +19,9 @@ def content(results, run, out_dir: Path):
     R = results; dg = R['diagnostics']; st = R['stack']; da = R['data']; P = R['params']
     maps = Path(out_dir) / 'maps'; B = []
     win = next(r for r in R['leaderboard'] if r['cand'] == R['winner'])
-    B += [('title', f'Alluvial Prospectivity Mapping: {R["project"]}'),
-          ('p', f'Run {run.get("id", "")} completed {_dt.datetime.now():%d %B %Y %H:%M}. Module: {catalog.MODULE_NAME}.'),
+    name = catalog.view(P.get('mode', 'alluvial')).MODULE_NAME
+    B += [('title', f'{name}: {R["project"]}'),
+          ('p', f'Run {run.get("id", "")} completed {_dt.datetime.now():%d %B %Y %H:%M}. Module: {name}.'),
           ('h1', '1  Summary'),
           ('p', f'The selected model is <b>{R["winner_label"]}</b>, chosen by the data from {len(R["leaderboard"])} candidates '
                 f'on mean out-of-fold {R["selection_metric"]} over {da["block_rule"]["outer_folds"]} spatial folds'
@@ -50,6 +51,22 @@ def content(results, run, out_dir: Path):
           ('table', ['Layer', 'Group', 'Meaning'], [[n, *st['feature_doc'][n]] for n in st['features']])]
     if st.get('notes'):
         B.append(('bullets', st['notes']))
+    tr = st.get('terrain')
+    if tr:
+        tt = tr.get('targets') or {}
+        B += [('h2', 'Hard-rock terrain domain'),
+              ('p', f'Only {tr["modelled"].lower()} terrain is modelled. The terrain index (mean of the elevation rank and '
+                    f'the height-above-drainage rank) is split at its {tr["low_pct"]:g}th and {tr["high_pct"]:g}th '
+                    f'percentiles; cells less than {tr["valley_hand_m"]:g} m above their drainage are valley floor (low).'),
+              ('table', ['Terrain', 'Area (ha)', 'Modelled'],
+               [['Low (valley floors, alluvial domain)', f'{tr["low_ha"]:,.1f}', 'no'],
+                ['Medium', f'{tr["medium_ha"]:,.1f}', 'yes' if tr['modelled'] != 'High only' else 'no'],
+                ['High', f'{tr["high_ha"]:,.1f}', 'yes'],
+                ['Modelled domain', f'{tr["modelled_ha"]:,.1f}', f'{100 * tr["modelled_ha"] / max(tr["property_ha"], 1e-9):.0f}% of the property']]),
+              ('p', f'Target results on low terrain: {tt.get("low_positive_cells", 0)} positive cells, '
+                    f'{tt.get("projected", 0)} moved to the nearest medium/high-terrain cell upslope within '
+                    f'{_f(tt.get("max_distance_m"), 0)} m, {tt.get("dropped", 0)} dropped; '
+                    f'{tt.get("low_negative_cells", 0)} low-terrain negatives dropped (tables/projected_targets.csv).')]
     if (maps / 'map_input_layers.png').exists():
         B.append(('img', maps / 'map_input_layers.png', 'Input layers on the model grid.'))
     # validation design
@@ -140,7 +157,7 @@ def content(results, run, out_dir: Path):
     return B
 
 
-def write_pdf(blocks, path):
+def write_pdf(blocks, path, name=catalog.MODULE_NAME):
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
@@ -152,12 +169,12 @@ def write_pdf(blocks, path):
     cellst = ParagraphStyle('c', parent=body, fontSize=7, leading=8.5)
     head = ParagraphStyle('hc', parent=cellst, textColor=colors.white, fontName='Helvetica-Bold')
     doc = SimpleDocTemplate(str(path), pagesize=A4, leftMargin=1.6 * cm, rightMargin=1.6 * cm, topMargin=1.5 * cm, bottomMargin=1.5 * cm,
-                            title='Alluvial Prospectivity Mapping run report')
+                            title=f'{name} run report')
     W = A4[0] - 3.2 * cm; story = []
 
     def footer(c, d):
         c.saveState(); c.setFont('Helvetica', 7); c.setFillColor(colors.grey)
-        c.drawString(1.6 * cm, 0.9 * cm, catalog.MODULE_NAME); c.drawRightString(A4[0] - 1.6 * cm, 0.9 * cm, f'Page {d.page}')
+        c.drawString(1.6 * cm, 0.9 * cm, name); c.drawRightString(A4[0] - 1.6 * cm, 0.9 * cm, f'Page {d.page}')
         c.restoreState()
     for b in blocks:
         k = b[0]
@@ -190,7 +207,7 @@ def write_pdf(blocks, path):
     doc.build(story, onFirstPage=footer, onLaterPages=footer)
 
 
-def write_docx(blocks, path):
+def write_docx(blocks, path, name=catalog.MODULE_NAME):
     import re
     from docx import Document
     from docx.shared import Cm, Pt
@@ -239,9 +256,11 @@ def write(results, run, out_dir, log=print):
     out_dir = Path(out_dir); rd = out_dir / 'report'; rd.mkdir(parents=True, exist_ok=True)
     blocks = content(results, run, out_dir)
     made = []
-    for fn, w in (('alluvial_prospectivity_report.pdf', write_pdf), ('alluvial_prospectivity_report.docx', write_docx)):
+    mode = (results.get('params') or {}).get('mode', 'alluvial')
+    slug = catalog.view(mode).MODULE_SLUG
+    for fn, w in ((f'{slug}_report.pdf', write_pdf), (f'{slug}_report.docx', write_docx)):
         try:
-            w(blocks, rd / fn); made.append(fn)
+            w(blocks, rd / fn, catalog.view(mode).MODULE_NAME); made.append(fn)
         except Exception as e:
             log(f'Report {fn} failed: {type(e).__name__}: {e}')
     return made

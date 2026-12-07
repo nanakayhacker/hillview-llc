@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}{{ ap_module }}{% endblock %} -- {{ ap_module }}</title>
-  <link rel="stylesheet" href="{{ url_for('ap.static', filename='standalone.css') }}">
+  <link rel="stylesheet" href="{{ url_for('.static', filename='standalone.css') }}">
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="{{ url_for('ap.index') }}">{{ ap_module }}</a>
+    <a class="brand" href="{{ url_for('.index') }}">{{ ap_module }}</a>
     <nav>
-      <a href="{{ url_for('ap.index') }}">Projects</a>
-      <a href="{{ url_for('ap.guide') }}">Guide</a>
+      <a href="{{ url_for('.index') }}">Projects</a>
+      <a href="{{ url_for('.guide') }}">Guide</a>
     </nav>
   </header>
   <main>

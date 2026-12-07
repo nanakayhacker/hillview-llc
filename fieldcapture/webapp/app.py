@@ -2572,7 +2572,10 @@ def create_app(db_path: str | None = None, exports_dir: str | None = None, layer
     # ------------------------------------------------------------------
     # Alluvial Prospectivity Mapping: a standalone module (its own
     # package, alluvial_prospectivity/, beside this one) mounted at
-    # /alluvial-prospectivity, with its own "Prospectivity" menu. It is
+    # /alluvial-prospectivity, with its own "Prospectivity" menu; the same
+    # package also mounts Hard Rock Gold Prospectivity Mapping (same engine
+    # and layers, hard-rock heuristics, medium/high terrain only) at
+    # /hardrock-prospectivity, with its data in hardrock_prospectivity/. It is
     # Desktop-only, like Module 6's GIS stack: it needs numpy, scikit-learn,
     # SciPy and the GDAL wheels, none of which the Android build ships, and
     # android/app/build.gradle does not copy the package at all. Hence the

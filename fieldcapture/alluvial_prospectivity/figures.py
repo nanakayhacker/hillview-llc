@@ -54,8 +54,16 @@ def make_all(folder, d, results, maps, cand_maps, targets, log=print):
         fig.savefig(folder / name, dpi=150); plt.close(fig); made.append(dict(file=name, caption=caption))
 
     pos = d.lab[d.y == 1]; neg = d.lab[d.kind == 'negative']
+    hr = (results.get('params') or {}).get('mode') == 'hardrock'
+    low = None
+    if hr and (Path(d.work) / 'stack_aux.npz').exists():
+        aux = np.load(Path(d.work) / 'stack_aux.npz')
+        if 'terrain_class' in aux.files:
+            low = np.where((aux['terrain_class'] > 0) & ~aux['prop'].astype(bool), 1.0, np.nan)
     # 1 class map
     fig, ax = plt.subplots(figsize=(8, 7))
+    if low is not None:                              # the low terrain the hard-rock model does not cover
+        ax.imshow(low, extent=_extent(d), cmap=ListedColormap(['#d9d9d9']), vmin=0, vmax=2, interpolation='nearest')
     ax.imshow(_img(d, maps['prospect_class']), extent=_extent(d), cmap=ListedColormap(CLASS_COLORS), vmin=.5, vmax=4.5,
               interpolation='nearest')
     if targets is not None and len(targets):
@@ -67,8 +75,10 @@ def make_all(folder, d, results, maps, cand_maps, targets, log=print):
         ax.scatter(*d.xy[neg].T, s=12, marker='x', c='black', lw=.8, label=f'True negatives ({len(neg)})', zorder=5)
     h = [Patch(color=c, label=f'{CLASS_NAMES[i + 1]} ({results["diagnostics"]["class_area"][CLASS_NAMES[i + 1]]:.0f}% area)')
          for i, c in enumerate(CLASS_COLORS)][::-1]
+    if low is not None:
+        h.append(Patch(color='#d9d9d9', label='Low terrain (not modelled)'))
     ax.legend(handles=h + ax.get_legend_handles_labels()[0], loc='lower right', fontsize=7, framealpha=.9)
-    _decorate(ax, d, f'Alluvial gold prospectivity classes: {results["winner_label"]}')
+    _decorate(ax, d, f'{"Hard-rock" if hr else "Alluvial"} gold prospectivity classes: {results["winner_label"]}')
     save(fig, 'map_prospectivity_classes.png', 'Prospectivity classes of the selected model with priority targets and target cells.')
     # 2 continuous
     fig, ax = plt.subplots(figsize=(8, 7))

@@ -1,5 +1,5 @@
 {% extends ap_base %}
-{% block title %}Alluvial Prospectivity Mapping: guide{% endblock %}
+{% block title %}{{ ap_module }}: guide{% endblock %}
 {% block content %}
 {% set p = None %}{% set r = None %}
 {% include "ap/_head.html" %}
@@ -7,14 +7,29 @@
 <h1>{{ icon('layers', size=28) }} Layers, parameters, models and outputs</h1>
 <nav class="ap-toc"><a href="#workflow">Workflow</a><a href="#inputs">Input layers</a><a href="#targets">Target layers</a><a href="#features">Derived layers</a>
   <a href="#params">Parameters</a><a href="#algos">Algorithms</a><a href="#opts">Optimisers</a><a href="#cv">Cross-validation</a><a href="#outputs">Outputs</a>
-  <a href="{{ url_for('ap.selftest_page') }}" title="Imports every library, writes test GIS files and fits every algorithm (about 10 s)">Check installation</a></nav>
+  <a href="{{ url_for('.selftest_page') }}" title="Imports every library, writes test GIS files and fits every algorithm (about 10 s)">Check installation</a></nav>
 
 <div class="card" id="workflow"><h2>Workflow</h2>
 <ol class="ap-flow">
+{% if ap_mode == 'hardrock' %}
+  <li><b>Stack.</b> Every layer is reprojected to the modelling CRS and put on one grid (cell size parameter). Contours become a DEM, the DEM is
+    depression-filled and flow is routed from high to low (D8); streams are burned in or derived.</li>
+  <li><b>Terrain domain.</b> A terrain index (mean of the elevation rank and the height-above-drainage rank inside the property) splits the
+    property into low, medium and high terrain at the two percentile parameters; cells only a few metres above their drainage are valley floor
+    (low) whatever their elevation. Only medium and high terrain (or high only) is modelled, mapped and ranked.</li>
+  <li><b>Hard-rock evidence.</b> Lithology and contacts; contact density and lithological diversity (geological complexity); distance to
+    structures, structural proximity and density, distance to structure intersections and to structure-contact intersections; local and regional
+    topographic position, ruggedness and relative relief; SPI and STI as erosion and exposure measures. A knowledge-driven hard-rock score
+    combines structural proximity, contact proximity, structure-contact intersections, complexity and relative elevation.</li>
+  <li><b>Targets.</b> Results on low terrain are moved to the nearest medium/high-terrain cell upslope within the projection distance (the
+    slope they were shed from) or dropped; low-terrain negatives are dropped. Blank cells get the fill value, are masked and gap-filled, and
+    never reach a model.</li>
+{% else %}
   <li><b>Stack.</b> Every layer is reprojected to the modelling CRS and put on one grid (cell size parameter). Contours become a DEM, the DEM is
     depression-filled and flow is routed from high to low (D8); streams are burned in; SPI and STI come from the rasters or are derived from the
     DEM; lithological contacts are traced and measured along the flow path; a trap score combines stream-energy loss, deposition and contact
     proximity. Blank cells get the fill value, are masked and gap-filled, and never reach a model.</li>
+{% endif %}
   <li><b>Sentinel test.</b> The stack is rebuilt with a different fill value; the modelled values must be identical.</li>
   <li><b>Labels.</b> Target layers give positive (and optionally negative) cells; pseudo-absences are drawn away from all samples, half near the
     sampled ground and half in the far background.</li>
@@ -87,6 +102,11 @@
 <tr><td>training_cells</td><td>Vector points</td><td>KIND, Y, FOLD, BLOCK, OOF_PCT (out-of-fold percentile), FIN_PCT, PCLASS, CLASSNM, HIT</td></tr>
 <tr><td>cv_blocks</td><td>Vector polygons</td><td>BLOCK_M, FOLD, N_POS, N_NEG, N_PSEUDO</td></tr>
 <tr><td>contacts, derived_streams</td><td>Vector lines</td><td>Lithological contacts; streams derived from flow accumulation (when no stream layer was given)</td></tr>
+{% if ap_mode == 'hardrock' %}
+<tr><td>terrain_domain.tif, terrain_domain</td><td>Raster; vector polygons</td><td>Terrain classes 1 Low (excluded), 2 Medium, 3 High; MODELLED flag, AREA_HA</td></tr>
+<tr><td>structure_intersections</td><td>Vector points</td><td>KIND (structure-structure or structure-contact)</td></tr>
+<tr><td>projected_targets.csv</td><td>Table</td><td>Every low-terrain target result, the cell it was moved to and how far</td></tr>
+{% endif %}
 </table></div>
 </div>
 {% endblock %}

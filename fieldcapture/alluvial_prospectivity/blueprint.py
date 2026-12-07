@@ -1,4 +1,9 @@
-"""Flask blueprint: the module's pages and JSON endpoints (mounted at /alluvial-prospectivity)."""
+"""Flask blueprint: the module's pages and JSON endpoints.
+
+The same blueprint is mounted twice: as 'ap' at /alluvial-prospectivity (alluvial gold) and as 'hr' at
+/hardrock-prospectivity (hard-rock gold, medium and high terrain only). Every link is relative ('.index'), and the
+store, job manager and catalogue are picked from the blueprint that serves the request, so the two modules share
+every page, fix and safeguard while keeping separate projects and runs."""
 from __future__ import annotations
 
 import json
@@ -18,12 +23,28 @@ bp = Blueprint('ap', __name__, template_folder='templates', static_folder='stati
                static_url_path='/ap-static')
 
 
+BLUEPRINT_MODE = {'ap': catalog.ALLUVIAL, 'hr': catalog.HARDROCK}
+EXTENSION_KEY = {catalog.ALLUVIAL: 'alluvial_prospectivity', catalog.HARDROCK: 'hardrock_prospectivity'}
+
+
+def mode():
+    return BLUEPRINT_MODE.get(request.blueprint, catalog.ALLUVIAL)
+
+
+def C():
+    return catalog.view(mode())
+
+
+def _ext():
+    return current_app.extensions[EXTENSION_KEY[mode()]]
+
+
 def S():
-    return current_app.extensions['alluvial_prospectivity']['store']
+    return _ext()['store']
 
 
 def J():
-    return current_app.extensions['alluvial_prospectivity']['jobs']
+    return _ext()['jobs']
 
 
 def _proj(pid):
@@ -51,38 +72,38 @@ def _layers_by_slot(proj):
 @bp.route('/')
 def index():
     projects = S().list_projects()
-    return render_template('ap/index.html', projects=projects, catalog=catalog, page='projects')
+    return render_template('ap/index.html', projects=projects, catalog=C(), page='projects')
 
 
 @bp.route('/projects', methods=['POST'])
 def project_create():
     name = (request.form.get('name') or '').strip()
     if not name:
-        flash('Give the project a name.', 'error'); return redirect(url_for('ap.index'))
+        flash('Give the project a name.', 'error'); return redirect(url_for('.index'))
     p = S().create_project(name, request.form.get('description', ''), request.form.get('host_project', ''))
     flash(f'Project "{p["name"]}" created. Upload its input and target layers.', 'success')
-    return redirect(url_for('ap.data', pid=p['id']))
+    return redirect(url_for('.data', pid=p['id']))
 
 
 @bp.route('/p/<pid>/delete', methods=['POST'])
 def project_delete(pid):
     p = _proj(pid)
     if any(J().is_active(r['id']) for r in S().runs(pid)):
-        flash('Stop the running model first.', 'error'); return redirect(url_for('ap.data', pid=pid))
+        flash('Stop the running model first.', 'error'); return redirect(url_for('.data', pid=pid))
     S().delete_project(pid); flash(f'Project "{p["name"]}" deleted.', 'success')
-    return redirect(url_for('ap.index'))
+    return redirect(url_for('.index'))
 
 
 @bp.route('/p/<pid>')
 def project(pid):
-    return redirect(url_for('ap.data', pid=pid))
+    return redirect(url_for('.data', pid=pid))
 
 
 # ------------------------------------------------------------------------------------------ data containers
 @bp.route('/p/<pid>/data')
 def data(pid):
     p = _proj(pid)
-    return render_template('ap/data.html', p=p, catalog=catalog, by_slot=_layers_by_slot(p), check=ingest.check_project(p),
+    return render_template('ap/data.html', p=p, catalog=C(), by_slot=_layers_by_slot(p), check=ingest.check_project(p),
                            runs=S().runs(pid), page='data')
 
 
@@ -92,7 +113,7 @@ def upload(pid, role, slot):
     if role not in ('input', 'target'):
         abort(404)
     try:
-        ingest.slot_spec(role, slot)
+        ingest.slot_spec(role, slot, mode())
     except KeyError:
         abort(404)
     files = [f for f in request.files.getlist('file') if f and f.filename]
@@ -104,12 +125,12 @@ def upload(pid, role, slot):
             p = S().get(pid)
             flash(f'{l["name"]}: {l["info"]["kind"]} {l["info"]["geometry"]}, '
                   f'{"EPSG:%s" % l["info"]["epsg"] if l["info"].get("epsg") else "no EPSG code"} - added to '
-                  f'{ingest.slot_spec(role, slot)["label"]}.', 'success')
+                  f'{ingest.slot_spec(role, slot, mode())["label"]}.', 'success')
         except ingest.IngestError as e:
             flash(str(e), 'error')
         except Exception as e:                                         # unreadable file
             flash(f'{f.filename}: could not be read ({type(e).__name__}: {e}).', 'error')
-    return redirect(url_for('ap.data', pid=pid) + f'#{role}-{slot}')
+    return redirect(url_for('.data', pid=pid) + f'#{role}-{slot}')
 
 
 @bp.route('/p/<pid>/layer/<lid>/settings', methods=['POST'])
@@ -119,7 +140,7 @@ def layer_settings(pid, lid):
         l = S().layer(p, lid)
     except KeyError:
         abort(404)
-    spec = ingest.slot_spec(l['role'], l['slot'])
+    spec = ingest.slot_spec(l['role'], l['slot'], mode())
     for a in spec.get('attributes', []):
         k = a['key']
         if a['type'] == 'bool':
@@ -137,7 +158,7 @@ def layer_settings(pid, lid):
         l['name'] = request.form['name'].strip()[:80]
     S().save(p)
     flash(f'{l["name"]}: settings saved.', 'success')
-    return redirect(url_for('ap.data', pid=pid) + f'#{l["role"]}-{l["slot"]}')
+    return redirect(url_for('.data', pid=pid) + f'#{l["role"]}-{l["slot"]}')
 
 
 @bp.route('/p/<pid>/layer/<lid>/delete', methods=['POST'])
@@ -148,7 +169,7 @@ def layer_delete(pid, lid):
     except KeyError:
         abort(404)
     S().remove_layer(p, lid); flash(f'{l["name"]} removed.', 'success')
-    return redirect(url_for('ap.data', pid=pid) + f'#{l["role"]}-{l["slot"]}')
+    return redirect(url_for('.data', pid=pid) + f'#{l["role"]}-{l["slot"]}')
 
 
 @bp.route('/p/<pid>/layer/<lid>/preview/<kind>')
@@ -176,16 +197,16 @@ def params(pid):
     p = _proj(pid)
     if request.method == 'POST':
         if request.form.get('preset') and request.form.get('apply_preset'):
-            pr = catalog.PRESETS.get(request.form['preset'])
+            pr = C().PRESETS.get(request.form['preset'])
             if pr:
                 p['params'].update({k: v for k, v in pr.items() if k != 'help'}); p['preset'] = request.form['preset']
                 S().save(p); flash(f'{request.form["preset"]} preset applied.', 'success')
-            return redirect(url_for('ap.params', pid=pid))
+            return redirect(url_for('.params', pid=pid))
         if request.form.get('reset'):
-            p['params'] = catalog.default_params(); p['preset'] = 'Standard'; S().save(p)
-            flash('Parameters reset to the defaults.', 'success'); return redirect(url_for('ap.params', pid=pid))
+            p['params'] = C().default_params(); p['preset'] = 'Standard'; S().save(p)
+            flash('Parameters reset to the defaults.', 'success'); return redirect(url_for('.params', pid=pid))
         raw = {}
-        for spec in catalog.PARAMETERS:
+        for spec in C().PARAMETERS:
             k = spec['key']
             if spec['type'] == 'multi':
                 raw[k] = request.form.getlist(k)
@@ -194,17 +215,17 @@ def params(pid):
             elif k in request.form:
                 raw[k] = request.form.get(k)
         try:
-            p['params'] = catalog.coerce_params(raw, p['params']); p['preset'] = 'Custom'
+            p['params'] = C().coerce_params(raw, p['params']); p['preset'] = 'Custom'
             if not p['params']['algorithms']:
                 raise ValueError('Choose at least one base algorithm.')
             S().save(p); flash('Parameters saved.', 'success')
         except ValueError as e:
             flash(str(e), 'error')
-        return redirect(url_for('ap.params', pid=pid))
+        return redirect(url_for('.params', pid=pid))
     groups = {}
-    for spec in catalog.PARAMETERS:
+    for spec in C().PARAMETERS:
         groups.setdefault(spec['group'], []).append(spec)
-    return render_template('ap/params.html', p=p, groups=groups, catalog=catalog, page='params')
+    return render_template('ap/params.html', p=p, groups=groups, catalog=C(), page='params')
 
 
 # ------------------------------------------------------------------------------------------ runs
@@ -214,15 +235,15 @@ def run_start(pid):
     try:
         run = J().submit(p)
     except ValueError as e:
-        flash(f'Cannot start: {e}', 'error'); return redirect(url_for('ap.data', pid=pid))
+        flash(f'Cannot start: {e}', 'error'); return redirect(url_for('.data', pid=pid))
     except Exception as e:  # noqa: BLE001 -- shown with its fix and logged, never a bare server error
         import traceback
         current_app.logger.error('Starting a run failed:\n%s', traceback.format_exc())
         from .selftest import explain
         flash(f'Cannot start the run: {explain(f"{type(e).__name__}: {e}")}', 'error')
-        return redirect(url_for('ap.data', pid=pid))
+        return redirect(url_for('.data', pid=pid))
     flash('Model run queued.', 'success')
-    return redirect(url_for('ap.run_page', pid=pid, rid=run['id']))
+    return redirect(url_for('.run_page', pid=pid, rid=run['id']))
 
 
 @bp.route('/p/<pid>/runs')
@@ -254,16 +275,16 @@ def run_cancel(pid, rid):
         flash('Cancelling: the run stops at the next checkpoint.', 'success')
     else:
         flash('That run is not active.', 'error')
-    return redirect(url_for('ap.run_page', pid=pid, rid=rid))
+    return redirect(url_for('.run_page', pid=pid, rid=rid))
 
 
 @bp.route('/p/<pid>/runs/<rid>/delete', methods=['POST'])
 def run_delete(pid, rid):
     _run(pid, rid)
     if J().is_active(rid):
-        flash('Cancel the run before deleting it.', 'error'); return redirect(url_for('ap.run_page', pid=pid, rid=rid))
+        flash('Cancel the run before deleting it.', 'error'); return redirect(url_for('.run_page', pid=pid, rid=rid))
     S().delete_run(pid, rid); flash('Run deleted.', 'success')
-    return redirect(url_for('ap.runs', pid=pid))
+    return redirect(url_for('.runs', pid=pid))
 
 
 def _results(pid, rid):
@@ -287,7 +308,7 @@ def results_json(pid, rid):
 def results_map(pid, rid):
     p = _proj(pid); r = _run(pid, rid)
     if r['status'] != 'done':
-        flash('The map is available when the run has finished.', 'error'); return redirect(url_for('ap.run_page', pid=pid, rid=rid))
+        flash('The map is available when the run has finished.', 'error'); return redirect(url_for('.run_page', pid=pid, rid=rid))
     res = _results(pid, rid)
     return render_template('ap/map.html', p=p, r=r, res=res, page='map')
 
@@ -347,9 +368,9 @@ def query(pid, rid):
 def validation(pid, rid):
     p = _proj(pid); r = _run(pid, rid)
     if r['status'] != 'done':
-        flash('Validation is available when the run has finished.', 'error'); return redirect(url_for('ap.run_page', pid=pid, rid=rid))
+        flash('Validation is available when the run has finished.', 'error'); return redirect(url_for('.run_page', pid=pid, rid=rid))
     res = _results(pid, rid)
-    return render_template('ap/validation.html', p=p, r=r, res=res, catalog=catalog, page='validation')
+    return render_template('ap/validation.html', p=p, r=r, res=res, catalog=C(), page='validation')
 
 
 @bp.route('/p/<pid>/runs/<rid>/downloads')
@@ -364,7 +385,7 @@ def downloads(pid, rid):
                     dict(name=f.name, rel=f.relative_to(od).as_posix(), size=f.stat().st_size))
     bundles = [dict(name=z.name, size=z.stat().st_size) for z in rd.glob('*.zip')]
     return render_template('ap/downloads.html', p=p, r=r, groups=groups, bundles=bundles, page='downloads',
-                           descriptions=_FILE_DOC)
+                           descriptions=_file_doc())
 
 
 @bp.route('/p/<pid>/runs/<rid>/file/<path:rel>')
@@ -399,12 +420,12 @@ def run_log(pid, rid):
 @bp.route('/guide')
 def guide():
     groups = {}
-    for spec in catalog.PARAMETERS:
+    for spec in C().PARAMETERS:
         groups.setdefault(spec['group'], []).append(spec)
     from .engine.cv import METRICS
-    from .engine.stack import FEATURE_DOC
-    return render_template('ap/guide.html', catalog=catalog, groups=groups, metrics=METRICS, page='guide',
-                           FEATURE_DOC=FEATURE_DOC)
+    from .engine.stack import feature_doc
+    return render_template('ap/guide.html', catalog=C(), groups=groups, metrics=METRICS, page='guide',
+                           FEATURE_DOC=feature_doc(mode()))
 
 
 @bp.route('/selftest')
@@ -421,10 +442,11 @@ def selftest_json():
 
 @bp.route('/catalog.json')
 def catalog_json():
-    return jsonify(dict(module=catalog.MODULE_NAME, inputs=catalog.INPUT_SLOTS, targets=catalog.TARGET_SLOTS,
-                        vector_formats=catalog.VECTOR_FORMATS, raster_formats=catalog.RASTER_FORMATS,
-                        parameters=catalog.PARAMETERS, presets=catalog.PRESETS, algorithms=catalog.ALGORITHMS,
-                        optimisers=catalog.OPTIMISERS))
+    c = C()
+    return jsonify(dict(module=c.MODULE_NAME, mode=c.mode, inputs=c.INPUT_SLOTS, targets=c.TARGET_SLOTS,
+                        vector_formats=c.VECTOR_FORMATS, raster_formats=c.RASTER_FORMATS,
+                        parameters=c.PARAMETERS, presets=c.PRESETS, algorithms=c.ALGORITHMS,
+                        optimisers=c.OPTIMISERS))
 
 
 _FILE_DOC = {
@@ -455,4 +477,14 @@ _FILE_DOC = {
     'model_configs.json': 'Final configuration and hyper-parameters of every candidate',
     'statistics.json': 'Friedman and Wilcoxon-Holm tests',
     'alluvial_prospectivity_report.pdf': 'Run report (PDF)', 'alluvial_prospectivity_report.docx': 'Run report (Word)',
+    'hardrock_prospectivity.gpkg': 'Every vector layer in one GeoPackage',
+    'hardrock_prospectivity_report.pdf': 'Run report (PDF)', 'hardrock_prospectivity_report.docx': 'Run report (Word)',
+    'terrain_domain.tif': 'Terrain classes 1 Low (excluded), 2 Medium, 3 High; and the modelled hard-rock domain',
+    'terrain_domain.shp': 'Low, medium and high terrain polygons; the modelled ones are flagged',
+    'structure_intersections.shp': 'Structure-structure and structure-contact intersection points',
+    'projected_targets.csv': 'Low-terrain target results and the upslope cell each was re-assigned to',
 }
+
+
+def _file_doc():
+    return _FILE_DOC

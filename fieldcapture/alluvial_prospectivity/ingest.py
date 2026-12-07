@@ -25,8 +25,9 @@ class IngestError(ValueError):
     pass
 
 
-def slot_spec(role: str, slot: str) -> dict:
-    table = catalog.INPUT_SLOTS if role == 'input' else catalog.TARGET_SLOTS
+def slot_spec(role: str, slot: str, mode: str = 'alluvial') -> dict:
+    cat = catalog.view(mode)
+    table = cat.INPUT_SLOTS if role == 'input' else cat.TARGET_SLOTS
     for s in table:
         if s['key'] == slot:
             return s
@@ -115,7 +116,7 @@ def is_projected_metres(crs) -> bool:
 
 def receive(store, proj: dict, role: str, slot: str, file_storage, display_name: str | None = None) -> dict:
     """Save an uploaded file for a slot, inspect it, validate it and register it on the project."""
-    spec = slot_spec(role, slot)
+    spec = slot_spec(role, slot, proj.get('mode') or 'alluvial')
     fname = Path(file_storage.filename or 'upload').name
     suffix = fname.lower().rsplit('.', 1)[-1] if '.' in fname else ''
     if f'.{suffix}' not in ('.zip', '.gpkg', '.geojson', '.json', '.tif', '.tiff'):
@@ -241,8 +242,10 @@ def check_project(proj: dict) -> dict:
     """Return {'ready': bool, 'errors': [...], 'warnings': [...], 'epsg': int|None}."""
     errors, warnings = [], []
     L = proj['layers']
+    mode = proj.get('mode') or 'alluvial'
+    cat = catalog.view(mode)
     has = lambda role, slot: [l for l in L if l['role'] == role and l['slot'] == slot]
-    for s in catalog.INPUT_SLOTS:
+    for s in cat.INPUT_SLOTS:
         if s.get('required') and not has('input', s['key']):
             errors.append(f'Input "{s["label"]}" ({s["kind"]} {s["geometry"]}) is required.')
     if not has('input', 'contours') and not has('input', 'dem'):
@@ -250,7 +253,7 @@ def check_project(proj: dict) -> dict:
     if not any(l['role'] == 'target' for l in L):
         errors.append('At least one target layer is required (pits, geochemistry, known zones or a target raster).')
     for l in L:
-        spec = slot_spec(l['role'], l['slot'])
+        spec = slot_spec(l['role'], l['slot'], mode)
         for a in spec.get('attributes', []):
             v = l['settings'].get(a['key'])
             if a.get('required') and (v is None or v == ''):
@@ -278,6 +281,9 @@ def check_project(proj: dict) -> dict:
         warnings.append('No STI raster: sediment transport will be derived from the DEM.')
     if not has('input', 'streams') and L:
         warnings.append('No stream layer: streams will be derived from flow accumulation.')
+    if mode == 'hardrock' and not has('input', 'structures') and L:
+        warnings.append('No faults / lineaments layer: structures are the main control on hard-rock gold, so the model '
+                        'will rely on lithology, contacts and terrain only.')
     if not has('input', 'boundary') and L:
         warnings.append('No boundary layer: the geology outline is used as the property boundary.')
     return dict(ready=not errors, errors=errors, warnings=warnings, epsg=target)

@@ -66,12 +66,15 @@
             var lay = L.geoJSON(gj, {
               style: function (f) {
                 var p = f.properties || {};
+                // point markers keep the colours set in pointToLayer (Leaflet would otherwise restyle them as lines)
+                if (f.geometry && /Point$/.test(f.geometry.type)) return {};
                 if (st.byClass) return { color: '#333', weight: st.weight, fillColor: CLASS[p.CLASSNM] || '#ccc', fillOpacity: st.fillOpacity };
                 if (st.byFold) return { color: FOLD[(p.FOLD - 1) % 10], weight: st.weight, fillColor: FOLD[(p.FOLD - 1) % 10], fillOpacity: st.fillOpacity };
                 return { color: st.color || '#000', weight: st.weight || 1.5, fillOpacity: st.fillOpacity || 0 };
               },
               pointToLayer: function (f, ll) {
                 var k = (f.properties || {}).KIND;
+                if (st.radius) return L.circleMarker(ll, { radius: st.radius, color: '#fff', weight: 1, fillColor: k === 'structure-contact' ? '#ff7f00' : (st.color || '#333'), fillOpacity: 0.95 });
                 return L.circleMarker(ll, { radius: k === 'pseudo' ? 3 : 5, color: '#fff', weight: 1, fillColor: KIND[k] || '#333', fillOpacity: 0.95 });
               },
               onEachFeature: function (f, l2) {

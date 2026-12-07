@@ -1,14 +1,15 @@
-"""Alluvial Prospectivity Mapping: a standalone FieldCapture module.
+"""Alluvial and Hard Rock Gold Prospectivity Mapping: a standalone FieldCapture module.
 
 Integration (one line in webapp/app.py, at the end of create_app, before `return app`):
 
     from alluvial_prospectivity import init_app; init_app(app)
 
 The module then
-  * mounts its pages at /alluvial-prospectivity (Flask blueprint 'ap');
+  * mounts its pages at /alluvial-prospectivity (Flask blueprint 'ap') and, from the same blueprint with the
+    hard-rock heuristics and a medium/high-terrain domain, at /hardrock-prospectivity (blueprint 'hr');
   * adds a "Prospectivity" menu to the FieldCapture top bar by wrapping the template loader (the host's
     base.html file is not edited; if its </nav> marker is not found the menu is simply not added);
-  * keeps its own data under <FieldCapture data dir>/alluvial_prospectivity (projects, layers, runs);
+  * keeps its own data under <FieldCapture data dir>/alluvial_prospectivity and .../hardrock_prospectivity;
   * runs models in a background thread, one at a time, and marks runs interrupted by an app restart.
 """
 from __future__ import annotations
@@ -20,14 +21,16 @@ from jinja2 import BaseLoader
 
 from .catalog import MODULE_NAME, MODULE_SLUG  # noqa: F401
 
-__version__ = '1.0.0'
+__version__ = '1.1.0'  # bumped with every static-file change: the pages load ?v=<version>
 URL_PREFIX = '/alluvial-prospectivity'
+HR_URL_PREFIX = '/hardrock-prospectivity'
 
 NAV_SNIPPET = """
       <details class="nav-group" name="nav-group">
         <summary>{{ icon('target') if icon is defined else '' }} Prospectivity</summary>
         <div class="dropdown">
           <a href="{{ url_for('ap.index') }}">{{ icon('target') if icon is defined else '' }} Alluvial Prospectivity Mapping</a>
+          <a href="{{ url_for('hr.index') }}">{{ icon('target') if icon is defined else '' }} Hard Rock Prospectivity Mapping</a>
           <a href="{{ url_for('ap.guide') }}">{{ icon('layers') if icon is defined else '' }} Layers, models &amp; guide</a>
         </div>
       </details>
@@ -79,11 +82,21 @@ def require_engine():
         except (ImportError, ValueError):            # ValueError: a module set to None in sys.modules
             missing.append(name)
     if missing:
-        raise ImportError('Alluvial Prospectivity Mapping needs: ' + ', '.join(missing))
+        raise ImportError('Alluvial / Hard Rock Prospectivity Mapping needs: ' + ', '.join(missing))
 
 
-def init_app(app, data_dir: str | Path | None = None, inject_nav: bool = True, max_parallel_runs: int = 1):
-    """Mount the module. Raises ImportError, before registering anything, if an engine library is missing."""
+def _hardrock_dir(root: Path) -> Path:
+    env = os.environ.get('FIELDCAPTURE_HR_DIR')
+    if env:
+        return Path(env)
+    # next to the alluvial folder when that has its usual name, otherwise inside it (never shared with it)
+    return root.parent / 'hardrock_prospectivity' if root.name == 'alluvial_prospectivity' else root / 'hardrock_prospectivity'
+
+
+def init_app(app, data_dir: str | Path | None = None, inject_nav: bool = True, max_parallel_runs: int = 1,
+             hardrock_dir: str | Path | None = None):
+    """Mount the module (alluvial and hard rock). Raises ImportError, before registering anything, if an engine
+    library is missing."""
     require_engine()
     from markupsafe import Markup
 
@@ -92,11 +105,16 @@ def init_app(app, data_dir: str | Path | None = None, inject_nav: bool = True, m
     from .storage import Store
 
     root = Path(data_dir) if data_dir else _default_data_dir(app)
-    root.mkdir(parents=True, exist_ok=True)
-    store = Store(root)
-    store.mark_interrupted()
-    app.extensions['alluvial_prospectivity'] = dict(store=store, jobs=JobManager(store, max_parallel_runs), root=root)
+    hr_root = Path(hardrock_dir) if hardrock_dir else _hardrock_dir(root)
+    # one store and one job queue per module: separate projects and runs, and every safeguard (Windows-safe JSON
+    # writes, interrupted-run marking, error explanations) applies to both
+    for key, folder, mode in (('alluvial_prospectivity', root, 'alluvial'), ('hardrock_prospectivity', hr_root, 'hardrock')):
+        folder.mkdir(parents=True, exist_ok=True)
+        store = Store(folder, mode)
+        store.mark_interrupted()
+        app.extensions[key] = dict(store=store, jobs=JobManager(store, max_parallel_runs), root=folder, mode=mode)
     app.register_blueprint(bp, url_prefix=URL_PREFIX)
+    app.register_blueprint(bp, name='hr', url_prefix=HR_URL_PREFIX)
 
     host_has_base = False
     try:
@@ -116,10 +134,15 @@ def init_app(app, data_dir: str | Path | None = None, inject_nav: bool = True, m
             return url_for('static', filename=f'vendor/{path}')
         return url_for('ap.static', filename=f'vendor/{path}')
 
+    from .catalog import HR_MODULE_NAME
+
     @app.context_processor
     def _ap_ctx():
+        from flask import has_request_context, request
+        hr = has_request_context() and request.blueprint == 'hr'
         return dict(ap_base='base.html' if host_has_base else 'ap/standalone_base.html', ap_vendor=vendor,
-                    ap_module=MODULE_NAME, ap_version=__version__)
+                    ap_module=HR_MODULE_NAME if hr else MODULE_NAME, ap_mode='hardrock' if hr else 'alluvial',
+                    ap_version=__version__)
 
     from jinja2 import Undefined
 

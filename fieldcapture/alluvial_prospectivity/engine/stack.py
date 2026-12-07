@@ -7,6 +7,16 @@ Heuristics applied here (numbered as in the modelling brief):
   H5  discretised lithological contacts and proximity zones (also used as WofE evidence classes)
   H6  stream energy from SPI (or SPI derived from the DEM)
   H7  material flow from STI (or STI derived from the DEM), contact-sourced load, trap score
+
+Hard-rock mode (params['mode'] == 'hardrock', the Hard Rock Gold Prospectivity Mapping module) uses the same
+layers, grid, sentinel handling, terrain and flow routing, then
+  HR1 classifies the terrain into low, medium and high (elevation rank + height-above-drainage rank, valley floors
+      always low) and models only medium and high terrain (or high only): the hard-rock domain;
+  HR2 replaces the alluvial trap / deposition evidence with hard-rock evidence: structural proximity, density and
+      intersections, structure-contact intersections, contact density and lithological diversity (complexity),
+      local and regional topographic position, ruggedness, relative relief, and a knowledge-driven hard-rock score;
+  HR3 re-assigns target results on low terrain to the nearest medium/high-terrain cell upslope (the slope they were
+      shed from) within a projection distance, and drops low-terrain negatives.
 """
 from __future__ import annotations
 
@@ -42,6 +52,32 @@ FEATURE_DOC = {
     'trap_score': ('Trap', 'Geometric mean of percentile(spi_drop, sti_dep, flow) x contact proximity'),
     'dist_structure': ('Structure', 'Distance to the nearest fault / lineament (m)'),
 }
+
+ALLUVIAL_ONLY = ('flowdist_contact', 'contact_upslope', 'spi_drop', 'sti_dep', 'source_load', 'trap_score')
+HR_FEATURE_DOC = {
+    'tpi': ('Terrain', 'Local topographic position (cell minus neighbourhood mean): ridges and spurs are positive'),
+    'tpi_regional': ('Terrain', 'Regional topographic position (regional window): resistant, elevated ground is positive'),
+    'ruggedness': ('Terrain', 'Terrain ruggedness index: mean absolute height difference to the 8 neighbours (m)'),
+    'rel_relief': ('Terrain', 'Terrain index 0-100: mean of the elevation and height-above-drainage ranks'),
+    'drainage_density': ('Flow', 'Stream length per area within the complexity radius (km/km2): dissection, exposure'),
+    'log_spi': ('Erosion (SPI)', 'log10 stream power index: erosive power, bedrock exposure on slopes'),
+    'log_sti': ('Erosion (STI)', 'log(1 + sediment transport index): residual (low) versus transported (high) regolith'),
+    'contact_density': ('Contacts', 'Lithological contact length per area within the complexity radius (km/km2)'),
+    'lith_diversity': ('Contacts', 'Number of lithological units within the complexity radius (geological complexity)'),
+    'structure_prox': ('Structure', 'Structural proximity exp(-distance / scale)'),
+    'structure_density': ('Structure', 'Fault / lineament length per area within the complexity radius (km/km2)'),
+    'dist_struct_intersection': ('Structure', 'Distance to the nearest intersection of two structures (m)'),
+    'dist_struct_contact': ('Structure', 'Distance to the nearest point where a structure crosses a lithological contact (m)'),
+    'hardrock_score': ('Hard-rock score', 'Geometric mean of the percentiles of structural proximity, contact proximity, '
+                                          'structure-contact intersection proximity, geological complexity and relative relief'),
+}
+
+
+def feature_doc(mode: str = 'alluvial') -> dict:
+    """The derived-layer descriptions of a module (the hard-rock module has no trap / deposition layers)."""
+    if mode != 'hardrock':
+        return FEATURE_DOC
+    return {**{k: v for k, v in FEATURE_DOC.items() if k not in ALLUVIAL_ONLY}, **HR_FEATURE_DOC}
 
 
 @dataclass
@@ -110,6 +146,72 @@ def _write_tif(path, grid: Grid, bands, names, fill, dtype='float32'):
             d.write(np.asarray(b).astype(dtype), k); d.set_band_description(k, n)
 
 
+def _rank(a, m):
+    """Percentile rank (0-1, ties averaged) of `a` over the cells in mask `m`; 0 elsewhere."""
+    from scipy.stats import rankdata
+    out = np.zeros(a.shape); v = a[m]
+    if v.size > 1:
+        out[m] = (rankdata(v, 'average') - 1) / (v.size - 1)
+    return out
+
+
+def terrain_classes(dem, hand, stream, prop, params):
+    """HR1: 1 low, 2 medium, 3 high terrain inside the property (0 outside) and the terrain index (0-100).
+
+    terrain index = mean of the elevation rank and the height-above-drainage rank, so a cell is "high" when it is
+    both high in the property and well above the drainage it sheds to; low cells are split off at the low-terrain
+    percentile, and valley floors (less than valley_hand_m above their drainage, or on a stream) are always low."""
+    from scipy import ndimage
+    ti = 100 * (0.5 * _rank(dem, prop) + 0.5 * _rank(hand, prop))
+    lo, hi = np.percentile(ti[prop], [float(params['terrain_low_pct']), float(params['terrain_high_pct'])])
+    tcl = np.zeros(dem.shape, np.int16)
+    tcl[prop] = 2; tcl[prop & (ti >= hi)] = 3; tcl[prop & (ti < lo)] = 1
+    tcl = np.where(prop, ndimage.median_filter(tcl, size=3), 0).astype(np.int16)        # remove speckle
+    tcl[prop & ((hand < float(params['valley_hand_m'])) | stream)] = 1
+    tcl[prop & (tcl == 0)] = 1
+    return tcl, np.where(prop, ti, 0.0)
+
+
+def _line_parts(gdf):
+    import shapely
+    parts = shapely.get_parts(shapely.get_parts(gdf.geometry.values))
+    return [g for g in parts if g is not None and not g.is_empty and g.geom_type in ('LineString', 'LinearRing')]
+
+
+def _point_coords(geoms):
+    import shapely
+    pts = []
+    for g in geoms:
+        for q in shapely.get_parts(g):
+            if q.is_empty:
+                continue
+            pts.append((q.x, q.y) if q.geom_type == 'Point' else tuple(q.representative_point().coords[0]))
+    return pts
+
+
+def structure_intersections(struct_gdf, contact_geoms, max_pairs=60000):
+    """Points where two structures cross or meet (line ends that merely continue are merged away first) and points
+    where a structure crosses a lithological contact."""
+    import shapely
+    lines = _line_parts(struct_gdf)
+    ss, sc = [], []
+    if not lines:
+        return ss, sc
+    merged = shapely.line_merge(shapely.union_all(lines))
+    parts = [g for g in shapely.get_parts(merged) if not g.is_empty]
+    if len(parts) > 1:
+        tree = shapely.STRtree(parts)
+        a, b = tree.query(parts, predicate='intersects')
+        keep = a < b
+        a, b = a[keep][:max_pairs], b[keep][:max_pairs]
+        ss = _point_coords(shapely.intersection(np.array(parts, object)[a], np.array(parts, object)[b]))
+    if contact_geoms:
+        cu = shapely.union_all(contact_geoms)
+        su = shapely.union_all(parts)
+        sc = _point_coords([shapely.intersection(cu, su)])
+    return ss, sc
+
+
 def _qclass(a, n):
     e = np.unique(np.quantile(a, np.linspace(0, 1, n + 1)[1:-1]))
     return np.searchsorted(e, a, side='right').astype(np.int16), e
@@ -161,7 +263,10 @@ def build_stack(layers: list[dict], params: dict, epsg: int, pdir: Path, work: P
     base = {}
 
     # ---------------------------------------------------------------- geology and contacts (H5)
-    contact_any = np.zeros((H, W), bool); dist_contact = None; groups = []; gcode = {}
+    contact_any = np.zeros((H, W), bool); dist_contact = None; groups = []; gcode = {}; contact_lines = []
+    geol = np.zeros((H, W), np.int32)
+    hr = params.get('mode') == 'hardrock'
+    prop_full = prop
     if geo is not None:
         area = geo.dissolve(lith).area.sort_values(ascending=False)
         groups = list(area.index); gcode = {g: i + 1 for i, g in enumerate(groups)}
@@ -256,6 +361,27 @@ def build_stack(layers: list[dict], params: dict, epsg: int, pdir: Path, work: P
                  'tpi': dem - ndimage.uniform_filter(dem, win),
                  'log_facc': np.log10(facc * cell ** 2), 'hand': hand, 'dist_stream': dist_stream})
 
+    # ---------------------------------------------------------------- hard-rock terrain domain (HR1)
+    tclass = ti = None; terrain = None
+    if hr:
+        tclass, ti = terrain_classes(dem, hand, stream, prop_full, params)
+        keep_from = 3 if params.get('terrain_domain') == 'High only' else 2
+        prop = prop_full & (tclass >= keep_from)
+        ha = lambda m: round(float(m.sum()) * cell * cell / 1e4, 2)
+        terrain = dict(low_ha=ha(tclass == 1), medium_ha=ha(tclass == 2), high_ha=ha(tclass == 3),
+                       modelled_ha=ha(prop), property_ha=ha(prop_full), modelled=params.get('terrain_domain', 'Medium and high'),
+                       low_pct=float(params['terrain_low_pct']), high_pct=float(params['terrain_high_pct']),
+                       valley_hand_m=float(params['valley_hand_m']))
+        base['terrain_class'] = np.where(prop_full, tclass, np.nan).astype(float)
+        log(f'Hard-rock terrain domain: low {terrain["low_ha"]:,.1f} ha (excluded), medium {terrain["medium_ha"]:,.1f} ha, '
+            f'high {terrain["high_ha"]:,.1f} ha; modelling {terrain["modelled"].lower()} terrain, '
+            f'{int(prop.sum()):,} cells ({terrain["modelled_ha"]:,.1f} ha).')
+        notes.append(f'Hard-rock domain: {terrain["modelled"].lower()} terrain, {terrain["modelled_ha"]:,.1f} of '
+                     f'{terrain["property_ha"]:,.1f} ha; low terrain (valley floors, {terrain["low_ha"]:,.1f} ha) is not modelled.')
+        if prop.sum() < 100:
+            raise StackError(f'Only {int(prop.sum())} cells are medium or high terrain: lower the low-terrain percentile, '
+                             f'the valley-floor height or the cell size, or model "Medium and high" terrain.')
+
     # ---------------------------------------------------------------- SPI / STI (H6, H7)
     a_spec = facc * cell                                           # specific catchment area (m2 per m width)
     tanb = np.maximum(np.tan(slope_rad), 1e-4); sinb = np.maximum(np.sin(slope_rad), 1e-4)
@@ -297,22 +423,31 @@ def build_stack(layers: list[dict], params: dict, epsg: int, pdir: Path, work: P
         af = a.ravel(); out = np.zeros(H * W); has = md >= 0
         out[has] = af[md[has]] - af[has]
         return out.reshape(H, W)
+    hr_extra = {}
+    if hr:
+        hr_extra = _hardrock_features(feat, ev, ev_labels, grid, prop, params, dem, ti, tclass, stream, geol, gcode,
+                                      contact_any, dist_contact, contact_lines,
+                                      _read_vector(P(inp('structures')[0]), epsg) if inp('structures') else None,
+                                      log_spi, log_sti, work, epsg, notes, log)
     spi_drop, sti_dep = donor_diff(log_spi), donor_diff(log_sti)
-    if dist_contact is not None:
+    if hr:
+        pass
+    elif dist_contact is not None:
         prox = np.exp(-dist_contact / params['contact_scale_m'])
         dfc = fn.flow_distance_from(contact_any)
         feat.update({'dist_contact': dist_contact, 'flowdist_contact': np.where(np.isfinite(dfc), dfc, np.nanmax(np.where(np.isfinite(dfc), dfc, 0)) + 1000),
                      'contact_upslope': np.isfinite(dfc).astype(float)})
     else:
         prox = np.ones((H, W))
-    sti_n = np.clip(sti / (np.percentile(sti[prop], 99) + 1e-12), 0, 1)
-    pct = lambda a: (np.argsort(np.argsort(a.ravel())) / (a.size - 1)).reshape(a.shape)
-    feat.update({'log_spi': log_spi, 'spi_drop': spi_drop, 'log_sti': log_sti, 'sti_dep': sti_dep,
-                 'source_load': np.log1p(fn.accumulate(prox * sti_n)),
-                 'trap_score': (pct(spi_drop) * pct(sti_dep) * pct(np.log(facc)) * prox) ** 0.25})
+    if not hr:
+        sti_n = np.clip(sti / (np.percentile(sti[prop], 99) + 1e-12), 0, 1)
+        pct = lambda a: (np.argsort(np.argsort(a.ravel())) / (a.size - 1)).reshape(a.shape)
+        feat.update({'log_spi': log_spi, 'spi_drop': spi_drop, 'log_sti': log_sti, 'sti_dep': sti_dep,
+                     'source_load': np.log1p(fn.accumulate(prox * sti_n)),
+                     'trap_score': (pct(spi_drop) * pct(sti_dep) * pct(np.log(facc)) * prox) ** 0.25})
 
     # ---------------------------------------------------------------- structures and extra layers
-    if inp('structures'):
+    if inp('structures') and not hr:                       # (hard-rock structures are handled above)
         st = _read_vector(P(inp('structures')[0]), epsg)
         m = grid.rasterize([(g, 1) for g in st.geometry], fill=0, all_touched=True, dtype='uint8').astype(bool)
         feat['dist_structure'] = ndimage.distance_transform_edt(~m) * cell
@@ -362,7 +497,7 @@ def build_stack(layers: list[dict], params: dict, epsg: int, pdir: Path, work: P
     blanks = {}
     for k, a in base.items():
         no_collision(k, a); blanks[k] = int((~np.isfinite(a) & prop).sum())
-    _write_tif(work / 'base_stack.tif', grid, [np.where(prop & np.isfinite(a), a, fill) for a in base.values()],
+    _write_tif(work / 'base_stack.tif', grid, [np.where(prop_full & np.isfinite(a), a, fill) for a in base.values()],
                list(base), fill)
     for k, a in feat.items():
         if not np.all(np.isfinite(a[prop])):
@@ -378,30 +513,46 @@ def build_stack(layers: list[dict], params: dict, epsg: int, pdir: Path, work: P
         ev['contact_band'] = np.digitize(dist_contact, bands).astype(np.int16)
         lab = [f'<={bands[0]:g} m'] + [f'{a:g}-{b:g} m' for a, b in zip(bands[:-1], bands[1:])] + [f'>{bands[-1]:g} m']
         ev_labels['contact_band'] = lab
-    for k, src in (('spi_class', 'log_spi'), ('sti_class', 'log_sti'), ('trap_class', 'trap_score')):
+    qsrc = ((('spi_class', 'log_spi'), ('sti_class', 'log_sti'), ('rugged_class', 'ruggedness'),
+             ('hardrock_class', 'hardrock_score')) if hr else
+            (('spi_class', 'log_spi'), ('sti_class', 'log_sti'), ('trap_class', 'trap_score')))
+    for k, src in qsrc:
         cls, _ = _qclass(feat[src][prop], nb)
         full = np.zeros((H, W), np.int16); full[prop] = cls; ev[k] = full
         ev_labels[k] = [f'{k.split("_")[0].upper()} Q{i + 1}' for i in range(int(cls.max()) + 1)]
 
     # ---------------------------------------------------------------- target layer
-    tgt, tsrc, tinfo, grade = build_target(layers, grid, prop, pdir, epsg, fill)
+    tgt, tsrc, tinfo, grade = build_target(layers, grid, prop_full, pdir, epsg, fill)
+    if hr:
+        tgt, tsrc, grade, projection = project_targets(tgt, tsrc, grade, prop, prop_full, dem, grid,
+                                                       float(params['low_target_projection_m']), fill)
+        terrain['targets'] = {k: v for k, v in projection.items() if k != 'rows'}
+        (work / 'projected_targets.json').write_text(json.dumps(projection['rows'], default=float), encoding='utf-8')
+        log(f'Low-terrain targets: {projection["low_positive_cells"]} positive cells, {projection["projected"]} moved upslope '
+            f'into the domain, {projection["dropped"]} dropped; {projection["low_negative_cells"]} low-terrain negatives dropped.')
     _write_tif(work / 'target_layer.tif', grid, [tgt, tsrc, np.where(np.isfinite(grade), grade, fill)],
                ['target', 'target_source', 'max_value'], fill)
     n_pos, n_neg = int((tgt == 1).sum()), int((tgt == 0).sum())
     if n_pos < 5:
+        if hr:
+            raise StackError(f'Only {n_pos} positive cells in the medium/high-terrain domain: the model needs at least 5. '
+                             f'Check the cutoffs, raise the low-terrain target projection distance, or lower the '
+                             f'low-terrain percentile / valley-floor height.')
         raise StackError(f'Only {n_pos} positive cells: the model needs at least 5. Check the cutoffs and target layers.')
     log(f'Target: {n_pos} positive and {n_neg} negative cells.')
 
+    extra_aux = dict(prop_full=prop_full, terrain_class=tclass) if hr else {}
     np.savez_compressed(work / 'stack_aux.npz', prop=prop, stream=stream, spi_gap=gap['spi'], sti_gap=gap['sti'],
-                        **{f'ev_{k}': v for k, v in ev.items()},
+                        **{f'ev_{k}': v for k, v in ev.items()}, **extra_aux,
                         geol=base.get('geology_code', np.zeros((H, W))).astype(np.int16))
     meta = dict(grid=grid.to_json(), fill=fill, property_cells=int(prop.sum()),
                 property_ha=float(prop.sum() * cell * cell / 1e4), features=names,
-                feature_doc={k: FEATURE_DOC.get(k, ('Other', k)) for k in names},
+                feature_doc={k: feature_doc(params.get('mode')).get(k, FEATURE_DOC.get(k, ('Other', k))) for k in names},
+                mode=params.get('mode', 'alluvial'), terrain=terrain, hardrock=hr_extra or None,
                 groups=gcode, lith_attr=lith, evidence=list(ev), evidence_labels=ev_labels,
                 blank_cells_before_fill=blanks, gapfilled_cells={k: int(v.sum()) for k, v in gap.items()},
                 n_pos=n_pos, n_neg=n_neg, targets=tinfo, sources=sources, notes=notes,
-                dem_range_m=[float(dem[prop].min()), float(dem[prop].max())])
+                dem_range_m=[float(dem[prop_full].min()), float(dem[prop_full].max())])
     (work / 'stack_meta.json').write_text(json.dumps(meta, indent=1, default=str), encoding='utf-8')
     return meta
 
@@ -454,3 +605,117 @@ def build_target(layers, grid: Grid, prop, pdir, epsg, fill):
     t = np.full((H, W), fill, np.float32)
     t[neg] = 0; t[pos] = 1; t[~prop] = fill
     return t, np.where(prop, src, fill), info, grade
+
+
+def _hardrock_features(feat, ev, ev_labels, grid, prop, params, dem, ti, tclass, stream, geol, gcode, contact_any,
+                       dist_contact, contact_lines, structures, log_spi, log_sti, work, epsg, notes, log):
+    """HR2: hard-rock gold evidence (mineral-systems view: pathways and traps, favourable rocks, preservation)."""
+    from scipy import ndimage
+    H, W, cell = grid.H, grid.W, grid.cell
+    info = {}
+    rad = max(1, int(round(float(params['complexity_radius_m']) / cell))); win = 2 * rad + 1
+    km_per_km2 = lambda m: ndimage.uniform_filter(m.astype(float), win) * 1000.0 / cell
+    # terrain: resistant, silicified and veined rock stands high; ridges and spurs are positive
+    rwin = min(max(3, int(round(float(params['regional_window_m']) / cell)) | 1), 2 * max(H, W) + 1)
+    pad = np.pad(dem, 1, mode='edge')
+    tri = sum(np.abs(dem - pad[1 + dr:1 + dr + H, 1 + dc:1 + dc + W])
+              for dr in (-1, 0, 1) for dc in (-1, 0, 1) if dr or dc) / 8.0
+    feat.update({'tpi_regional': dem - ndimage.uniform_filter(dem, rwin), 'ruggedness': tri, 'rel_relief': ti,
+                 'drainage_density': km_per_km2(stream), 'log_spi': log_spi, 'log_sti': log_sti})
+    comps = [_rank(ti, prop)]
+    # lithology and contacts: complexity (many units and contacts close together) favours fluid focusing
+    if dist_contact is not None:
+        feat['dist_contact'] = dist_contact
+        feat['contact_density'] = km_per_km2(contact_any)
+        comps.append(1 - _rank(dist_contact, prop))
+    if gcode:
+        div = np.zeros((H, W))
+        for code in gcode.values():
+            div += ndimage.uniform_filter((geol == code).astype(float), win) > 1e-6
+        feat['lith_diversity'] = div
+        cx = _rank(div, prop) + (_rank(feat['contact_density'], prop) if 'contact_density' in feat else 0)
+        comps.append(_rank(cx, prop))
+    # structures: the pathways and traps of lode gold
+    if structures is not None and len(structures):
+        sm = grid.rasterize([(g, 1) for g in structures.geometry], fill=0, all_touched=True, dtype='uint8').astype(bool)
+        if sm.any():
+            ds = ndimage.distance_transform_edt(~sm) * cell
+            feat.update({'dist_structure': ds, 'structure_prox': np.exp(-ds / float(params['structure_scale_m'])),
+                         'structure_density': km_per_km2(sm)})
+            comps.append(1 - _rank(ds, prop))
+            bands = catalog.parse_number_list(params.get('structure_bands', '50,100,250,500,1000'))
+            ev['structure_band'] = np.digitize(ds, bands).astype(np.int16)
+            ev_labels['structure_band'] = [f'<={bands[0]:g} m'] + [f'{a:g}-{b:g} m' for a, b in zip(bands[:-1], bands[1:])] \
+                + [f'>{bands[-1]:g} m']
+            try:
+                ss, sc = structure_intersections(structures, [c['geometry'] for c in contact_lines])
+            except Exception as e:                                            # never block the run on geometry
+                ss, sc = [], []; notes.append(f'Structure intersections skipped ({type(e).__name__}: {e}).')
+            pts = []
+            for name, kind, xy in (('dist_struct_intersection', 'structure-structure', ss),
+                                   ('dist_struct_contact', 'structure-contact', sc)):
+                if not xy:
+                    notes.append(f'No {kind} intersections inside the grid: {name} is not used.')
+                    continue
+                a = np.asarray(xy); r, c = grid.rowcol(a[:, 0], a[:, 1])
+                ok = (r >= 0) & (r < H) & (c >= 0) & (c < W)
+                if not ok.any():
+                    continue
+                m = np.zeros((H, W), bool); m[r[ok], c[ok]] = True
+                feat[name] = ndimage.distance_transform_edt(~m) * cell
+                if name == 'dist_struct_contact':
+                    comps.append(1 - _rank(feat[name], prop))
+                pts += [dict(KIND=kind, x=float(x), y=float(y)) for (x, y) in a[ok]]
+                info[kind] = int(ok.sum())
+            if pts:
+                import geopandas as gpd
+                gpd.GeoDataFrame([{'KIND': q['KIND']} for q in pts], geometry=gpd.points_from_xy(
+                    [q['x'] for q in pts], [q['y'] for q in pts]), crs=epsg).to_file(work / 'structure_intersections.gpkg')
+            info['structure_km'] = round(float(sum(g.length for g in _line_parts(structures))) / 1000, 2)
+            log(f'Hard-rock structures: {info["structure_km"]} km, {info.get("structure-structure", 0)} intersections, '
+                f'{info.get("structure-contact", 0)} structure-contact crossings.')
+    else:
+        notes.append('No faults / lineaments layer: the hard-rock score uses contacts, complexity and terrain only.')
+    # knowledge-driven hard-rock score: geometric mean of the favourability percentiles
+    score = np.exp(np.mean([np.log(np.clip(c_, 0.01, 1.0)) for c_ in comps], axis=0))
+    feat['hardrock_score'] = np.where(prop, score, 0.0)
+    info['score_components'] = len(comps)
+    # terrain class as evidence (only when both medium and high terrain are modelled)
+    tc = tclass[prop]
+    if len(np.unique(tc)) > 1:
+        ev['terrain_class'] = np.clip(tclass - 2, 0, 1).astype(np.int16)
+        ev_labels['terrain_class'] = ['Medium terrain', 'High terrain']
+    return info
+
+
+def project_targets(t, src, grade, domain, prop_full, dem, grid, max_m, fill):
+    """HR3: results on low terrain move to the nearest medium/high-terrain cell upslope within max_m (the slope
+    they were shed from); farther ones, and every low-terrain negative, become unknown."""
+    from scipy import ndimage
+    low = prop_full & ~domain
+    lowpos, lowneg = low & (t == 1), low & (t == 0)
+    t, src, grade = t.copy(), src.copy(), grade.copy()
+    moved = []
+    rows = []
+    if lowpos.any() and domain.any() and max_m > 0:
+        dist, (ri, ci) = ndimage.distance_transform_edt(~domain, return_indices=True)
+        x0, y1, cell = grid.x0, grid.y1, grid.cell
+        for r, c in np.argwhere(lowpos):
+            dm = float(dist[r, c] * cell); rr, cc = int(ri[r, c]), int(ci[r, c])
+            ok = dm <= max_m and dem[rr, cc] >= dem[r, c] - 1e-6
+            rows.append(dict(from_x=x0 + (c + .5) * cell, from_y=y1 - (r + .5) * cell, value=float(grade[r, c]) if np.isfinite(grade[r, c]) else None,
+                             to_x=x0 + (cc + .5) * cell if ok else None, to_y=y1 - (rr + .5) * cell if ok else None,
+                             distance_m=round(dm, 1), climb_m=round(float(dem[rr, cc] - dem[r, c]), 1),
+                             status='moved upslope' if ok else ('too far' if dm > max_m else 'not upslope')))
+            if ok:
+                moved.append((rr, cc, r, c))
+    t[low] = fill
+    for rr, cc, r, c in moved:
+        t[rr, cc] = 1; src[rr, cc] = src[r, c]
+        if np.isfinite(grade[r, c]):
+            grade[rr, cc] = grade[r, c] if not np.isfinite(grade[rr, cc]) else max(grade[rr, cc], grade[r, c])
+    t[~domain] = fill
+    n_moved = len({(a, b) for a, b, _, _ in moved})
+    return t, np.where(domain, src, fill), grade, dict(
+        low_positive_cells=int(lowpos.sum()), projected=len(moved), projected_cells=n_moved,
+        dropped=int(lowpos.sum()) - len(moved), low_negative_cells=int(lowneg.sum()), max_distance_m=max_m, rows=rows)

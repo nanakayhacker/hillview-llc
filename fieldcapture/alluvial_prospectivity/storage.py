@@ -79,8 +79,9 @@ def read_json(path: Path, default=None):
 
 
 class Store:
-    def __init__(self, root: str | Path):
+    def __init__(self, root: str | Path, mode: str = 'alluvial'):
         self.root = Path(root)
+        self.mode = mode
         (self.root / 'projects').mkdir(parents=True, exist_ok=True)
 
     # ------------------------------------------------------------------ projects
@@ -103,7 +104,8 @@ class Store:
         d = self.root / 'projects' / pid
         (d / 'layers').mkdir(parents=True); (d / 'runs').mkdir()
         proj = dict(id=pid, name=name.strip() or pid, description=description.strip(), host_project=host_project,
-                    created=_now(), updated=_now(), layers=[], params=catalog.default_params(), preset='Standard')
+                    created=_now(), updated=_now(), layers=[], params=catalog.default_params(self.mode), preset='Standard',
+                    mode=self.mode)
         write_json(d / 'project.json', proj)
         return proj
 
@@ -111,6 +113,7 @@ class Store:
         j = read_json(self.pdir(pid) / 'project.json')
         if j is None:
             raise KeyError(pid)
+        j.setdefault('mode', self.mode)
         return j
 
     def save(self, proj: dict):

@@ -13,12 +13,12 @@
         &middot; {{ 'EPSG:%s'|format(l.info.epsg) if l.info.epsg else (l.info.crs or 'no CRS') }}
         {% if l.info.n_features is defined %}&middot; {{ l.info.n_features }} features{% endif %}
         {% if l.info.width is defined %}&middot; {{ l.info.width }} x {{ l.info.height }} cells{% if l.info.res %}, resolution {{ '%.4g'|format(l.info.res[0]) }} CRS units{% endif %}{% endif %}</span>
-      <form method="post" action="{{ url_for('ap.layer_delete', pid=p.id, lid=l.id) }}" onsubmit="return confirm('Remove {{ l.name }}?')">
+      <form method="post" action="{{ url_for('.layer_delete', pid=p.id, lid=l.id) }}" onsubmit="return confirm('Remove {{ l.name }}?')">
         <button class="btn-small btn-secondary" type="submit">Remove</button></form>
     </div>
     {% if l.warnings %}<ul class="ap-warn">{% for w in l.warnings %}<li>{{ w }}</li>{% endfor %}</ul>{% endif %}
     {% if s.attributes %}
-    <form method="post" action="{{ url_for('ap.layer_settings', pid=p.id, lid=l.id) }}" class="ap-settings">
+    <form method="post" action="{{ url_for('.layer_settings', pid=p.id, lid=l.id) }}" class="ap-settings">
       {% for a in s.attributes %}
         {% set v = l.settings.get(a.key) %}
         <label>{{ a.label }}{% if a.required %} *{% endif %}
@@ -44,7 +44,7 @@
   </div>
   {% endfor %}
   {% if s.multi or not layers %}
-  <form method="post" action="{{ url_for('ap.upload', pid=p.id, role=role, slot=s.key) }}" enctype="multipart/form-data" class="ap-upload">
+  <form method="post" action="{{ url_for('.upload', pid=p.id, role=role, slot=s.key) }}" enctype="multipart/form-data" class="ap-upload">
     <input type="file" name="file" {{ 'multiple' if s.multi }} required
       accept="{{ '.tif,.tiff,.zip' if s.kind == 'raster' else ('.zip,.gpkg,.geojson,.json' if s.kind == 'vector' else '.zip,.gpkg,.geojson,.json,.tif,.tiff') }}">
     <button class="btn-small" type="submit">{{ icon('upload') }} Upload</button>

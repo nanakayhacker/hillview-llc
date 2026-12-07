@@ -1,11 +1,20 @@
 {% extends ap_base %}
-{% block title %}Alluvial Prospectivity Mapping{% endblock %}
+{% block title %}{{ ap_module }}{% endblock %}
 {% block content %}
 {% set p = None %}{% set r = None %}
 {% include "ap/_head.html" %}
-<h1>{{ icon('target', size=28) }} Alluvial Prospectivity Mapping</h1>
+<h1>{{ icon('target', size=28) }} {{ ap_module }}</h1>
+{% if ap_mode == 'hardrock' %}
+<p class="muted">Turns the same geology, terrain, drainage, SPI/STI and structural layers plus your prospecting results into a
+  cross-validated <b>hard-rock (primary, lode) gold</b> prospectivity map of the <b>medium and high terrain only</b>.
+  Valley floors and other low terrain, where alluvial gold collects, are classed out of the model domain (see the
+  Alluvial Prospectivity Mapping module for those); results sampled there are traced upslope to the hillslope they were
+  shed from. The heuristics follow the mineral-systems view of orogenic gold: structural pathways and traps (faults,
+  fault intersections, structure-contact intersections, structural density), favourable lithologies and contacts,
+  geological complexity, and resistant, elevated terrain. For every area
+{% else %}
 <p class="muted">Turns geology, terrain, drainage and stream-energy layers plus your prospecting results into a
-  cross-validated alluvial gold prospectivity map. For every area it searches over {{ catalog.ALGORITHMS|length }}
+  cross-validated alluvial gold prospectivity map. For every area{% endif %} it searches over {{ catalog.ALGORITHMS|length }}
   machine-learning algorithms with {{ catalog.OPTIMISERS|length }} metaheuristic optimisers, scores untuned baselines,
   weights of evidence and ensembles on the same spatial folds, and lets the data pick the winner.</p>
 
@@ -23,7 +32,7 @@
     <div class="table-wrap"><table>
       <tr><th>Project</th><th>Layers</th><th>Runs</th><th>Updated</th></tr>
       {% for pr in projects %}
-      <tr><td><a href="{{ url_for('ap.data', pid=pr.id) }}"><b>{{ pr.name }}</b></a>{% if pr.description %}<br><span class="muted">{{ pr.description }}</span>{% endif %}</td>
+      <tr><td><a href="{{ url_for('.data', pid=pr.id) }}"><b>{{ pr.name }}</b></a>{% if pr.description %}<br><span class="muted">{{ pr.description }}</span>{% endif %}</td>
         <td>{{ pr.layers|selectattr('role', 'equalto', 'input')|list|length }} in, {{ pr.layers|selectattr('role', 'equalto', 'target')|list|length }} target</td>
         <td>{{ pr.n_runs }}</td><td class="muted">{{ pr.updated }}</td></tr>
       {% endfor %}
@@ -32,7 +41,7 @@
   </div>
   <div class="card">
     <h3>{{ icon('pit-new') }} New project</h3>
-    <form method="post" action="{{ url_for('ap.project_create') }}">
+    <form method="post" action="{{ url_for('.project_create') }}">
       <div class="field"><label for="name">Name (property or area)</label><input id="name" name="name" required placeholder="e.g. Puruni 3 Blocks Area"></div>
       <div class="field"><label for="description">Description</label><textarea id="description" name="description" placeholder="Licence, block, purpose of the model"></textarea></div>
       <div class="field"><label for="host_project">FieldCapture project (optional link)</label><input id="host_project" name="host_project" placeholder="Name of the FieldCapture project"></div>
@@ -49,7 +58,7 @@
     <div><h4>Target (truth) layers</h4>
       <table class="ap-compact">{% for s in catalog.TARGET_SLOTS %}<tr><td><b>{{ s.label }}</b></td><td>{% include "ap/_layer_spec.html" %}</td></tr>{% endfor %}</table>
       <p class="muted">Vector formats: {{ catalog.VECTOR_FORMATS|join('; ') }}.<br>Raster formats: {{ catalog.RASTER_FORMATS|join('; ') }}.</p>
-      <a class="btn btn-small btn-secondary" href="{{ url_for('ap.guide') }}">Full layer, parameter and model guide</a></div>
+      <a class="btn btn-small btn-secondary" href="{{ url_for('.guide') }}">Full layer, parameter and model guide</a></div>
   </div>
 </div>
 {% endblock %}
