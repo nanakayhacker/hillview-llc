@@ -151,7 +151,7 @@ def generate(run_dir, d, results, maps, cand_maps, params, log=print, progress=N
     hi = cls_full >= 3
     lab, n = ndimage.label(hi, structure=np.ones((3, 3)))
     sampled = d.lab[d.kind != 'pseudo']; kd = cKDTree(d.xy[sampled]) if len(sampled) else None
-    pos_cells = set(d.lab[d.y == 1].tolist())
+    pos_cells = set((d.all_pos if getattr(d, 'all_pos', None) is not None else d.lab[d.y == 1]).tolist())  # every positive, not only the declustered training ones
     cell_index = -np.ones(d.H * d.W, np.int64); cell_index[d.cells] = np.arange(len(d.cells))
     tg_geoms, rows = [], []
     flat = lab.ravel()

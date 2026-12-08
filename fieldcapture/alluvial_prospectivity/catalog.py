@@ -187,6 +187,13 @@ PARAMETERS = [
          default=1500.0),
     dict(key='pseudo_local_share', group='Target and sampling', label='Share of pseudo-absences in the local ring',
          type='float', default=0.5, min=0, max=1),
+    dict(key='max_positive_cells', group='Target and sampling', label='Maximum positive training cells', type='int',
+         default=3000, min=0, max=100000,
+         help='Target zones and rasters can give hundreds of thousands of positive cells, and every model fit slows with '
+              'them. Above this number they are declustered (one per spatial block, so their spread is kept). The map '
+              'still covers every cell. 0 = no limit (can take days on large properties).'),
+    dict(key='max_negative_cells', group='Target and sampling', label='Maximum true-negative training cells', type='int',
+         default=3000, min=0, max=100000, help='As above, for below-cutoff results. 0 = no limit.'),
     # models
     dict(key='algorithms', group='Models', label='Base supervised algorithms', type='multi',
          choices=list(ALGORITHMS), default=[k for k, v in ALGORITHMS.items() if v['default']]),
@@ -199,6 +206,10 @@ PARAMETERS = [
     dict(key='budget', group='Models', label='Evaluations per optimiser run', type='int', default=60, min=10, max=2000),
     dict(key='population', group='Models', label='Population / swarm / kennel size', type='int', default=12, min=4, max=60),
     dict(key='parsimony', group='Models', label='Parsimony penalty per input feature', type='float', default=0.002, min=0),
+    dict(key='search_minutes', group='Models', label='Time limit per optimiser search (minutes)', type='float',
+         default=10.0, min=0,
+         help='A search that has not used its evaluations by then keeps the best configuration found so far and the '
+              'run moves on. 0 = no limit.'),
     # validation
     dict(key='outer_folds', group='Validation', label='Outer spatial folds (0 = automatic)', type='int', default=0, min=0, max=10),
     dict(key='repeats', group='Validation', label='Repeats of the outer cross-validation', type='int', default=1, min=1, max=10),
@@ -213,7 +224,8 @@ PARAMETERS = [
     dict(key='target_min_ha', group='Outputs', label='Minimum target polygon area (ha)', type='float', default=0.08),
     dict(key='write_report', group='Outputs', label='Write PDF and DOCX run reports', type='bool', default=True),
     # execution
-    dict(key='workers', group='Execution', label='Parallel workers', type='int', default=2, min=1, max=32),
+    dict(key='workers', group='Execution', label='Parallel workers (0 = automatic)', type='int', default=0, min=0, max=32,
+         help='0 uses the processor cores minus one (at most 8). Each worker runs one model search at a time.'),
     dict(key='seed', group='Execution', label='Random seed', type='int', default=2026),
 ]
 

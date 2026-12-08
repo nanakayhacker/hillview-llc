@@ -63,6 +63,49 @@ class Reporter:
 STAGES_LABEL = [(k, l) for k, l, _ in STAGES]
 
 
+def resolve_workers(v):
+    """Parallel workers: the number asked for, or (0 / blank) the processor cores minus one, at most 8."""
+    import os
+    try:
+        n = int(float(v or 0))
+    except (TypeError, ValueError):
+        n = 0
+    return n if n > 0 else max(1, min(8, (os.cpu_count() or 2) - 1))
+
+
+class Heartbeat:
+    """While a long stage runs, write a log line every `every` seconds and move the progress bar by the model fits
+    made so far, so a long but healthy run never looks frozen (the per-task lines only appear when a whole outer
+    task -- one optimiser search on one fold -- finishes, which can take many minutes on a large property)."""
+
+    def __init__(self, R, log, what, n_tasks, expected_fits, every=60.0):
+        import threading
+        self.R, self.log, self.what, self.n_tasks = R, log, what, n_tasks
+        self.expected = max(1, int(expected_fits)); self.every = every
+        self.done = 0; self.t0 = time.time(); self.f0 = M.fits_done(); self.last_f = self.f0
+        self._stop = threading.Event(); self._t = threading.Thread(target=self._loop, daemon=True, name='ap-heartbeat')
+
+    def __enter__(self):
+        self._t.start(); return self
+
+    def __exit__(self, *a):
+        self._stop.set(); self._t.join(timeout=5)
+
+    def frac(self):
+        fits = M.fits_done() - self.f0
+        return min(0.99, max(self.done / max(self.n_tasks, 1), 0.98 * fits / self.expected))
+
+    def _loop(self):
+        while not self._stop.wait(self.every):
+            fits = M.fits_done()
+            el = int(time.time() - self.t0)
+            self.log(f'  ... {self.what}: {self.done} of {self.n_tasks} tasks finished, {fits - self.f0:,} model fits '
+                     f'so far ({fits - self.last_f:,} in the last {int(self.every)} s), {el // 3600} h {el % 3600 // 60:02d} min '
+                     f'in this stage -- still working.')
+            self.last_f = fits
+            self.R.emit(self.frac(), f'{self.done} of {self.n_tasks} tasks, {fits - self.f0:,} model fits')
+
+
 def sentinel_test(layers, params, epsg, pdir, work, alt_fill=-77777.0, log=print):
     """H4: rebuild the stack with a different fill value; the modelled values must be identical."""
     import rasterio
@@ -93,7 +136,7 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
     from .. import catalog
     params = {**catalog.default_params(params.get('mode', 'alluvial')), **params}   # every key of the module's mode
     R = Reporter(progress, log, cancel)
-    seed = int(params['seed']); workers = max(1, int(params['workers']))
+    seed = int(params['seed']); workers = resolve_workers(params.get('workers'))
     warnings.filterwarnings('ignore')
 
     # ------------------------------------------------------------------ 1 stack
@@ -125,23 +168,31 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
     tasks.sort(key=lambda t: (not t[0].startswith('opt:'), t[0] != 'opt:CNN'))
     log(f'{len(cands)} candidates x {sum(len(v) for v in folds.values())} outer folds = {len(tasks)} outer tasks '
         f'on {workers} worker(s).')
+    if float(params.get('search_minutes') or 0) > 0:
+        log(f'Each optimiser search stops after {float(params["search_minutes"]):g} min or {int(params["budget"])} '
+            f'evaluations, whichever comes first.')
     res, errors = [], []
-    with ThreadPoolExecutor(workers) as ex:
+    ik = int(params['inner_folds'])
+    expected = sum(int(params['budget']) * ik + 1 if c.startswith('opt:') else (ik + 1 if c.startswith('base:') else 0)
+                   for c, *_ in tasks)
+    with ThreadPoolExecutor(workers) as ex, Heartbeat(R, log, 'cross-validation', len(tasks), expected) as hb:
         futs = {ex.submit(CV.outer_task, d, space, c, r, f, tr, te, params, seed + 100 * r + f, R.cancelled, map_dir):
                 (c, r, f) for c, r, f, tr, te in tasks}
         for i, fu in enumerate(as_completed(futs)):
+            hb.done = i + 1
             c, r, f = futs[fu]
             try:
                 x = fu.result(); res.append(x)
                 m = x['metrics']
                 log(f'  [{i + 1}/{len(tasks)}] {CV.label(c)} repeat {r + 1} fold {f + 1}: PR-AUC {m["PR-AUC"]:.3f}, '
-                    f'ROC-AUC {m["ROC-AUC"]:.3f}' + (f' ({x["cfg"]["algo"]})' if x['cfg'] else ''))
+                    f'ROC-AUC {m["ROC-AUC"]:.3f}' + (f' ({x["cfg"]["algo"]})' if x['cfg'] else '')
+                    + (f', search stopped by the time limit after {x["evals"]} evaluations' if x.get('timed_out') else ''))
             except Cancelled:
                 pass
             except Exception as e:                                   # one failed candidate never stops the run
                 errors.append(dict(cand=c, repeat=r, fold=f, error=f'{type(e).__name__}: {e}'))
                 log(f'  {CV.label(c)} repeat {r + 1} fold {f + 1} failed: {e}')
-            R.emit((i + 1) / len(tasks), f'Outer task {i + 1} of {len(tasks)}')
+            R.emit(hb.frac(), f'Outer task {i + 1} of {len(tasks)}')
             if R.cancelled():
                 for g in futs: g.cancel()
     R.check()
@@ -211,10 +262,13 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
     final, final_err = {}, []
     final_params = dict(params, inner_folds=min(5, int(params['inner_folds']) + 1))
     allc = np.arange(len(d.cells))
-    with ThreadPoolExecutor(workers) as ex:
+    fik = int(final_params['inner_folds'])
+    expected = sum(int(params['budget']) * fik + 1 if c.startswith('opt:') else (fik + 1 if c.startswith('base:') else 0)
+                   for c in need)
+    with ThreadPoolExecutor(workers) as ex, Heartbeat(R, log, 'final models', len(need), expected) as hb:
         futs = {ex.submit(CV.run_candidate, d, space, c, rows, final_params, seed + 7, allc, R.cancelled): c for c in need}
         for i, fu in enumerate(as_completed(futs)):
-            c = futs[fu]
+            c = futs[fu]; hb.done = i + 1
             try:
                 x = fu.result(); x['pct'] = CV.pct_rank(x['scores']).astype(np.float32); final[c] = x
                 log(f'  Final {CV.label(c)}' + (f': {x["cfg"]["algo"]}, {x["cfg"]["ncomp"]} inputs, inner {x["inner"]:.3f}'
@@ -223,7 +277,7 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
                 pass
             except Exception as e:
                 final_err.append(dict(cand=c, error=f'{type(e).__name__}: {e}')); log(f'  Final {c} failed: {e}')
-            R.emit((i + 1) / len(need))
+            R.emit(hb.frac())
     R.check()
     for key in ('ens:all_tuned', 'ens:top3_inner', 'ens:all'):
         if key not in table:

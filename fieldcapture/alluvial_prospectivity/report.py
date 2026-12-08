@@ -32,6 +32,9 @@ def content(results, run, out_dir: Path):
                        f'{len(st["features"])} input layers; {da["positives"]} positive, {da["negatives"]} true-negative and '
                        f'{da["pseudo_absences"]} pseudo-absence cells.',
                        f'Spatial blocks of {da["block_rule"]["block_m"]:g} m: {da["block_rule"]["why"]}.',
+                       *[f'{k.capitalize()} target cells declustered for training from {v["before"]:,} to {v["after"]:,} '
+                         f'(one per {v["block_m"]:g} m block); the map covers every cell.'
+                         for k, v in (da.get('thinning') or {}).items()],
                        f'Sentinel test (fill {st["fill"]:g} vs {dg["sentinel"]["alternative_fill"]:g}): '
                        f'{"passed" if dg["sentinel"]["passed"] else "FAILED"}.',
                        f'{R["outputs"].get("targets", 0) if R.get("outputs") else 0} priority target polygons (High and Very High).'])]

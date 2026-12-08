@@ -16,6 +16,8 @@ Optimisation Algorithm, the Dhole Optimisation Algorithm) and by kennel breeding
 """
 from __future__ import annotations
 
+import time
+
 import numpy as np
 
 
@@ -28,14 +30,18 @@ class Cancelled(Exception):
 
 
 class Objective:
-    def __init__(self, f, budget, cancel=None):
-        self.f, self.B, self.cancel = f, int(budget), cancel
+    def __init__(self, f, budget, cancel=None, deadline=None):
+        self.f, self.B, self.cancel, self.deadline = f, int(budget), cancel, deadline
         self.n, self.best, self.bestg, self.hist, self.trace = 0, -np.inf, None, [], []
+        self.timed_out = False
 
     def __call__(self, g):
         if self.cancel is not None and self.cancel():
             raise Cancelled
         if self.n >= self.B:
+            raise Budget
+        if self.deadline is not None and self.n >= 1 and time.time() > self.deadline:
+            self.timed_out = True                 # the time limit ends the search like the budget: best so far
             raise Budget
         g = np.clip(np.asarray(g, float), 0, 1)
         v = float(self.f(g)); self.n += 1
@@ -204,8 +210,8 @@ def run_dogmating(obj, D, rng, pop=12, max_age=6, litter=(1, 3)):
 OPTIMISERS = {'DE': run_de, 'PSO': run_pso, 'GA': run_ga, 'Wildcat': run_wildcat, 'DogMating': run_dogmating}
 
 
-def optimise(name, f, D, budget, seed, pop=12, cancel=None):
-    obj = Objective(f, budget, cancel)
+def optimise(name, f, D, budget, seed, pop=12, cancel=None, deadline=None):
+    obj = Objective(f, budget, cancel, deadline)
     rng = np.random.default_rng(seed)
     try:
         OPTIMISERS[name](obj, D, rng, pop=pop)

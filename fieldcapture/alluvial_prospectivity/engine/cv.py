@@ -76,9 +76,12 @@ def inner_score(d, cfg, rows, inner_k, seed, parsimony=0.0):
 
 
 def tune(d, space, opt, rows, params, seed, cancel=None):
+    import time
     folds = spatial_folds(d, rows, int(params['inner_folds']), seed)
     f = make_fitness(d, space, folds, float(params['parsimony']), seed)
-    return optimise(opt, f, space.D, int(params['budget']), seed, pop=int(params['population']), cancel=cancel)
+    mins = float(params.get('search_minutes') or 0)
+    return optimise(opt, f, space.D, int(params['budget']), seed, pop=int(params['population']), cancel=cancel,
+                    deadline=time.time() + 60 * mins if mins > 0 else None)
 
 
 # ------------------------------------------------------------------------------------------ candidates
@@ -110,7 +113,8 @@ def run_candidate(d, space, cand, tr, params, seed, pred_cells, cancel=None):
         obj = tune(d, space, cand[4:], tr, params, seed, cancel)
         cfg = space.decode(obj.bestg)
         s = M.fit_predict(d, cfg, tr, pred_cells, seed)
-        return dict(scores=s, cfg=cfg, inner=obj.best, hist=obj.hist, trace=obj.trace, evals=obj.n)
+        return dict(scores=s, cfg=cfg, inner=obj.best, hist=obj.hist, trace=obj.trace, evals=obj.n,
+                    timed_out=obj.timed_out)
     if cand.startswith('base:'):
         cfg = space.baseline(cand[5:])
         s = M.fit_predict(d, cfg, tr, pred_cells, seed)
@@ -147,7 +151,7 @@ def outer_task(d, space, cand, rep, fold, tr, te, params, seed, cancel=None, map
     m = metrics(d.y[te], r['scores'][d.lab[te]], pct[d.lab[te]])
     tr_m = metrics(d.y[tr], r['scores'][d.lab[tr]], pct[d.lab[tr]])           # resubstitution (for the gap)
     return dict(cand=cand, rep=rep, fold=fold, cfg=r['cfg'], inner=r['inner'], hist=r['hist'], trace=r['trace'],
-                evals=r['evals'], te=te, te_score=r['scores'][d.lab[te]], te_pct=pct[d.lab[te]], metrics=m,
+                evals=r['evals'], timed_out=r.get('timed_out', False), te=te, te_score=r['scores'][d.lab[te]], te_pct=pct[d.lab[te]], metrics=m,
                 train_metrics=tr_m)
 
 

@@ -224,8 +224,39 @@ def fit(cfg, X, y, seed=0):
         return m.fit(X, y)
 
 
+# Algorithms whose training time grows much faster than the number of rows are fitted on a class-balanced random
+# subset of at most this many labelled rows (the others use every row). Without it an RBF SVM on a large target
+# set (hundreds of thousands of cells) could run for days inside a single tuning step.
+MAX_FIT_ROWS = {'SVM': 4000, 'kNN': 20000, 'CNN': 6000, 'GMDH': 20000, 'MLP': 20000, 'DNN': 20000,
+                'GradBoost': 40000, 'AdaBoost': 40000}
+
+_fits = [0]
+_fits_lock = __import__('threading').Lock()
+
+
+def fits_done():
+    """Number of model fits made since the process started (read by the progress heartbeat)."""
+    return _fits[0]
+
+
+def _cap_rows(tr_rows, y, cap, seed):
+    if len(tr_rows) <= cap:
+        return tr_rows
+    rng = np.random.default_rng(seed)
+    pos, neg = np.flatnonzero(y == 1), np.flatnonzero(y == 0)
+    n_pos = min(len(pos), max(cap // 2, cap - len(neg)))
+    keep = np.r_[rng.choice(pos, n_pos, replace=False), rng.choice(neg, min(len(neg), cap - n_pos), replace=False)]
+    return tr_rows[np.sort(keep)]
+
+
 def fit_model(d, cfg, tr_rows, seed=0):
     """Fit on labelled rows `tr_rows`; returns (model, wofe tables)."""
+    tr_rows = np.asarray(tr_rows)
+    cap = MAX_FIT_ROWS.get(cfg['algo'])
+    if cap:
+        tr_rows = _cap_rows(tr_rows, d.y[tr_rows], cap, seed)
+    with _fits_lock:
+        _fits[0] += 1
     y = d.y[tr_rows]; cells = d.lab[tr_rows]
     tabs = F.wofe_fit(d, cells[y == 1]) if cfg['wofe'] else None
     return fit(cfg, build(d, cfg, cells, tabs), y, seed), tabs

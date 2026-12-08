@@ -5,6 +5,9 @@
 * labelled cells = positive target cells + true negatives + pseudo-absences drawn in two rings
   (a local ring around the sampled ground and the far background), never closer than `pseudo_min_m`
   to any sample;
+* very large target sets (zone polygons, target rasters) are declustered to a bounded number of training
+  cells -- one per spatial block, so the spread is kept -- because every model fit scales with the number of
+  labelled cells (a 433,000-cell training set made one cross-validation search run for days);
 * spatial blocks and folds chosen automatically from the spatial spread of the positives, so that
   a new area with a different sampling density gets a different, defensible validation design;
 * a zero-padded standardised cube for the convolutional network's image patches.
@@ -58,7 +61,20 @@ def load(work: Path, params: dict, log=print) -> ModelData:
     pos, neg = np.flatnonzero(t == 1), np.flatnonzero(t == 0)
     rng = np.random.default_rng(int(params['seed']))
     sampled = np.r_[pos, neg]
-    dist, _ = cKDTree(d.xy[sampled]).query(d.xy)
+    dist, _ = cKDTree(d.xy[sampled]).query(d.xy)          # pseudo-absences keep away from EVERY sample
+    d.all_pos = pos.copy()
+    d.thin_rule = {}
+    for kind, cap in (('positive', params.get('max_positive_cells', 3000)), ('negative', params.get('max_negative_cells', 3000))):
+        idx = pos if kind == 'positive' else neg
+        keep, block = decluster(d.rc[idx], int(cap or 0), rng)
+        if len(keep) < len(idx):
+            d.thin_rule[kind] = dict(before=int(len(idx)), after=int(len(keep)), block_m=float(block * d.cell))
+            log(f'{len(idx):,} {kind} cells are more than the {int(cap):,} the models train on: declustered to '
+                f'{len(keep):,} (one per {block * d.cell:g} m block). The map still covers every cell.')
+            if kind == 'positive':
+                pos = idx[keep]
+            else:
+                neg = idx[keep]
     n_pa = int(round(float(params['pseudo_ratio']) * len(pos)))
     dmin, dloc = float(params['pseudo_min_m']), float(params['pseudo_local_max_m'])
     local = np.flatnonzero((dist >= dmin) & (dist <= dloc)); far = np.flatnonzero(dist > dloc)
@@ -101,6 +117,24 @@ def load(work: Path, params: dict, log=print) -> ModelData:
     d.cube, d.R = cube, R
     d.Z = d.E = None; d.ae_info = []
     return d
+
+
+def decluster(rc, cap, rng):
+    """Indices (into rc) of at most `cap` cells, one random cell per square block, the block the smallest that
+    brings the count under the cap (so dense target zones are thinned and isolated samples are all kept).
+    Returns (indices, block size in cells). cap <= 0 keeps everything."""
+    n = len(rc)
+    if cap <= 0 or n <= cap:
+        return np.arange(n), 1
+    perm = rng.permutation(n)
+    b = 1.0
+    while True:
+        bb = max(1, int(round(b)))
+        key = (rc[perm, 0] // bb).astype(np.int64) * 10_000_000 + rc[perm, 1] // bb
+        _, first = np.unique(key, return_index=True)
+        if len(first) <= cap:
+            return np.sort(perm[first]), bb
+        b = max(b * 1.15, bb + 1)
 
 
 def choose_blocks(d, params, log=print):
@@ -153,4 +187,5 @@ def spatial_folds(d, rows, k, seed):
 def summary(d) -> dict:
     return dict(features=d.nfeat, property_cells=len(d.cells), positives=d.n_pos, negatives=d.n_neg,
                 pseudo_absences=d.n_pseudo, pseudo_rule=d.pseudo_rule, block_rule=d.block_rule,
+                positive_cells_total=int(len(getattr(d, 'all_pos', []))), thinning=getattr(d, 'thin_rule', {}),
                 evidence_layers=list(d.ev))
