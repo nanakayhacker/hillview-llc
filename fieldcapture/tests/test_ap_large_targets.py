@@ -78,3 +78,19 @@ def test_large_zone_target_is_declustered_in_a_real_stack(tmp_path):
     assert d.n_pseudo <= 2 * 300 + 1
     assert d.thin_rule['positive']['before'] == meta['n_pos'] and any('declustered' in s for s in lines)
     assert DATA.summary(d)['thinning']['positive']['after'] == d.n_pos
+
+
+def test_projects_saved_with_the_old_default_of_two_workers_switch_to_automatic(tmp_path):
+    from alluvial_prospectivity.engine.pipeline import resolve_workers
+    from alluvial_prospectivity.storage import Store, write_json
+    st = Store(tmp_path, 'hardrock')
+    p = st.create_project('Aurora')
+    assert p['params']['workers'] == 0
+    old = dict(p); old['params'] = {k: v for k, v in p['params'].items() if k not in ('search_minutes',)}
+    old['params']['workers'] = 2
+    write_json(st.pdir(p['id']) / 'project.json', old)
+    assert st.get(p['id'])['params']['workers'] == 0               # old default -> automatic
+    old['params']['workers'] = 6
+    write_json(st.pdir(p['id']) / 'project.json', old)
+    assert st.get(p['id'])['params']['workers'] == 6               # a deliberate choice is kept
+    assert resolve_workers(0) >= 1 and resolve_workers(3) == 3 and resolve_workers(None) >= 1

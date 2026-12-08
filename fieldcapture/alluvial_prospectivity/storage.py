@@ -114,6 +114,10 @@ class Store:
         if j is None:
             raise KeyError(pid)
         j.setdefault('mode', self.mode)
+        prm = j.get('params') or {}
+        if 'search_minutes' not in prm and prm.get('workers') == 2:
+            # saved before workers had an automatic setting: 2 was only the old default, so use every core now
+            prm['workers'] = 0
         return j
 
     def save(self, proj: dict):
