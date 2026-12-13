@@ -629,7 +629,7 @@ def _hardrock_features(feat, ev, ev_labels, grid, prop, params, dem, ti, tclass,
     if dist_contact is not None:
         feat['dist_contact'] = dist_contact
         feat['contact_density'] = km_per_km2(contact_any)
-        comps.append(1 - _rank(dist_contact, prop))
+        comps.append(1 - _rank(dist_contact, prop)); info['contact_component'] = True
     if gcode:
         div = np.zeros((H, W))
         for code in gcode.values():

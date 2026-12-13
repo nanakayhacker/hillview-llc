@@ -245,6 +245,10 @@ def generate(run_dir, d, results, maps, cand_maps, params, log=print, progress=N
     save(bg, 'cv_blocks')
     if hr:
         _hardrock_outputs(d, work, R, out / 'tables', save, crs)
+        try:
+            _contact_zone_outputs(d, work, R, out / 'tables', results.get('contact_zone') or {}, save, crs)
+        except Exception as e:                                  # never block the other outputs
+            log(f'Contact-zone outputs failed: {type(e).__name__}: {e}')
     for extra in ('contacts.gpkg', 'derived_streams.gpkg', 'structure_intersections.gpkg'):
         if (work / extra).exists():
             g = gpd.read_file(work / extra)
@@ -368,6 +372,14 @@ def web_layers(web, d, maps, tg, tc, bg, cg, results, xp=None):
             t, cm, lo, hi, unit = RASTER_STYLE[k]
             add_raster(k, t, maps[k], cm, lo, hi if hi is not None else float(np.percentile(maps[k], 99)), unit,
                        'Explainable AI', resampling='bilinear')
+    cz = results.get('contact_zone') or {}
+    zf = Path(d.work) / 'contact_zone.npz'
+    if cz.get('tested') and zf.exists():
+        zc = np.load(zf)['zone'].ravel()[d.cells].astype(float) + 1
+        add_raster('contact_zone', 'Contact influence zone (' + ('adopted' if cz.get('adopted') else 'tested, not adopted') + ')',
+                   np.where(zc <= 2, zc, np.nan), None, 1, 2, 'zone', 'Knowledge-driven',
+                   categorical={1: '#7a0177', 2: '#c994c7'},
+                   names={1: f'Core (<= {cz["width_m"]:g} m)', 2: f'Halo (<= {cz["halo_m"]:g} m)'})
     for j, n in enumerate(d.names):
         add_raster(f'in_{n}', f'{n}', d.Xraw[:, j], 'viridis', None, None, n, 'Input layers', 'bilinear')
     # vectors
@@ -458,6 +470,41 @@ def _hardrock_outputs(d, work, R, T, save, crs):
     _csv(T / 'projected_targets.csv', rows, ['from_x', 'from_y', 'value', 'status', 'to_x', 'to_y', 'distance_m', 'climb_m'])
 
 
+def _contact_zone_outputs(d, work, R, T, cz, save, crs):
+    """The evidence-tested contact influence zone: raster, polygons and the test / impact tables."""
+    if not cz.get('tested'):
+        return
+    _csv(T / 'contact_zone_scan.csv', cz.get('scan', []))
+    _csv(T / 'contact_zone_folds.csv', (cz.get('oof') or {}).get('folds', []))
+    _csv(T / 'contact_zone_impact.csv', cz.get('impact', []))
+    _csv(T / 'contact_zone_classes.csv', cz.get('classes', []))
+    (T / 'contact_zone.json').write_text(json.dumps(cz, indent=1, default=float), encoding='utf-8')
+    zf = work / 'contact_zone.npz'
+    if not zf.exists():
+        return
+    import geopandas as gpd
+    import shapely
+    from rasterio import features as rfeat
+    Z = np.load(zf); zone = Z['zone']
+    f = lambda a: np.where(np.isfinite(a), a, NODATA).astype(np.float32)
+    _write(R / 'contact_influence_zone.tif', d,
+           [np.where(zone >= 0, zone + 1, NODATA).astype(np.float32), f(Z['membership']), f(Z['score_default']),
+            f(Z['score_contact'])],
+           ['zone (1 core, 2 halo, 3 outside)', 'membership', 'hardrock_score_default', 'hardrock_score_contact_zone'])
+    z8 = np.where(zone >= 0, zone + 1, 0).astype(np.uint8)
+    geoms, vals = [], []
+    for geom, v in rfeat.shapes(z8, mask=(z8 == 1) | (z8 == 2), transform=d.transform, connectivity=8):
+        geoms.append(shapely.geometry.shape(geom)); vals.append(int(v))
+    if geoms:
+        g = gpd.GeoDataFrame(dict(ZCLASS=vals), geometry=geoms, crs=crs).dissolve('ZCLASS', as_index=False)
+        g['ZONE'] = g.ZCLASS.map({1: 'core', 2: 'halo'})
+        g['MAX_DIST_M'] = g.ZCLASS.map({1: cz['width_m'], 2: cz['halo_m']})
+        g['MEMBERSHIP'] = g.ZCLASS.map({k + 1: c['membership'] for k, c in enumerate(cz.get('classes', []))})
+        g['ADOPTED'] = 'yes' if cz.get('adopted') else 'no'
+        g['AREA_HA'] = (g.area / 1e4).round(2)
+        save(g[['ZCLASS', 'ZONE', 'MAX_DIST_M', 'MEMBERSHIP', 'ADOPTED', 'AREA_HA', 'geometry']], 'contact_influence_zone')
+
+
 def _xai_tables(T, d, X, xai, crs, save):
     """CSV tables of every explanation and the SHAP point layer (one point per explained cell)."""
     import geopandas as gpd
@@ -470,7 +517,17 @@ def _xai_tables(T, d, X, xai, crs, save):
         S = X.get(task); A = ((xai or {}).get('fig') or {}).get(task)
         if not S:
             continue
-        _csv(T / f'{pre}_shap_importance.csv', S.get('importance') or [])
+        _csv(T / f'{pre}_shap_importance.csv', S.get('importance') or [], ['player', 'mean_abs_shap', 'direction', 'layers'])
+        eff = []
+        for r in S.get('importance') or []:
+            e = r.get('effect') or {}
+            for b in e.get('bins', []):
+                eff.append(dict(player=r['player'], value_from=b['lo'], value_to=b['hi'], category='', cells=b['n'],
+                                mean_shap=b['mean_shap']))
+            for c in e.get('categories', []):
+                eff.append(dict(player=r['player'], value_from='', value_to='', category=c['label'], cells=c['n'],
+                                mean_shap=c['mean_shap']))
+        _csv(T / f'{pre}_effects.csv', eff, ['player', 'value_from', 'value_to', 'category', 'cells', 'mean_shap'])
         cases = S.get('cases') or []
         _csv(T / f'{pre}_cases_shap.csv', [dict(case=c['case'], x=c['x'], y=c['y'], prediction=c.get('f'), base=S['base_value'],
                                                 player=names[j], shap=v) for c in cases for j, v in enumerate(c.get('shap') or [])])

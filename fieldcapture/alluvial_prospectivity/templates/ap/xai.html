@@ -30,6 +30,8 @@
 {% endmacro %}
 <div class="ap-wide">
 <h1>{{ icon('compass', size=28) }} Explainable AI</h1>
+{% if docx %}<p><a class="btn" href="{{ url_for('.output_file', pid=p.id, rid=r.id, rel=docx) }}">{{ icon('download') }} Explanation report (Word)</a>
+  <span class="muted ap-small">every explanation below written out in plain language, with its tables and figures</span></p>{% endif %}
 
 {% if not X.tasks %}
   <div class="card"><p>{% if X.error %}The explanations could not be computed for this run: {{ X.error }}{% else %}Explanations were not computed for this run

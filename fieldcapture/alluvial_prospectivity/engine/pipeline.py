@@ -25,7 +25,8 @@ from .optimizers import Cancelled
 from .stack import build_stack
 
 STAGES = [('stack', 'Build the layer stack', 6), ('sentinel', 'Blank-cell sentinel test', 4),
-          ('data', 'Labels, pseudo-absences and spatial blocks', 2), ('features', 'Autoencoders', 4),
+          ('data', 'Labels, pseudo-absences and spatial blocks', 2),
+          ('contacts', 'Contact influence zone: evidence test and impact (hard rock)', 2), ('features', 'Autoencoders', 4),
           ('cv', 'Nested spatial cross-validation', 58), ('select', 'Ensembles and model selection', 2),
           ('final', 'Final models on all data', 14), ('diagnostics', 'Validation diagnostics', 5),
           ('xai', 'Explainable AI (SHAP, LIME, counterfactuals, conformal)', 6),
@@ -152,6 +153,24 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
     R.start('data')
     d = DATA.load(work, params, log=log)
     log(f'Labelled cells: {d.n_pos} positive, {d.n_neg} true negative, {d.n_pseudo} pseudo-absence.')
+    # ------------------------------------------------------------------ 3b contact influence zone (hard rock)
+    R.start('contacts')
+    cz, cz_state = None, None
+    if params.get('mode') == 'hardrock':
+        from . import contacts as CZ
+        try:
+            folds0 = DATA.spatial_folds(d, np.arange(len(d.lab)), d.outer_k, seed + 1000)   # = repeat 1 of the CV
+            cz, cz_state = CZ.assess(d, {**params, '_class_edges': _class_edges(params)[0]}, folds0, seed, log)
+            if cz_state is not None:
+                CZ.apply(d, cz_state, work, cz['adopted'])
+                meta.update(evidence=d.meta.get('evidence', meta.get('evidence')),
+                            evidence_labels=d.meta.get('evidence_labels', meta.get('evidence_labels')))
+        except Exception as e:                                   # the default heuristics stay on any failure
+            log(f'Contact influence zone test failed ({type(e).__name__}: {e}); the default heuristics are used.')
+            cz = dict(mode=params.get('contact_zone', 'auto'), tested=False, adopted=False,
+                      decision=f'The test failed ({type(e).__name__}: {e}); the default hard-rock heuristics are used.')
+            cz_state = None
+    R.check()
     # ------------------------------------------------------------------ 4 features
     R.start('features')
     if params['use_autoencoders']:
@@ -375,6 +394,15 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
                            for k, v in conv.items()}
     diag['final_convergence'] = {k[4:]: v['hist'] for k, v in final.items() if k.startswith('opt:')}
     diag['sentinel'] = sent
+    if cz is not None and cz_state is not None:                    # where the final prediction sits against the zone
+        zone = cz_state['cls'] == 0; hi = cls >= 3; pz = zone[d.lab[d.y == 1]]
+        cz['final'] = dict(zone_area_pct=float(100 * zone.mean()),
+                           high_in_zone_pct=float(100 * zone[hi].mean()) if hi.any() else None,
+                           zone_high_pct=float(100 * hi[zone].mean()) if zone.any() else None,
+                           outside_high_pct=float(100 * hi[~zone].mean()) if (~zone).any() else None,
+                           mean_pct_zone=float(win_pct[zone].mean()) if zone.any() else None,
+                           mean_pct_outside=float(win_pct[~zone].mean()) if (~zone).any() else None,
+                           positives_in_zone_pct=float(100 * pz.mean()) if len(pz) else None)
     R.emit(1)
 
     # ------------------------------------------------------------------ 9 explainable AI
@@ -419,7 +447,8 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
                    fold_metrics=[dict(cand=x['cand'], rep=x['rep'], fold=x['fold'], inner=x['inner'],
                                       algo=x['cfg']['algo'] if x['cfg'] else None,
                                       ncomp=x['cfg']['ncomp'] if x['cfg'] else None, **x['metrics']) for x in res],
-                   params=params, stage_times=R.times, xgboost_native=M.HAVE_XGB, xai=xai_summary)
+                   params=params, stage_times=R.times, xgboost_native=M.HAVE_XGB, xai=xai_summary,
+                   contact_zone=cz)
     (work / 'results.json').write_text(json.dumps(_jsonable(results), indent=1), encoding='utf-8')
 
     # ------------------------------------------------------------------ 9 outputs
@@ -433,6 +462,12 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
     if params.get('write_report', True):
         from .. import report
         results['outputs']['reports'] = report.write(_jsonable(results), dict(id=run_id), run_dir / 'outputs', log=log)
+    if (results.get('xai') or {}).get('tasks'):                 # the explanations as their own Word document
+        from .. import xai_report
+        fn = xai_report.write(_jsonable(results), dict(id=run_id), run_dir / 'outputs', log=log)
+        if fn:
+            results['outputs']['reports'] = list(results['outputs'].get('reports') or []) + [fn]
+            log(f'Explainable-AI report written: report/{fn}.')
     for p in run_dir.glob('*.zip'):
         p.unlink()
     slug = 'hardrock_prospectivity' if params.get('mode') == 'hardrock' else 'alluvial_prospectivity'

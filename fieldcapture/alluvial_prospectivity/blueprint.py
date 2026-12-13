@@ -381,7 +381,9 @@ def xai_page(pid, rid):
     res = _results(pid, rid)
     md = S().rdir(pid, rid) / 'outputs' / 'maps'
     figs = {f.name for f in md.glob('xai_*.png')} if md.exists() else set()
-    return render_template('ap/xai.html', p=p, r=r, res=res, X=res.get('xai') or {}, figs=figs, page='xai')
+    rep = next(iter(sorted((md.parent / 'report').glob('*_xai_explanation.docx'))), None) if md.exists() else None
+    return render_template('ap/xai.html', p=p, r=r, res=res, X=res.get('xai') or {}, figs=figs, page='xai',
+                           docx='report/' + rep.name if rep else None)
 
 
 @bp.route('/p/<pid>/runs/<rid>/downloads')
@@ -485,6 +487,14 @@ _FILE_DOC = {
     'priority_targets.csv': 'Target table with coordinates (projected and WGS84)',
     'importance.csv': 'Permutation importance', 'wofe_weights.csv': 'W+, W-, contrast per evidence class',
     'contact_buffers.csv': 'WofE contrast against contact buffer distance',
+    'contact_influence_zone.tif': 'Evidence-tested contact influence zone (1 core, 2 halo, 3 outside), its membership, and the hard-rock score without and with the zone',
+    'contact_influence_zone.shp': 'Contact influence zone core and halo polygons (adopted or only tested)',
+    'contact_zone_scan.csv': 'WofE contrast of every candidate contact-zone width (the evidence scan)',
+    'contact_zone_folds.csv': 'Out-of-fold test of the contact zone: width chosen per fold, held-out positives inside vs expected',
+    'contact_zone_impact.csv': 'Out-of-fold impact of the contact zone on the heuristic score, WofE and a reference model',
+    'contact_zone_classes.csv': 'Contact zone classes: area, positives, W+ and membership',
+    'contact_zone.json': 'The whole contact-zone test, impact and decision',
+    'val_contact_zone.png': 'Contact influence zone: evidence, out-of-fold test, impact and maps',
     'model_configs.json': 'Final configuration and hyper-parameters of every candidate',
     'statistics.json': 'Friedman and Wilcoxon-Holm tests',
     'alluvial_prospectivity_report.pdf': 'Run report (PDF)', 'alluvial_prospectivity_report.docx': 'Run report (Word)',
@@ -516,6 +526,10 @@ _FILE_DOC = {
     'grade_model_leaderboard.csv': 'Grade regressors compared by spatial cross-validation',
     'grade_conformal_coverage.csv': 'Conformal grade-interval coverage on held-out folds',
     'xai_summary.json': 'Every explanation result in one file',
+    'xai_effects.csv': 'How each layer moves the prospectivity along its range (mean SHAP per value bin or class)',
+    'xai_grade_effects.csv': 'How each layer moves the predicted grade along its range (mean SHAP per value bin or class)',
+    'hardrock_prospectivity_xai_explanation.docx': 'Explainable-AI report (Word): how each layer drives the prediction',
+    'alluvial_prospectivity_xai_explanation.docx': 'Explainable-AI report (Word): how each layer drives the prediction',
 }
 
 

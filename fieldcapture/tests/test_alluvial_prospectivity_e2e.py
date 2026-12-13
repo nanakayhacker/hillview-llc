@@ -89,5 +89,12 @@ def test_full_run(client):
                  'vectors/xai_shap_points.shp', 'tables/xai_shap_importance.csv', 'tables/xai_counterfactuals.csv',
                  'tables/xai_lime.csv', 'tables/grade_model_leaderboard.csv', 'maps/xai_shap_beeswarm.png',
                  'maps/xai_shap_waterfalls.png', 'maps/xai_lime.png', 'maps/xai_counterfactuals.png',
-                 'maps/xai_conformal.png', 'maps/xai_grade_model.png'):
+                 'maps/xai_conformal.png', 'maps/xai_grade_model.png', 'tables/xai_effects.csv',
+                 'report/alluvial_prospectivity_xai_explanation.docx'):
         assert need in names, need
+    from docx import Document
+    doc = Document(io.BytesIO(zipfile.ZipFile(z).read('report/alluvial_prospectivity_xai_explanation.docx')))
+    txt = '\n'.join(q.text for q in doc.paragraphs)
+    assert 'At a glance' in txt and 'What drives the prospectivity map' in txt and 'What drives the grade' in txt
+    assert len(doc.inline_shapes) >= 5                                                 # the figures are embedded
+    assert res.get('contact_zone') is None                                             # alluvial runs have no contact zone

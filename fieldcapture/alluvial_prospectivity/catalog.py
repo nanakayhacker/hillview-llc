@@ -380,6 +380,25 @@ HR_PARAMETERS = [
          label='Radius for structural density, contact density and diversity (m)', type='float', default=500.0, min=50),
     dict(key='structure_bands', group='Hard-rock heuristics', label='Structure distance bands for WofE (m)', type='text',
          default='50,100,250,500,1000'),
+    dict(key='contact_zone', group='Contact influence zone (evidence-tested)',
+         label='Lithological-contact influence zone', type='choice', default='auto', choices=['auto', 'off', 'always'],
+         help='auto: test against the training data whether the ground near lithological contacts holds more '
+              'mineralisation than its area share (width chosen by the data, tested out of fold on the spatial blocks), '
+              'measure its impact on the heuristic score, weights of evidence and a reference model, and add it to the '
+              'hard-rock score and the weights of evidence only if it is supported and its impact is neither very '
+              'negative nor exaggerated; otherwise the default heuristics stay. off: default heuristics only. '
+              'always: add it whatever the test says (the test is still reported).'),
+    dict(key='contact_zone_alpha', group='Contact influence zone (evidence-tested)',
+         label='Significance level of the evidence test', type='float', default=0.05, min=0.001, max=0.5),
+    dict(key='contact_zone_tolerance', group='Contact influence zone (evidence-tested)',
+         label='Largest acceptable loss of cross-validated PR-AUC / ROC-AUC', type='float', default=0.02, min=0, max=0.5,
+         help='A larger loss on any of the three lenses (heuristic score, weights of evidence, reference model) counts '
+              'as a very negative impact and keeps the default heuristics.'),
+    dict(key='contact_zone_exaggeration', group='Contact influence zone (evidence-tested)',
+         label='Largest acceptable excess of the zone in the top decile (share points)', type='float', default=0.25,
+         min=0, max=1,
+         help='The zone may hold more of the top 10% of the map than of the held-out positives by at most this much '
+              '(0.25 = 25 percentage points); more counts as exaggerated and keeps the default heuristics.'),
 ]
 
 

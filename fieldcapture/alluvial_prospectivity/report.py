@@ -72,6 +72,7 @@ def content(results, run, out_dir: Path):
                     f'{tt.get("low_negative_cells", 0)} low-terrain negatives dropped (tables/projected_targets.csv).')]
     if (maps / 'map_input_layers.png').exists():
         B.append(('img', maps / 'map_input_layers.png', 'Input layers on the model grid.'))
+    B += contact_zone_blocks(R, maps)
     # validation design
     B += [('pagebreak',), ('h1', '3  Validation design'),
           ('p', 'Every candidate is trained and scored inside a nested spatial cross-validation. Outer folds hold out whole '
@@ -187,6 +188,69 @@ XAI_METHODS = [
 ]
 
 
+def contact_zone_blocks(R, maps, heading='h2'):
+    """The evidence-tested lithological-contact influence zone (hard rock)."""
+    cz = R.get('contact_zone')
+    if not cz:
+        return []
+    B = [(heading, 'Lithological-contact influence zone (evidence-tested)'),
+         ('p', 'The default hard-rock heuristics use contact proximity as one rank-based part of the hard-rock score and '
+               'fixed distance bands in the weights of evidence. This step asks the training data whether a zone of '
+               'mineralising influence around the lithological contacts is supported, how wide it is, and what including '
+               'it would do to the prediction. ' + f'<b>Decision ({cz.get("mode")}):</b> ' + str(cz.get('decision', '')))]
+    if not cz.get('tested'):
+        return B
+    o = cz.get('oof') or {}
+    rows = [['Zone width chosen by the data', f'{_f(cz["width_m"], 0)} m (halo to {_f(cz["halo_m"], 0)} m), '
+                                               f'{_f(cz["area_pct"], 1)}% of the domain'],
+            ['Positives inside (whole data)', f'{cz["positives_in"]}'],
+            ['Studentised WofE contrast', f'{_f(cz["studC"], 2)} (needs {_f(cz["studC_needed"], 2)})']]
+    if o:
+        rows += [['Held-out positives inside the training-chosen zone', f'{_f(o["inside"], 0)} of {o["held_out_positives"]}, '
+                                                                        f'{_f(o["expected"], 1)} expected by area'],
+                 ['Block-adjusted one-sided test', f'z = {_f(o["z_adjusted"], 2)}, p = {_f(o["p"], 4)} (design effect '
+                                                   f'{_f(o["design_effect"], 2)}, alpha {cz["rules"]["alpha"]})'],
+                 ['Folds with lift above 1', f'{o["folds_with_lift"]} of {o["folds_total"]}']]
+    rows.append(['Supported by the evidence', 'yes' if cz.get('supported') else 'no'])
+    B.append(('table', ['Test', 'Result'], rows))
+    if cz.get('classes'):
+        B.append(('table', ['Zone class', 'Area %', 'Positives', 'W+', 'Membership in the score'],
+                  [[c['zone'], _f(c['area_pct'], 1), c['positives'], _f(c['Wplus'], 2), _f(c['membership'], 2)]
+                   for c in cz['classes']]))
+    if cz.get('impact'):
+        B.append(('p', 'Impact, out of fold on the same spatial folds as the model search (the zone refitted on each '
+                       'training set): default heuristics against the heuristics with the contact zone. '
+                       f'A loss above {cz["rules"]["tolerance"]:g} in PR-AUC or ROC-AUC, or above '
+                       f'{cz["rules"].get("capture_tolerance", 5 * cz["rules"]["tolerance"]):g} in top-10% capture, counts as very '
+                       f'negative; a zone holding more than {100 * cz["rules"]["exaggeration"]:.0f} points more of the top decile '
+                       f'than of the held-out positives, or a heuristic map with rank correlation below '
+                       f'{cz["rules"]["min_map_corr"]} to the default, counts as exaggerated.'))
+        B.append(('table', ['Lens', 'Metric', 'Default', 'With contact zone', 'Change'],
+                  [[i['lens'], i['metric'], _f(i['default']), _f(i['contact_zone']), f'{i["delta"]:+.3f}'] for i in cz['impact']]))
+    mp = cz.get('map')
+    if mp:
+        B.append(('table', ['Map change (zone fitted on all positives)', 'Value'],
+                  [['Rank correlation of the hard-rock score with the default', _f(mp['spearman'])],
+                   ['Mean absolute change in percentile', _f(mp['mean_abs_change'])],
+                   ['Cells changing class: hard-rock score / WofE', f'{_f(mp["class_change_pct"], 1)}% / {_f(mp["wofe_class_change_pct"], 1)}%'],
+                   ['Top decile inside the zone: default -> with zone (score)',
+                    f'{_f(100 * mp["top10_in_zone_default"], 0)}% -> {_f(100 * mp["top10_in_zone_contact"], 0)}%'],
+                   ['Top decile inside the zone: default -> with zone (WofE)',
+                    f'{_f(100 * mp["wofe_top10_in_zone_default"], 0)}% -> {_f(100 * mp["wofe_top10_in_zone_contact"], 0)}%'],
+                   ['Held-out positives inside the zone', f'{_f(100 * (mp["positives_in_zone_oof"] or 0), 0)}%']]))
+    fn = cz.get('final')
+    if fn:
+        B.append(('p', f'Final prediction against the zone: {_f(fn["high_in_zone_pct"], 1)}% of the High + Very High area lies '
+                       f'in the zone, which covers {_f(fn["zone_area_pct"], 1)}% of the domain; {_f(fn["zone_high_pct"], 1)}% '
+                       f'of the zone and {_f(fn["outside_high_pct"], 1)}% of the ground outside it are High or Very High '
+                       f'(mean percentile {_f(fn["mean_pct_zone"])} inside, {_f(fn["mean_pct_outside"])} outside).'))
+    if cz.get('reasons'):
+        B.append(('bullets', cz['reasons']))
+    if (maps / 'val_contact_zone.png').exists():
+        B.append(('img', maps / 'val_contact_zone.png', 'Contact influence zone: evidence, out-of-fold test, impact and maps.'))
+    return B
+
+
 def xai_blocks(R, maps):
     X = R.get('xai') or {}
     if not X.get('tasks'):
@@ -297,6 +361,26 @@ def _cases_blocks(S, unit):
             ('table', ['Case', 'E, N', f'Prediction ({unit})', 'Top SHAP drivers', 'LIME top conditions', 'Counterfactual'], rows)]
 
 
+_TAGS = r'</?(?:b|i)>|<br\s*/?>'
+
+
+def _markup(s):
+    """Text for a reportlab Paragraph: escape everything (layer conditions such as 'd <= 108' are text, not markup)
+    except the few formatting tags the content model uses."""
+    import html
+    import re
+    s = str(s); out, pos = [], 0
+    for m in re.finditer(_TAGS, s):
+        out += [html.escape(s[pos:m.start()], quote=False), m.group(0)]; pos = m.end()
+    return ''.join(out + [html.escape(s[pos:], quote=False)])
+
+
+def _plain(s):
+    """Text for Word: drop only the formatting tags."""
+    import re
+    return re.sub(_TAGS, '', str(s))
+
+
 def write_pdf(blocks, path, name=catalog.MODULE_NAME):
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
@@ -319,17 +403,17 @@ def write_pdf(blocks, path, name=catalog.MODULE_NAME):
     for b in blocks:
         k = b[0]
         if k == 'title':
-            story += [Paragraph(b[1], ss['Title'])]
+            story += [Paragraph(_markup(b[1]), ss['Title'])]
         elif k == 'h1':
-            story += [Paragraph(b[1], ss['Heading1'])]
+            story += [Paragraph(_markup(b[1]), ss['Heading1'])]
         elif k == 'h2':
-            story += [Paragraph(b[1], ss['Heading2'])]
+            story += [Paragraph(_markup(b[1]), ss['Heading2'])]
         elif k == 'p':
-            story += [Paragraph(b[1], body), Spacer(1, 4)]
+            story += [Paragraph(_markup(b[1]), body), Spacer(1, 4)]
         elif k == 'bullets':
-            story.append(ListFlowable([ListItem(Paragraph(str(t), body)) for t in b[1]], bulletType='bullet', start='•'))
+            story.append(ListFlowable([ListItem(Paragraph(_markup(t), body)) for t in b[1]], bulletType='bullet', start='•'))
         elif k == 'table':
-            data = [[Paragraph(str(h), head) for h in b[1]]] + [[Paragraph(str(c), cellst) for c in r] for r in b[2]]
+            data = [[Paragraph(_markup(h), head) for h in b[1]]] + [[Paragraph(_markup(c), cellst) for c in r] for r in b[2]]
             t = Table(data, repeatRows=1, colWidths=None)
             t.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#3b4a5a')),
                                    ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#f2f4f6')]),
@@ -341,7 +425,7 @@ def write_pdf(blocks, path, name=catalog.MODULE_NAME):
             w, h = PI.open(b[1]).size; iw = W; ih = iw * h / w
             if ih > 19 * cm:
                 ih = 19 * cm; iw = ih * w / h
-            story.append(KeepTogether([Image(str(b[1]), iw, ih), Paragraph(f'<i>{b[2]}</i>', cellst), Spacer(1, 8)]))
+            story.append(KeepTogether([Image(str(b[1]), iw, ih), Paragraph('<i>' + _markup(b[2]) + '</i>', cellst), Spacer(1, 8)]))
         elif k == 'pagebreak':
             story.append(PageBreak())
     doc.build(story, onFirstPage=footer, onLaterPages=footer)
@@ -354,7 +438,7 @@ def write_docx(blocks, path, name=catalog.MODULE_NAME):
     doc = Document()
     st = doc.styles['Normal']; st.font.name = 'Calibri'; st.font.size = Pt(10)
     sec = doc.sections[0]; sec.left_margin = sec.right_margin = Cm(1.8)
-    strip = lambda s: re.sub(r'<[^>]+>', '', str(s))
+    strip = _plain
     for b in blocks:
         k = b[0]
         if k == 'title':
@@ -365,7 +449,7 @@ def write_docx(blocks, path, name=catalog.MODULE_NAME):
             doc.add_heading(b[1], 2)
         elif k == 'p':
             p = doc.add_paragraph()
-            for part in re.split(r'(<b>.*?</b>)', b[1]):
+            for part in re.split(r'(<b>.*?</b>)', str(b[1])):
                 run = p.add_run(strip(part)); run.bold = part.startswith('<b>')
         elif k == 'bullets':
             for t in b[1]:

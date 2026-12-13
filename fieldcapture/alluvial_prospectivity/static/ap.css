@@ -101,3 +101,10 @@ button[disabled] { opacity: .5; cursor: not-allowed; }
   background-size: 24px 24px !important; background-repeat: no-repeat; background-position: center; }
 .ap-upload button, .ap-row button, .ap-row .btn { white-space: nowrap; display: inline-flex; gap: 5px; align-items: center; }
 .ap-ok { color: #1f7a3a; font-weight: 600; } .ap-bad { color: #b42318; font-weight: 600; }
+
+/* contact influence zone verdict */
+.badge-ok, .badge-muted { display: inline-block; padding: 2px 10px; border-radius: 10px; font-size: 12px; font-weight: 600; }
+.badge-ok { background: #e3f4e8; color: #1b6e35; border: 1px solid #9fd3ae; }
+.badge-muted { background: #f1f1f1; color: #555; border: 1px solid #ccc; }
+.ap-neg { color: #b2182b; }
+.ap-pos { color: #1b7837; }

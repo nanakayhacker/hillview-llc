@@ -197,6 +197,13 @@ def test_full_hardrock_run(client):
         assert c.get(f'{HR}/p/{pid}/runs/{rid}/{page}').status_code == 200, page
     assert res['xai']['classification']['fidelity_max_diff'] < 1e-3
     assert res['xai']['tasks'][0] == 'classification'
+    # the lithological-contact influence zone is tested against the evidence and decided, with its impact measured
+    cz = res['contact_zone']
+    assert cz['tested'] and cz['decision'] and cz['adopted'] == (cz['supported'] and not cz['negative'] and not cz['exaggerated'])
+    assert {r_['lens'] for r_ in cz['impact']} >= {'Hard-rock heuristic score', 'Weights of evidence'} and cz['final']
+    assert ('contact_zone' in res['stack']['evidence']) == cz['adopted']
+    assert 'Lithological-contact influence zone' in c.get(f'{HR}/p/{pid}/runs/{rid}/validation').get_data(as_text=True)
+    assert 'Explanation report (Word)' in c.get(f'{HR}/p/{pid}/runs/{rid}/xai').get_data(as_text=True)
     assert c.get(f'{HR}/p/{pid}/runs').status_code == 200
     man = json.loads((store.rdir(pid, rid) / 'web' / 'layers.json').read_text(encoding='utf-8'))
     assert any(r_['key'] == 'terrain_domain' for r_ in man['rasters'])
@@ -206,9 +213,16 @@ def test_full_hardrock_run(client):
     for need in ('rasters/prospectivity_stack.tif', 'rasters/terrain_domain.tif', 'vectors/priority_targets.shp',
                  'vectors/terrain_domain.shp', 'vectors/structure_intersections.shp', 'vectors/hardrock_prospectivity.gpkg',
                  'tables/projected_targets.csv', 'report/hardrock_prospectivity_report.pdf', 'rasters/conformal_set.tif',
-                 'maps/xai_shap_beeswarm.png', 'tables/xai_cases_shap.csv',
-                 'report/hardrock_prospectivity_report.docx'):
+                 'maps/xai_shap_beeswarm.png', 'tables/xai_cases_shap.csv', 'tables/xai_effects.csv',
+                 'report/hardrock_prospectivity_report.docx', 'report/hardrock_prospectivity_xai_explanation.docx',
+                 'rasters/contact_influence_zone.tif', 'tables/contact_zone_impact.csv', 'tables/contact_zone_folds.csv',
+                 'maps/val_contact_zone.png'):
         assert need in names, need
+    import io
+    from docx import Document
+    txt = '\n'.join(q.text for q in Document(io.BytesIO(zipfile.ZipFile(z).read(
+        'report/hardrock_prospectivity_xai_explanation.docx'))).paragraphs)
+    assert 'At a glance' in txt and 'Cells explained one by one' in txt and 'lithological-contact influence zone' in txt
     # a second run can be started and the runs page still opens while it is queued or running (round-3 fix)
     r = c.post(f'{HR}/p/{pid}/run')
     rid2 = r.headers['Location'].rstrip('/').split('/runs/')[1]

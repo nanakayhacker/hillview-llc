@@ -214,4 +214,78 @@ def make_all(folder, d, results, maps, cand_maps, targets, log=print):
         ax.set(xlabel='Contact buffer (m)', ylabel='Weight', title='Weights-of-evidence contrast of contact buffers')
         ax.legend(fontsize=7); ax.grid(color=GRID)
         save(fig, 'val_wofe_contacts.png', 'WofE contrast against distance from the lithological contacts.')
+    # 14 evidence-tested contact influence zone (hard rock)
+    cz = results.get('contact_zone') or {}
+    zf = Path(d.work) / 'contact_zone.npz'
+    if cz.get('tested') and cz.get('scan') and zf.exists():
+        try:
+            contact_zone_figure(plt, save, d, cz, np.load(zf), targets)
+        except Exception as e:                                       # one figure never blocks the others
+            log(f'Contact-zone figure failed: {type(e).__name__}: {e}')
     return made
+
+
+def contact_zone_figure(plt, save, d, cz, Z, targets=None):
+    from matplotlib.colors import ListedColormap
+    from matplotlib.patches import Patch
+    fig, axs = plt.subplots(2, 3, figsize=(16, 9.6))
+    # a: the evidence scan
+    ax = axs[0, 0]; sc = cz['scan']; w = [r['width_m'] for r in sc]
+    ax.plot(w, [r['studC'] for r in sc], 'o-', color='#7a0177', label='Studentised contrast')
+    ax.axhline(cz['studC_needed'], color='#d62728', ls='--', lw=1, label=f'Significance ({cz["studC_needed"]:.2f})')
+    ax.axvline(cz['width_m'], color=INK, lw=1, ls=':'); ax.text(cz['width_m'], ax.get_ylim()[1] * .95, f' {cz["width_m"]:g} m', fontsize=8)
+    ax2 = ax.twinx(); ax2.plot(w, [r['area_pct'] for r in sc], color='#999', lw=1); ax2.set_ylabel('Area of the domain (%)', color='#777', fontsize=8)
+    ax2.spines['right'].set_visible(True)
+    ax.set(xlabel='Buffer width around the contacts (m)', ylabel='Studentised WofE contrast', title='a  Evidence by buffer width')
+    ax.legend(fontsize=7, loc='lower right'); ax.grid(color=GRID)
+    # b: out-of-fold test
+    ax = axs[0, 1]; fo = [r for r in cz['oof']['folds']]; x = np.arange(len(fo))
+    ax.bar(x - .2, [r['test_in'] or 0 for r in fo], .4, color='#7a0177', label='Held-out positives inside')
+    ax.bar(x + .2, [r['expected_in'] or 0 for r in fo], .4, color='#bbbbbb', label='Expected from the zone area')
+    ax.set_xticks(x, [f'Fold {r["fold"]}\n{r["width_m"]:g} m' if r['width_m'] else f'Fold {r["fold"]}\nnone' for r in fo], fontsize=7)
+    o = cz['oof']
+    ax.set(ylabel='Positives', title=f'b  Out-of-fold test: p = {o["p"]:.3f} (block-adjusted), lift > 1 in {o["folds_with_lift"]}/{o["folds_total"]}')
+    ax.legend(fontsize=7); ax.grid(color=GRID, axis='y')
+    # c: impact
+    ax = axs[0, 2]; imp = cz.get('impact') or []
+    lenses = list(dict.fromkeys(r['lens'] for r in imp)); mets = ['PR-AUC', 'ROC-AUC', 'Capture@10%']
+    cols = {'PR-AUC': '#1f77b4', 'ROC-AUC': '#2ca02c', 'Capture@10%': '#ff7f0e'}
+    for i, mt in enumerate(mets):
+        vals = [next((r['delta'] for r in imp if r['lens'] == l and r['metric'] == mt), 0) for l in lenses]
+        ax.barh(np.arange(len(lenses)) + (i - 1) * .27, vals, .27, color=cols[mt], label=mt)
+    tol = cz['rules']['tolerance']
+    ax.axvline(-tol, color='#d62728', ls='--', lw=1, label='PR/ROC-AUC tolerance'); ax.axvline(0, color=INK, lw=.8)
+    ax.axvline(-cz['rules'].get('capture_tolerance', 5 * tol), color='#ff7f0e', ls=':', lw=1, label='Capture tolerance')
+    ax.set_yticks(np.arange(len(lenses)), [l.replace(' (', '\n(') for l in lenses], fontsize=7)
+    ax.set(xlabel='Change with the contact zone (out of fold)', title='c  Impact: contact zone minus default')
+    ax.legend(fontsize=7, loc='lower right'); ax.grid(color=GRID, axis='x')
+    # d: the zone
+    ax = axs[1, 0]; zone = Z['zone']
+    ax.imshow(np.where(zone >= 0, zone, np.nan), extent=_extent(d), cmap=ListedColormap(['#7a0177', '#c994c7', '#f0f0f0']),
+              vmin=-.5, vmax=2.5, interpolation='nearest')
+    pos = d.lab[d.y == 1]
+    ax.scatter(d.xy[pos, 0], d.xy[pos, 1], s=9, c='#ffd400', edgecolors=INK, linewidths=.4, zorder=3)
+    if targets is not None and len(targets):
+        targets.boundary.plot(ax=ax, color=INK, lw=.6)
+    ax.legend(handles=[Patch(color='#7a0177', label=f'Core <= {cz["width_m"]:g} m'),
+                       Patch(color='#c994c7', label=f'Halo <= {cz["halo_m"]:g} m'),
+                       Patch(color='#f0f0f0', label='Outside'),
+                       Patch(color='#ffd400', label='Positives')], fontsize=7, loc='lower right')
+    _decorate(ax, d, 'd  Contact influence zone')
+    # e, f: the hard-rock score and how the zone changes it
+    s0, s1 = Z['score_default'], Z['score_contact']
+    from scipy.stats import rankdata
+    def pct(a):
+        m = np.isfinite(a); out = np.full(a.shape, np.nan); out[m] = (rankdata(a[m]) - .5) / m.sum(); return out
+    p0, p1 = pct(s0), pct(s1)
+    ax = axs[1, 1]; im = ax.imshow(p0, extent=_extent(d), cmap='magma', vmin=0, vmax=1, interpolation='nearest')
+    fig.colorbar(im, ax=ax, fraction=.04, label='Percentile'); _decorate(ax, d, 'e  Default hard-rock score')
+    ax = axs[1, 2]; dl = p1 - p0; v = max(.05, float(np.nanpercentile(np.abs(dl), 99)))
+    im = ax.imshow(dl, extent=_extent(d), cmap='RdBu_r', vmin=-v, vmax=v, interpolation='nearest')
+    fig.colorbar(im, ax=ax, fraction=.04, label='Change in percentile')
+    mp = cz.get('map') or {}
+    _decorate(ax, d, f'f  Change with the zone (rank corr. {mp.get("spearman", float("nan")):.2f})')
+    verdict = 'ADOPTED' if cz.get('adopted') else 'NOT ADOPTED: default heuristics kept'
+    fig.suptitle(f'Lithological-contact influence zone ({cz["mode"]}): {verdict}', x=.01, ha='left', fontsize=12, fontweight='bold')
+    fig.tight_layout(rect=(0, 0, 1, .96))
+    save(fig, 'val_contact_zone.png', 'Evidence test, impact and map of the lithological-contact influence zone.')

@@ -177,7 +177,7 @@ def check(c: Client, synthetic: Path):
     names = zipfile.ZipFile(__import__('io').BytesIO(z)).namelist()
     for need in ('rasters/prospectivity_stack.tif', 'vectors/priority_targets.shp', 'report/alluvial_prospectivity_report.pdf',
                  'rasters/conformal_set.tif', 'maps/xai_shap_beeswarm.png', 'maps/xai_grade_model.png',
-                 'tables/xai_counterfactuals.csv'):
+                 'tables/xai_counterfactuals.csv', 'report/alluvial_prospectivity_xai_explanation.docx'):
         assert need in names, need
     print('prospectivity run OK:', res['winner'], 'bundle files:', len(names))
 
@@ -249,8 +249,11 @@ def check_hardrock(c: Client, synthetic: Path):
     z = c.req(f'{HR}/p/{pid}/runs/{rid}/bundle/{bundle.group(1)}', timeout=300)[2]
     names = zipfile.ZipFile(__import__('io').BytesIO(z)).namelist()
     for need in ('rasters/terrain_domain.tif', 'vectors/terrain_domain.shp', 'vectors/priority_targets.shp',
-                 'report/hardrock_prospectivity_report.pdf', 'rasters/conformal_set.tif', 'maps/xai_shap_waterfalls.png'):
+                 'report/hardrock_prospectivity_report.pdf', 'rasters/conformal_set.tif', 'maps/xai_shap_waterfalls.png',
+                 'report/hardrock_prospectivity_xai_explanation.docx', 'rasters/contact_influence_zone.tif',
+                 'tables/contact_zone_impact.csv', 'maps/val_contact_zone.png'):
         assert need in names, need
+    assert res['contact_zone']['tested'] and res['contact_zone']['decision'], res.get('contact_zone')
     code, loc2, _ = c.req(f'{HR}/p/{pid}/run', data={})
     rid2 = loc2.rstrip('/').split('/runs/')[1]
     assert c.req(f'{HR}/p/{pid}/runs')[0] == 200

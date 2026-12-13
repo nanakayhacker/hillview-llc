@@ -107,6 +107,47 @@
   <div class="card"><h3>Response curves</h3><div id="ch-resp" class="ap-chart-tall"></div></div>
 </div>
 
+{% set cz = res.contact_zone %}
+{% if cz %}
+<div class="card table-wrap" id="contact-zone"><h3>Lithological-contact influence zone (evidence-tested)</h3>
+  <p><span class="badge {{ 'badge-ok' if cz.adopted else 'badge-muted' }}">{{ 'Adopted' if cz.adopted else 'Default heuristics kept' }}</span>
+    <span class="muted ap-small">mode: {{ cz.mode }}</span></p>
+  <p>{{ cz.decision }}</p>
+  {% if cz.tested %}
+  <div class="grid-2">
+    <table class="ap-compact">
+      <tr><th colspan="2">Evidence</th></tr>
+      <tr><td>Zone width chosen by the data</td><td>{{ cz.width_m|ap_num(0) }} m (halo to {{ cz.halo_m|ap_num(0) }} m), {{ cz.area_pct|ap_num(1) }}% of the domain</td></tr>
+      <tr><td>Positives inside (whole data)</td><td>{{ cz.positives_in }} of {{ (cz.scan|first).positives }}</td></tr>
+      <tr><td>Studentised contrast</td><td>{{ cz.studC|ap_num(2) }} (needs {{ cz.studC_needed|ap_num(2) }})</td></tr>
+      {% if cz.oof %}<tr><td>Out of fold: held-out positives inside</td><td>{{ cz.oof.inside|ap_num(0) }} where {{ cz.oof.expected|ap_num(1) }} expected by area</td></tr>
+      <tr><td>Block-adjusted test</td><td>z {{ cz.oof.z_adjusted|ap_num(2) }}, p {{ cz.oof.p|ap_num(4) }} (design effect {{ cz.oof.design_effect|ap_num(2) }}, alpha {{ cz.rules.alpha }})</td></tr>
+      <tr><td>Folds with lift above 1</td><td>{{ cz.oof.folds_with_lift }} of {{ cz.oof.folds_total }}</td></tr>{% endif %}
+      <tr><td>Supported by the evidence</td><td>{{ 'yes' if cz.supported else 'no' }}</td></tr>
+      {% for c in cz.classes or [] %}<tr><td>{{ c.zone }}</td><td>membership {{ c.membership|ap_num(2) }}, W+ {{ c.Wplus|ap_num(2) }}, {{ c.positives }} positives, {{ c.area_pct|ap_num(1) }}% of area</td></tr>{% endfor %}
+    </table>
+    <table class="ap-compact">
+      <tr><th>Impact (out of fold)</th><th>Metric</th><th>Default</th><th>Contact zone</th><th>Change</th></tr>
+      {% for i in cz.impact or [] %}<tr><td>{{ i.lens }}</td><td>{{ i.metric }}</td><td>{{ i.default|ap_num(3) }}</td><td>{{ i.contact_zone|ap_num(3) }}</td>
+        <td class="{{ 'ap-neg' if i.delta < 0 else 'ap-pos' }}">{{ '%+.3f'|format(i.delta) }}</td></tr>{% endfor %}
+      {% if cz.map %}<tr><th colspan="5">Map change (zone fitted on all positives)</th></tr>
+      <tr><td colspan="4">Rank correlation of the hard-rock score with the default</td><td>{{ cz.map.spearman|ap_num(3) }}</td></tr>
+      <tr><td colspan="4">Cells changing prospectivity class (score / WofE)</td><td>{{ cz.map.class_change_pct|ap_num(1) }}% / {{ cz.map.wofe_class_change_pct|ap_num(1) }}%</td></tr>
+      <tr><td colspan="4">Top decile inside the zone: default &rarr; with zone</td><td>{{ (100 * cz.map.top10_in_zone_default)|ap_num(0) }}% &rarr; {{ (100 * cz.map.top10_in_zone_contact)|ap_num(0) }}%</td></tr>
+      <tr><td colspan="4">Held-out positives inside the zone</td><td>{{ (100 * (cz.map.positives_in_zone_oof or 0))|ap_num(0) }}%</td></tr>{% endif %}
+      {% if cz.final %}<tr><th colspan="5">Final prediction against the zone</th></tr>
+      <tr><td colspan="4">High + Very High area inside the zone</td><td>{{ cz.final.high_in_zone_pct|ap_num(1) }}% (zone is {{ cz.final.zone_area_pct|ap_num(1) }}% of the domain)</td></tr>
+      <tr><td colspan="4">Share of the zone / outside called High or Very High</td><td>{{ cz.final.zone_high_pct|ap_num(1) }}% / {{ cz.final.outside_high_pct|ap_num(1) }}%</td></tr>
+      <tr><td colspan="4">Mean final percentile in / outside the zone</td><td>{{ cz.final.mean_pct_zone|ap_num(3) }} / {{ cz.final.mean_pct_outside|ap_num(3) }}</td></tr>{% endif %}
+    </table>
+  </div>
+  {% if cz.reasons %}<ul class="ap-small">{% for x in cz.reasons %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
+  <figure class="ap-fig"><a href="{{ url_for('.output_file', pid=p.id, rid=r.id, rel='maps/val_contact_zone.png', inline=1) }}" target="_blank">
+    <img src="{{ url_for('.output_file', pid=p.id, rid=r.id, rel='maps/val_contact_zone.png', inline=1) }}" alt="Contact influence zone" loading="lazy" style="max-width:100%"></a></figure>
+  {% endif %}
+</div>
+{% endif %}
+
 <div class="grid-2">
   <div class="card table-wrap"><h3>Weights of evidence</h3>
     <div id="ch-contacts" class="ap-chart"></div>

@@ -48,7 +48,7 @@ from . import features as F
 from . import models as M
 
 # weights-of-evidence evidence class -> the input layer it was discretised from
-EV_SOURCE = {'contact_band': 'dist_contact', 'spi_class': 'log_spi', 'sti_class': 'log_sti', 'trap_class': 'trap_score',
+EV_SOURCE = {'contact_band': 'dist_contact', 'contact_zone': 'dist_contact', 'spi_class': 'log_spi', 'sti_class': 'log_sti', 'trap_class': 'trap_score',
              'rugged_class': 'ruggedness', 'hardrock_class': 'hardrock_score', 'structure_band': 'dist_structure'}
 LITHOLOGY = 'Lithology'
 CLASS_NAMES = {1: 'Low', 2: 'Moderate', 3: 'High', 4: 'Very High'}
@@ -803,7 +803,8 @@ def explain_classification(d, pl, members, combine, win_pct, oof, params, edges,
                    fidelity_max_diff=fid, players=pl.table(), player_names=pl.names, correlated_pairs=pl.correlations,
                    background_cells=len(bg), coalitions=int(len(Z)), exact=bool(exact), base_value=float(phi0[0]),
                    global_cells=int(ng), importance=[dict(player=pl.names[p], mean_abs_shap=float(imp[p]),
-                                                          direction=direction[p], layers=', '.join(pl.members[p]))
+                                                          direction=direction[p], layers=', '.join(pl.members[p]),
+                                                          effect=effect_profile(pl, p, vals[:, p], phi_g[:, 0, p]) if ng else None)
                                                      for p in order],
                    members=member_names, member_importance=member_imp,
                    cases=[{k: v for k, v in c.items() if k != 'cell'} | dict(cell=int(c['cell'])) for c in cases],
@@ -857,10 +858,34 @@ def explain_regression(d, pl, gm, params, seed=0, cancel=None, log=print, deadli
              base_value=float(phi0[0]), global_cells=int(ng), coalitions=int(len(Z)), exact=bool(exact),
              counterfactual_threshold=float(thr), player_names=pl.names,
              importance=[dict(player=pl.names[p], mean_abs_shap=float(imp[p]), direction=direction[p],
-                              layers=', '.join(pl.members[p])) for p in order],
+                              layers=', '.join(pl.members[p]),
+                              effect=effect_profile(pl, p, vals[:, p], phi_g[:, 0, p]) if ng else None) for p in order],
              cases=[{k: v for k, v in c.items() if k != 'cell'} | dict(cell=int(c['cell'])) for c in cases])
     arrays = dict(glob=glob, phi=phi_g[:, 0] if ng else np.zeros((0, pl.P)), fx=fx_g[:, 0] if ng else np.zeros(0), vals=vals)
     return S, arrays, Explainer(d, pl, ev, 'regression', S['unit'], bg, bgw, Z, w, phi0, exact)
+
+
+def effect_profile(pl, p, v, phi, n_bins=5):
+    """How unit p moves the prediction along its range: mean SHAP per value bin (per class for categorical units),
+    and the value where the push changes sign.  Feeds the plain-language narrative of the reports."""
+    v, phi = np.asarray(v, float), np.asarray(phi, float)
+    if len(v) < 5:
+        return None
+    if pl.is_cat(p):
+        cats = []
+        for c in np.unique(v):
+            m = v == c
+            cats.append(dict(label=pl.label(p, c), n=int(m.sum()), mean_shap=float(phi[m].mean())))
+        return dict(kind='categorical', categories=sorted(cats, key=lambda r: -r['mean_shap']))
+    e = np.unique(np.quantile(v, np.linspace(0, 1, n_bins + 1)))
+    if len(e) < 3:
+        return None
+    k = np.clip(np.searchsorted(e, v, side='right') - 1, 0, len(e) - 2)
+    bins = [dict(lo=float(e[i]), hi=float(e[i + 1]), n=int((k == i).sum()), mean_shap=float(phi[k == i].mean()))
+            for i in range(len(e) - 1) if (k == i).any()]
+    cross = [float(a['hi']) for a, b in zip(bins[:-1], bins[1:]) if np.sign(a['mean_shap']) != np.sign(b['mean_shap'])
+             and abs(a['mean_shap'] - b['mean_shap']) > 1e-9]
+    return dict(kind='continuous', bins=bins, crossovers=cross)
 
 
 # ============================================================================================ case selection
