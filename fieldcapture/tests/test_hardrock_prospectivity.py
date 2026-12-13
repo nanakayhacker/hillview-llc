@@ -163,7 +163,8 @@ def test_full_hardrock_run(client):
         budget=10, population=6, inner_folds=2, n_autoencoders=2, workers=2, repeats=1,
         algorithms=['RandomForest', 'XGBoost', 'LogReg', 'GMDH'], optimisers=['DE', 'Wildcat'],
         baselines='on', use_autoencoders='on', use_wofe_features='on', ensembles='on', write_report='on',
-        selection_metric='PR-AUC', terrain_low_pct='33', terrain_high_pct='67', low_target_projection_m='250'))
+        selection_metric='PR-AUC', terrain_low_pct='33', terrain_high_pct='67', low_target_projection_m='250',
+        xai='on', xai_minutes=2, xai_samples=60))
     assert r.status_code == 302
     r = c.post(f'{HR}/p/{pid}/run')
     rid = r.headers['Location'].rstrip('/').split('/runs/')[1]
@@ -192,8 +193,10 @@ def test_full_hardrock_run(client):
     assert aux['prop'].sum() == len(cells) < aux['prop_full'].sum()
     base = res['data']['positives'] / (res['data']['positives'] + res['data']['negatives'] + res['data']['pseudo_absences'])
     assert res['leaderboard'][0]['PR-AUC'] > base
-    for page in ('map', 'validation', 'downloads'):
+    for page in ('map', 'validation', 'xai', 'downloads'):
         assert c.get(f'{HR}/p/{pid}/runs/{rid}/{page}').status_code == 200, page
+    assert res['xai']['classification']['fidelity_max_diff'] < 1e-3
+    assert res['xai']['tasks'][0] == 'classification'
     assert c.get(f'{HR}/p/{pid}/runs').status_code == 200
     man = json.loads((store.rdir(pid, rid) / 'web' / 'layers.json').read_text(encoding='utf-8'))
     assert any(r_['key'] == 'terrain_domain' for r_ in man['rasters'])
@@ -202,7 +205,8 @@ def test_full_hardrock_run(client):
     names = zipfile.ZipFile(z).namelist()
     for need in ('rasters/prospectivity_stack.tif', 'rasters/terrain_domain.tif', 'vectors/priority_targets.shp',
                  'vectors/terrain_domain.shp', 'vectors/structure_intersections.shp', 'vectors/hardrock_prospectivity.gpkg',
-                 'tables/projected_targets.csv', 'report/hardrock_prospectivity_report.pdf',
+                 'tables/projected_targets.csv', 'report/hardrock_prospectivity_report.pdf', 'rasters/conformal_set.tif',
+                 'maps/xai_shap_beeswarm.png', 'tables/xai_cases_shap.csv',
                  'report/hardrock_prospectivity_report.docx'):
         assert need in names, need
     # a second run can be started and the runs page still opens while it is queued or running (round-3 fix)

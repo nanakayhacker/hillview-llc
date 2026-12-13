@@ -25,6 +25,7 @@ def train_autoencoders(d, n_variants, seed=0, cancel=None, log=print):
     rng = np.random.default_rng(seed)
     sub = d.Xs[rng.choice(len(d.Xs), min(20000, len(d.Xs)), replace=False)]
     d.Z, d.E, d.ae_info = [], [], []
+    d.ae_models, d.ae_err_stats = [], []                  # kept so the explainers can re-encode perturbed cells
     for i, (k, h) in enumerate(ae_grid(n_variants)):
         if cancel and cancel(): break
         with warnings.catch_warnings():
@@ -33,6 +34,7 @@ def train_autoencoders(d, n_variants, seed=0, cancel=None, log=print):
                              random_state=seed + i).fit(sub, sub)
         err = np.log1p(((m.predict(d.Xs) - d.Xs) ** 2).mean(1))
         d.Z.append(_encode(m, d.Xs, 2)); d.E.append((err - err.mean()) / (err.std() + 1e-12))
+        d.ae_models.append(m); d.ae_err_stats.append((float(err.mean()), float(err.std() + 1e-12)))
         d.ae_info.append(dict(variant=i, latent=k, hidden=h, recon_mse=float(np.expm1(err).mean())))
         log(f'Autoencoder {i + 1}: {d.Xs.shape[1]}-{h}-{k}-{h}-{d.Xs.shape[1]}, reconstruction MSE {d.ae_info[-1]["recon_mse"]:.3f}')
     return d.ae_info
@@ -60,14 +62,15 @@ def extrapolation_distance(d, rows=None):
     return dist
 
 
-def oneclass_ae(d, pos_cells, seed=0):
+def oneclass_ae(d, pos_cells, seed=0, return_model=False):
     """Presence-only baseline: an autoencoder trained on the positives; score = minus reconstruction error."""
     from sklearn.neural_network import MLPRegressor
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         m = MLPRegressor(hidden_layer_sizes=(8, 3, 8), activation='tanh', max_iter=2000, random_state=seed,
                          alpha=1e-3).fit(d.Xs[pos_cells], d.Xs[pos_cells])
-    return -((m.predict(d.Xs) - d.Xs) ** 2).mean(1)
+    s = -((m.predict(d.Xs) - d.Xs) ** 2).mean(1)
+    return (s, m) if return_model else s
 
 
 # ------------------------------------------------------------------------------------------ WofE

@@ -51,7 +51,7 @@ def test_full_run(client):
         budget=10, population=6, inner_folds=2, n_autoencoders=2, workers=2, repeats=1,
         algorithms=['RandomForest', 'XGBoost', 'DecisionTree', 'LogReg', 'DNN', 'GMDH', 'CNN'],
         optimisers=['DE', 'DogMating'], baselines='on', use_autoencoders='on', use_wofe_features='on', ensembles='on',
-        write_report='on', selection_metric='PR-AUC'))
+        write_report='on', selection_metric='PR-AUC', xai='on', xai_minutes=2, xai_samples=60))
     assert r.status_code == 302
     r = c.post(f'/alluvial-prospectivity/p/{pid}/run')
     rid = r.headers['Location'].rstrip('/').split('/runs/')[1]
@@ -66,13 +66,28 @@ def test_full_run(client):
     assert res['diagnostics']['sentinel']['passed']
     assert res['leaderboard'][0]['PR-AUC'] > res['data']['positives'] / (res['data']['positives'] + res['data']['negatives']
                                                                        + res['data']['pseudo_absences'])
-    for page in ('map', 'validation', 'downloads'):
-        assert c.get(f'/alluvial-prospectivity/p/{pid}/runs/{rid}/{page}').status_code == 200
+    for page in ('map', 'validation', 'xai', 'downloads'):
+        assert c.get(f'/alluvial-prospectivity/p/{pid}/runs/{rid}/{page}').status_code == 200, page
+    # explainable AI: geochemistry targets carry grades, so both prediction types are explained
+    X = res['xai']
+    assert X['tasks'] == ['classification', 'regression'], X
+    C = X['classification']
+    assert C['fidelity_max_diff'] < 1e-3 and C['global_cells'] >= 20 and len(C['cases']) >= 4
+    assert all(abs(sum(c['shap']) - (c['f'] - C['base_value'])) < 1e-6 for c in C['cases'])      # SHAP adds up
+    assert all(c['lime']['rows'] and 'counterfactual' in c for c in C['cases'])
+    assert X['regression']['model'] and X['regression']['coverage']
+    page = c.get(f'/alluvial-prospectivity/p/{pid}/runs/{rid}/xai').get_data(as_text=True)
+    assert 'Conformal prediction' in page and 'xai_shap_beeswarm.png' in page and 'Regression: predicted' in page
     q = c.get(f'/alluvial-prospectivity/p/{pid}/runs/{rid}/query?lat=7.2&lon=-61.9').json
     assert 'inside' in q
     rd = store.rdir(pid, rid)
     z = next(rd.glob('*.zip'))
     names = zipfile.ZipFile(z).namelist()
     for need in ('rasters/prospectivity_stack.tif', 'vectors/priority_targets.shp', 'vectors/alluvial_prospectivity.gpkg',
-                 'tables/leaderboard.csv', 'report/alluvial_prospectivity_report.pdf', 'maps/val_curves.png'):
+                 'tables/leaderboard.csv', 'report/alluvial_prospectivity_report.pdf', 'maps/val_curves.png',
+                 'rasters/conformal_set.tif', 'rasters/conformal_p_prospective.tif', 'rasters/grade_interval.tif',
+                 'vectors/xai_shap_points.shp', 'tables/xai_shap_importance.csv', 'tables/xai_counterfactuals.csv',
+                 'tables/xai_lime.csv', 'tables/grade_model_leaderboard.csv', 'maps/xai_shap_beeswarm.png',
+                 'maps/xai_shap_waterfalls.png', 'maps/xai_lime.png', 'maps/xai_counterfactuals.png',
+                 'maps/xai_conformal.png', 'maps/xai_grade_model.png'):
         assert need in names, need

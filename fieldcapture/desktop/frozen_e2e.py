@@ -150,7 +150,7 @@ def check(c: Client, synthetic: Path):
         budget=8, population=6, inner_folds=2, n_autoencoders=2, workers=2, repeats=1,
         algorithms=['RandomForest', 'XGBoost', 'DecisionTree', 'LogReg', 'DNN', 'GMDH', 'CNN'],
         optimisers=['DE', 'DogMating'], baselines='on', use_autoencoders='on', use_wofe_features='on',
-        ensembles='on', write_report='on', selection_metric='PR-AUC'))
+        ensembles='on', write_report='on', selection_metric='PR-AUC', xai='on', xai_minutes=2, xai_samples=60))
     assert code == 302, code
     code, loc, _ = c.req(f'/alluvial-prospectivity/p/{pid}/run', data={})
     assert '/runs/' in loc, f'run was not started: {loc}'
@@ -167,14 +167,17 @@ def check(c: Client, synthetic: Path):
     assert s['status'] == 'done', s.get('error')
     res = c.json(f'/alluvial-prospectivity/p/{pid}/runs/{rid}/results.json')
     assert res['diagnostics']['sentinel']['passed']
-    for page in ('map', 'validation', 'downloads'):
+    for page in ('map', 'validation', 'xai', 'downloads'):
         assert c.req(f'/alluvial-prospectivity/p/{pid}/runs/{rid}/{page}')[0] == 200, page
+    assert res['xai']['tasks'] == ['classification', 'regression'], res.get('xai')
     dl = c.req(f'/alluvial-prospectivity/p/{pid}/runs/{rid}/downloads')[2].decode('utf-8', 'replace')
     bundle = re.search(r'/bundle/([^"\']+\.zip)', dl)
     assert bundle, 'no bundle link on the downloads page'
     z = c.req(f'/alluvial-prospectivity/p/{pid}/runs/{rid}/bundle/{bundle.group(1)}', timeout=300)[2]
     names = zipfile.ZipFile(__import__('io').BytesIO(z)).namelist()
-    for need in ('rasters/prospectivity_stack.tif', 'vectors/priority_targets.shp', 'report/alluvial_prospectivity_report.pdf'):
+    for need in ('rasters/prospectivity_stack.tif', 'vectors/priority_targets.shp', 'report/alluvial_prospectivity_report.pdf',
+                 'rasters/conformal_set.tif', 'maps/xai_shap_beeswarm.png', 'maps/xai_grade_model.png',
+                 'tables/xai_counterfactuals.csv'):
         assert need in names, need
     print('prospectivity run OK:', res['winner'], 'bundle files:', len(names))
 
@@ -219,7 +222,7 @@ def check_hardrock(c: Client, synthetic: Path):
         budget=8, population=6, inner_folds=2, n_autoencoders=2, workers=2, repeats=1,
         algorithms=['RandomForest', 'XGBoost', 'LogReg', 'GMDH', 'CNN'], optimisers=['DE', 'Wildcat'],
         baselines='on', use_autoencoders='on', use_wofe_features='on', ensembles='on', write_report='on',
-        selection_metric='PR-AUC'))
+        selection_metric='PR-AUC', xai='on', xai_minutes=2, xai_samples=60))
     assert code == 302, code
     code, loc, _ = c.req(f'{HR}/p/{pid}/run', data={})
     assert '/runs/' in loc, f'hard-rock run was not started: {loc}'
@@ -237,15 +240,16 @@ def check_hardrock(c: Client, synthetic: Path):
     assert res['diagnostics']['sentinel']['passed']
     assert res['stack']['terrain']['modelled_ha'] < res['stack']['terrain']['property_ha']
     assert 'hardrock_score' in res['stack']['features'] and 'trap_score' not in res['stack']['features']
-    for page in ('map', 'validation', 'downloads'):
+    for page in ('map', 'validation', 'xai', 'downloads'):
         assert c.req(f'{HR}/p/{pid}/runs/{rid}/{page}')[0] == 200, page
+    assert 'classification' in res['xai']['tasks'], res.get('xai')
     dl = c.req(f'{HR}/p/{pid}/runs/{rid}/downloads')[2].decode('utf-8', 'replace')
     bundle = re.search(r'/bundle/([^"\']+\.zip)', dl)
     assert bundle, 'no bundle link on the hard-rock downloads page'
     z = c.req(f'{HR}/p/{pid}/runs/{rid}/bundle/{bundle.group(1)}', timeout=300)[2]
     names = zipfile.ZipFile(__import__('io').BytesIO(z)).namelist()
     for need in ('rasters/terrain_domain.tif', 'vectors/terrain_domain.shp', 'vectors/priority_targets.shp',
-                 'report/hardrock_prospectivity_report.pdf'):
+                 'report/hardrock_prospectivity_report.pdf', 'rasters/conformal_set.tif', 'maps/xai_shap_waterfalls.png'):
         assert need in names, need
     code, loc2, _ = c.req(f'{HR}/p/{pid}/run', data={})
     rid2 = loc2.rstrip('/').split('/runs/')[1]

@@ -105,25 +105,31 @@ def label(c):
             'ens:all': 'Ensemble: all candidates'}.get(c, c)
 
 
-def run_candidate(d, space, cand, tr, params, seed, pred_cells, cancel=None):
+def run_candidate(d, space, cand, tr, params, seed, pred_cells, cancel=None, keep_model=False):
     """Train one candidate on labelled rows `tr` and score `pred_cells`.
-    Returns dict(scores, cfg, inner, hist, trace)."""
+    Returns dict(scores, cfg, inner, hist, trace); with keep_model also the fitted model and WofE tables (the
+    explainable-AI stage re-scores perturbed cells with exactly the model that drew the map)."""
     inner_k = int(params['inner_folds'])
-    if cand.startswith('opt:'):
-        obj = tune(d, space, cand[4:], tr, params, seed, cancel)
-        cfg = space.decode(obj.bestg)
-        s = M.fit_predict(d, cfg, tr, pred_cells, seed)
-        return dict(scores=s, cfg=cfg, inner=obj.best, hist=obj.hist, trace=obj.trace, evals=obj.n,
-                    timed_out=obj.timed_out)
-    if cand.startswith('base:'):
-        cfg = space.baseline(cand[5:])
-        s = M.fit_predict(d, cfg, tr, pred_cells, seed)
-        return dict(scores=s, cfg=cfg, inner=inner_score(d, cfg, tr, inner_k, seed), hist=[], trace=[], evals=0)
+    kept = {}
+    if cand.startswith(('opt:', 'base:')):
+        if cand.startswith('opt:'):
+            obj = tune(d, space, cand[4:], tr, params, seed, cancel)
+            cfg = space.decode(obj.bestg)
+            out = dict(cfg=cfg, inner=obj.best, hist=obj.hist, trace=obj.trace, evals=obj.n, timed_out=obj.timed_out)
+        else:
+            cfg = space.baseline(cand[5:])
+            out = dict(cfg=cfg, inner=inner_score(d, cfg, tr, inner_k, seed), hist=[], trace=[], evals=0)
+        model, tabs = M.fit_model(d, cfg, tr, seed)
+        out['scores'] = M.predict_cells(d, cfg, model, tabs, pred_cells)
+        if keep_model:
+            out.update(model=model, tabs=tabs)
+        return out
     pos = d.lab[tr][d.y[tr] == 1]
     if cand == 'WofE':
-        s = F.wofe_posterior(d, F.wofe_fit(d, pos))[pred_cells]
+        tabs = F.wofe_fit(d, pos)
+        s = F.wofe_posterior(d, tabs)[pred_cells]; kept = dict(tabs=tabs)
     elif cand == 'AE_oneclass':
-        s = F.oneclass_ae(d, pos, seed)[pred_cells]
+        s, m = F.oneclass_ae(d, pos, seed, return_model=True); s = s[pred_cells]; kept = dict(model=m)
     else:
         raise KeyError(cand)
     inner = np.nan
@@ -137,7 +143,7 @@ def run_candidate(d, space, cand, tr, params, seed, pred_cells, cancel=None):
         inner = float(np.mean(aps))
     except Exception:
         pass
-    return dict(scores=s, cfg=None, inner=inner, hist=[], trace=[], evals=0)
+    return dict(scores=s, cfg=None, inner=inner, hist=[], trace=[], evals=0, **(kept if keep_model else {}))
 
 
 def outer_task(d, space, cand, rep, fold, tr, te, params, seed, cancel=None, map_dir=None):

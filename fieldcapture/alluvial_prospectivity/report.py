@@ -130,19 +130,26 @@ def content(results, run, out_dir: Path):
                     ('val_wofe_contacts.png', 'WofE contrast of contact buffers.')):
         if (maps / fn).exists():
             B.append(('img', maps / fn, cap))
+    # explainable AI
+    B += xai_blocks(R, maps)
     # targets
     tp = Path(out_dir) / 'tables' / 'priority_targets.csv'
     if tp.exists() and tp.stat().st_size:
         import csv
         rows = list(csv.DictReader(open(tp, encoding='utf-8')))[:25]
-        B += [('pagebreak',), ('h1', '6  Priority targets'),
+        B += [('pagebreak',), ('h1', '7  Priority targets'),
               ('p', 'Untested targets (no positive cell inside) are ranked first, by priority = mean percentile x sqrt(area) x (1 - '
                     'model disagreement).'),
               ('table', ['ID', 'Rank', 'Area ha', 'Mean P', 'Max P', 'Unc.', 'Tested', 'Dist. sample m', 'Easting', 'Northing'],
                [[r['TGT_ID'], r['RANK'], r['AREA_HA'], r['MEAN_P'], r['MAX_P'], r['UNC'], r['TESTED'], r['DIST_SAMP'],
                  r['CENT_X'], r['CENT_Y']] for r in rows])]
+        if rows and rows[0].get('DRIVER1'):
+            B += [('h2', 'What drives each target (SHAP at its peak cell)'),
+                  ('table', ['ID', 'Driver 1', 'SHAP', 'Driver 2', 'SHAP', 'Driver 3', 'SHAP'],
+                   [[r['TGT_ID'], r['DRIVER1'], _f(r['SHAP1']), r['DRIVER2'], _f(r['SHAP2']), r['DRIVER3'], _f(r['SHAP3'])]
+                    for r in rows if r.get('DRIVER1')])]
     # methods
-    B += [('pagebreak',), ('h1', '7  Methods reference'), ('h2', 'Base algorithms')]
+    B += [('pagebreak',), ('h1', '8  Methods reference'), ('h2', 'Base algorithms')]
     B.append(('table', ['Algorithm', 'Family', 'Tuned hyper-parameters'],
               [[v['label'], v['family'], v['hyper']] for k, v in catalog.ALGORITHMS.items()]))
     B.append(('h2', 'Metaheuristic optimisers'))
@@ -156,8 +163,138 @@ def content(results, run, out_dir: Path):
                           'vectors/: prospectivity_grid, prospect_classes, priority_targets, training_cells, cv_blocks, contacts '
                           '(shapefiles and one GeoPackage).',
                           'tables/: leaderboard, outer-fold metrics, priority targets, importance, WofE weights, contact buffers, '
-                          'model configurations and statistics.', 'maps/: PNG maps and validation figures.']))
+                          'model configurations and statistics.', 'maps/: PNG maps and validation figures.',
+                          'Explainable AI: rasters/conformal_set.tif, conformal_p_prospective.tif, conformal_p_background.tif '
+                          '(and grade_predicted.tif, grade_interval.tif, grade_exceedance.tif with graded targets); '
+                          'vectors/xai_shap_points; tables/xai_*.csv and grade_*.csv; maps/xai_*.png.']))
     return B
+
+
+XAI_METHODS = [
+    ['SHAP (Kernel SHAP)', 'Shapley values: the fair share of each layer in moving a cell from the property average (base '
+                           'value) to its prediction. Contributions add up exactly to the prediction. Absent layers take '
+                           'their values from 16 weighted background cells (k-means medoids of the property).'],
+    ['LIME', 'A local surrogate: the layers of one cell are re-sampled from the property, the selected model predicts every '
+             'sample, and a kernel-weighted ridge regression on "same quartile as this cell" gives readable conditions '
+             'and their weights; R² shows how well the surrogate fits locally.'],
+    ['Counterfactuals', 'The fewest layer changes that move a cell across a class edge (or a grade across the cutoff). '
+                        'The new values come from a real analogue cell nearby in layer space, so each counterfactual is '
+                        'a combination the property actually contains.'],
+    ['Conformal prediction', 'Classification: Mondrian (class-conditional) cross-conformal p-values calibrated on the '
+                             'out-of-fold percentiles of the labelled cells, giving a prediction set for every cell. '
+                             'Regression: cross-validation conformal intervals on the grade. Coverage is checked fold by '
+                             'fold on held-out spatial blocks.'],
+]
+
+
+def xai_blocks(R, maps):
+    X = R.get('xai') or {}
+    if not X.get('tasks'):
+        return [('pagebreak',), ('h1', '6  Explainable AI'),
+                ('p', X.get('error') and f'The explanations could not be computed: {X["error"]}.' or
+                 'Explanations were switched off for this run.')]
+    B = [('pagebreak',), ('h1', '6  Explainable AI'),
+         ('p', 'How the input layers drive the selected model. The target data decides the prediction type: '
+               + ('the targets are positive / background cells, so the prospectivity model is a <b>classification</b>'
+                  if 'classification' in X['tasks'] else '')
+               + (' and the target layers also carry measured values, so a grade <b>regression</b> is modelled and '
+                  'explained as well.' if 'regression' in X['tasks'] else '.')
+               + (' ' + X['regression_note'] if X.get('regression_note') else '')),
+         ('table', ['Method', 'What it tells you'], XAI_METHODS)]
+    pl = X.get('players') or []
+    grouped = [p for p in pl if p['kind'] != 'layer']
+    if grouped:
+        B += [('h2', 'Explanation units'),
+              ('p', 'Most layers are explained one by one. These are explained together (lithology one-hot layers as one '
+                    'unit; near-copies of each other as one; evidence classes with no layer of their own):'),
+              ('table', ['Unit', 'Kind', 'Layers'], [[p['player'], p['kind'], p['layers']] for p in grouped])]
+    C = X.get('classification')
+    if C:
+        win = R['winner_label']
+        B += [('h2', f'Classification: {win}'),
+              ('p', f'Explained output: the prospectivity percentile (0-1) of the map. Base value (property average over '
+                    f'the background) {_f(C["base_value"])}; {C["global_cells"]} cells explained for the global picture, '
+                    f'{C["coalitions"]} coalitions per cell ({"exact Shapley values" if C["exact"] else "kernel-weighted sample"}). '
+                    f'The rebuilt predictor reproduces the map to within {C["fidelity_max_diff"]:.1e}.'),
+              ('table', ['Layer / unit', 'Mean |SHAP|', 'Direction', 'Layers'],
+               [[r['player'], _f(r['mean_abs_shap'], 4), _dir(r.get('direction')), r['layers']] for r in C['importance'][:15]])]
+        B += _xai_imgs(maps, [('xai_shap_importance.png', 'Global SHAP importance.'), ('xai_shap_beeswarm.png', 'SHAP summary.'),
+                              ('xai_shap_dependence.png', 'SHAP dependence.'), ('xai_shap_map.png', 'Strongest driver of each explained cell.'),
+                              ('xai_ensemble_members.png', 'How each ensemble member uses the layers.')])
+        B += _cases_blocks(C, 'percentile')
+        B += _xai_imgs(maps, [('xai_shap_waterfalls.png', 'SHAP waterfalls of the explained cells.'),
+                              ('xai_shap_decision.png', 'SHAP decision plot.'), ('xai_lime.png', 'LIME explanations.'),
+                              ('xai_counterfactuals.png', 'Counterfactuals.')])
+        cf = C['conformal']
+        B += [('h2', f'Conformal prediction ({cf["confidence"] * 100:.0f}% confidence)'),
+              ('p', f'Calibrated on the out-of-fold percentiles of {cf["calibration_positive"]} positive and '
+                    f'{cf["calibration_background"]} background cells. A cell\'s set holds "prospective" when it scores at '
+                    f'least as high as a share of known positives larger than {100 - cf["confidence"] * 100:.0f}%, and '
+                    f'"background" likewise against the background cells. Background includes pseudo-absences, so it means '
+                    f'"like random ground away from the samples", not "proven barren".'),
+              ('table', ['Prediction set', '% of the property'], [[k, _f(v, 1)] for k, v in cf['set_area_pct'].items()]),
+              ('table', ['Nominal', 'Coverage: positives', 'Coverage: background', 'Mean set size', 'Single-class sets'],
+               [[f'{r["confidence"] * 100:.0f}%', _f(r['coverage_positive'], 3), _f(r['coverage_background'], 3),
+                 _f(r['mean_set_size'], 2), _f(r['singleton_share'], 2)] for r in cf['coverage']])]
+        B += _xai_imgs(maps, [('xai_conformal.png', 'Conformal coverage and set efficiency.'),
+                              ('xai_conformal_map.png', 'Conformal prediction sets and p-values.')])
+    G = X.get('regression')
+    if G:
+        unit = G.get('unit') or 'grade'
+        b = G['leaderboard'][0]
+        B += [('pagebreak',), ('h2', f'Regression: predicted {unit}'),
+              ('p', f'{G["cells"]:,} cells carry a measured {unit} (median {_f(G["measured"]["median"])}, maximum '
+                    f'{_f(G["measured"]["max"])}). {"Values were modelled as log(1 + grade) because they are skewed. " if G["transform"] != "none" else ""}'
+                    f'The regressor with the lowest spatial-CV error is <b>{G["model"]}</b> (R² {_f(b["r2"])}, RMSE {_f(b["rmse"])}'
+                    f'{" log units" if G["transform"] != "none" else ""}, Spearman {_f(b["spearman"])}). Conformal intervals at '
+                    f'{G["confidence"] * 100:.0f}%' + (f'; exceedance probabilities for the cutoff {_f(G["cutoff"], 4)}.' if G.get('cutoff') is not None else '.')),
+              ('table', ['Model', 'R²', 'RMSE', 'MAE', 'Spearman', f'RMSE ({unit})'],
+               [[r['model'], _f(r['r2']), _f(r['rmse']), _f(r['mae']), _f(r['spearman']), _f(r['rmse_units'])] for r in G['leaderboard']]),
+              ('table', ['Nominal', 'Coverage on held-out folds'], [[f'{r["confidence"] * 100:.0f}%', _f(r['coverage'])] for r in G['coverage']]),
+              ('table', ['Layer / unit', 'Mean |SHAP|', 'Direction'],
+               [[r['player'], _f(r['mean_abs_shap'], 4), _dir(r.get('direction'))] for r in G['importance'][:15]])]
+        B += _xai_imgs(maps, [('xai_grade_model.png', 'Grade model.'), ('xai_grade_maps.png', 'Grade maps.'),
+                              ('xai_grade_shap_importance.png', 'Grade SHAP importance.'),
+                              ('xai_grade_shap_beeswarm.png', 'Grade SHAP summary.'),
+                              ('xai_grade_shap_dependence.png', 'Grade SHAP dependence.')])
+        B += _cases_blocks(G, unit)
+        B += _xai_imgs(maps, [('xai_grade_shap_waterfalls.png', 'Grade SHAP waterfalls.'), ('xai_grade_lime.png', 'Grade LIME.'),
+                              ('xai_grade_counterfactuals.png', 'Grade counterfactuals.')])
+    return B
+
+
+def _dir(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return 'categorical / mixed'
+    if v != v:
+        return 'categorical / mixed'
+    return 'higher raises it' if v >= .3 else ('lower raises it' if v <= -.3 else 'mixed (non-monotonic)')
+
+
+def _xai_imgs(maps, items):
+    return [('img', maps / f, c) for f, c in items if (maps / f).exists()]
+
+
+def _cases_blocks(S, unit):
+    rows = []
+    for c in S.get('cases') or []:
+        if 'shap' not in c:
+            continue
+        o = sorted(range(len(c['shap'])), key=lambda j: -abs(c['shap'][j]))[:3]
+        names = [p for p in (S.get('player_names') or [])]
+        cf = c.get('counterfactual') or {}
+        sol = (cf.get('found') or [None])[0]
+        cft = ('; '.join(f'{ch["before"]} -> {ch["after"].split(" = ", 1)[-1]}' for ch in sol['changes'])
+               + f' => {_f(sol["f_after"])}') if sol else 'not reached within 5 changes'
+        lime_top = ', '.join(r['condition'] for r in (c.get('lime') or {}).get('rows', [])[:2])
+        rows.append([c['case'], f'{c["x"]:.0f}, {c["y"]:.0f}', _f(c['f']) + (f' ({c["class"]})' if c.get('class') else ''),
+                     ', '.join(f'{(names[j] if j < len(names) else j)} {c["shap"][j]:+.3f}' for j in o), lime_top, cft])
+    if not rows:
+        return []
+    return [('h2', 'Cells explained one by one'),
+            ('table', ['Case', 'E, N', f'Prediction ({unit})', 'Top SHAP drivers', 'LIME top conditions', 'Counterfactual'], rows)]
 
 
 def write_pdf(blocks, path, name=catalog.MODULE_NAME):

@@ -39,7 +39,15 @@ RASTER_STYLE = {   # band -> (title, colormap, vmin, vmax, legend unit)
     'extrapolation': ('Extrapolation distance to training data', 'viridis', 0, None, 'z units'),
     'wofe_posterior': ('Weights-of-evidence posterior probability', 'YlOrRd', 0, None, 'probability'),
     'score': ('Raw model score', 'turbo', None, None, 'score'),
+    'conformal_p_prospective': ('Conformal p-value: prospective', 'magma', 0, 1, 'p-value'),
+    'conformal_p_background': ('Conformal p-value: background', 'magma', 0, 1, 'p-value'),
+    'grade_pred': ('Predicted grade (regression)', 'YlOrRd', 0, None, 'grade'),
+    'grade_lower': ('Predicted grade: lower conformal bound', 'YlOrRd', 0, None, 'grade'),
+    'grade_upper': ('Predicted grade: upper conformal bound', 'YlOrRd', 0, None, 'grade'),
+    'grade_exceed': ('Conformal probability of exceeding the cutoff', 'viridis', 0, 1, 'probability'),
 }
+SET_NAMES = {0: 'Empty (unlike both)', 1: 'Background only', 2: 'Uncertain (both)', 3: 'Prospective only'}
+SET_COLORS = {0: '#969696', 1: '#9ecae1', 2: '#fdd49e', 3: '#cb181d'}
 
 
 def _full(d, v, fill=NODATA, dtype='float32'):
@@ -71,7 +79,7 @@ def _csv(path, rows, cols=None):
             w.writerow({k: (', '.join(map(str, v)) if isinstance(v, list) else v) for k, v in r.items()})
 
 
-def generate(run_dir, d, results, maps, cand_maps, params, log=print, progress=None):
+def generate(run_dir, d, results, maps, cand_maps, params, log=print, progress=None, xai=None):
     import geopandas as gpd
     import shapely
     from rasterio import features as rfeat
@@ -95,7 +103,15 @@ def generate(run_dir, d, results, maps, cand_maps, params, log=print, progress=N
     _write(R / 'prospect_class.tif', d, [cls_full], ['prospect_class'], 'uint8', 0, colormap=cmap)
     single = {'prospectivity': 'prospectivity.tif', 'agreement_sd': 'uncertainty_agreement.tif',
               'cv_sd': 'uncertainty_cv.tif', 'novelty': 'novelty.tif', 'extrapolation': 'extrapolation.tif',
-              'wofe_posterior': 'wofe_posterior.tif'}
+              'wofe_posterior': 'wofe_posterior.tif', 'conformal_p_prospective': 'conformal_p_prospective.tif',
+              'conformal_p_background': 'conformal_p_background.tif', 'grade_pred': 'grade_predicted.tif',
+              'grade_exceed': 'grade_exceedance.tif'}
+    if 'conformal_set' in maps:
+        _write(R / 'conformal_set.tif', d, [_full(d, maps['conformal_set'], 255, 'uint8')], ['conformal_set'], 'uint8', 255,
+               colormap={255: (0, 0, 0, 0), **{k: _hex(v) + (255,) for k, v in SET_COLORS.items()}})
+    if 'grade_lower' in maps:
+        _write(R / 'grade_interval.tif', d, [_full(d, maps[k]) for k in ('grade_lower', 'grade_pred', 'grade_upper')],
+               ['lower', 'predicted', 'upper'])
     for k, fn in single.items():
         if k in maps:
             _write(R / fn, d, [_full(d, maps[k])], [k])
@@ -129,6 +145,10 @@ def generate(run_dir, d, results, maps, cand_maps, params, log=print, progress=N
                       NOVELTY=np.round(maps['novelty'], 4), EXTRAP=np.round(maps['extrapolation'], 3))
     if 'wofe_posterior' in maps:
         grid_attrs['WOFE_P'] = np.round(maps['wofe_posterior'], 5)
+    for k, f in (('conformal_p_prospective', 'CONF_P1'), ('conformal_p_background', 'CONF_P0'), ('conformal_set', 'CONF_SET'),
+                 ('grade_pred', 'GRADE_P'), ('grade_lower', 'GRADE_LO'), ('grade_upper', 'GRADE_HI'), ('grade_exceed', 'GRADE_EX')):
+        if k in maps:
+            grid_attrs[f] = np.round(maps[k], 4) if k != 'conformal_set' else maps[k].astype(int)
     used = set()
     for j, n in enumerate(d.names):                       # input layer values, field names <= 10 characters
         f = n.upper().replace('_', '')[:10]
@@ -165,7 +185,7 @@ def generate(run_dir, d, results, maps, cand_maps, params, log=print, progress=N
         npos = sum(1 for i in idx if i in pos_cells)
         dist = float(kd.query(cxy)[0]) if kd is not None else np.nan
         tg_geoms.append(shapely.geometry.shape(geom))
-        rows.append(dict(AREA_HA=round(len(idx) * cell * cell / 1e4, 2), CELLS=len(idx), MEAN_P=round(float(p.mean()), 4),
+        rows.append(dict(_peak=int(idx[int(np.argmax(p))]), AREA_HA=round(len(idx) * cell * cell / 1e4, 2), CELLS=len(idx), MEAN_P=round(float(p.mean()), 4),
                          MAX_P=round(float(p.max()), 4), VH_PCT=round(100 * float(np.mean(maps['prospect_class'][idx] == 4)), 1),
                          UNC=round(float(maps['agreement_sd'][idx].mean()), 4), NOVELTY=round(float(maps['novelty'][idx].mean()), 3),
                          N_POS=npos, TESTED='yes' if npos else 'no', DIST_SAMP=round(dist, 1),
@@ -179,6 +199,21 @@ def generate(run_dir, d, results, maps, cand_maps, params, log=print, progress=N
         tg.insert(0, 'RANK', np.arange(1, len(tg) + 1)); tg.insert(0, 'TGT_ID', [f'T{i:03d}' for i in range(1, len(tg) + 1)])
         lon_lat = gpd.GeoSeries(gpd.points_from_xy(tg.CENT_X, tg.CENT_Y), crs=crs).to_crs(4326)
         tg['LON'], tg['LAT'] = lon_lat.x.round(6), lon_lat.y.round(6)
+        tg['PEAK_X'] = np.round(d.xy[tg['_peak'].astype(int).values, 0], 1)
+        tg['PEAK_Y'] = np.round(d.xy[tg['_peak'].astype(int).values, 1], 1)
+        ex = ((xai or {}).get('explainers') or {}).get('classification')
+        if ex is not None:                                    # what drives each priority target (SHAP at its peak cell)
+            try:
+                from .engine.xai import target_drivers
+                n_ = min(20, len(tg)); drv, _ = target_drivers(ex, tg['_peak'].values[:n_].astype(np.int64))
+                for j in range(3):
+                    tg[f'DRIVER{j + 1}'] = [drv[i][j][0] if i < n_ and j < len(drv[i]) else '' for i in range(len(tg))]
+                    tg[f'SHAP{j + 1}'] = [round(drv[i][j][1], 4) if i < n_ and j < len(drv[i]) else np.nan for i in range(len(tg))]
+                log(f'SHAP drivers written for the top {n_} priority targets.')
+            except Exception as e:
+                log(f'Target drivers failed: {type(e).__name__}: {e}')
+    if len(tg) and '_peak' in tg:
+        tg = tg.drop(columns='_peak')
     save(tg, 'priority_targets') if len(tg) else None
     _csv(out / 'tables' / 'priority_targets.csv', tg.drop(columns='geometry').to_dict('records') if len(tg) else [])
     prog(.4)
@@ -235,6 +270,11 @@ def generate(run_dir, d, results, maps, cand_maps, params, log=print, progress=N
     _csv(T / 'contact_buffers.csv', dg.get('contact_buffers', []))
     (T / 'model_configs.json').write_text(json.dumps(results['finals'], indent=1, default=str), encoding='utf-8')
     (T / 'statistics.json').write_text(json.dumps(dict(selection=results['stats'], pr_auc=results['stats_pr']), indent=1, default=str), encoding='utf-8')
+    xp = None
+    try:
+        xp = _xai_tables(T, d, results.get('xai') or {}, xai, crs, save)
+    except Exception as e:
+        log(f'XAI tables failed: {type(e).__name__}: {e}')
     prog(.55)
 
     # ------------------------------------------------------------------ maps (PNG)
@@ -243,11 +283,17 @@ def generate(run_dir, d, results, maps, cand_maps, params, log=print, progress=N
         figs = figures.make_all(out / 'maps', d, results, maps, cand_maps, tg, log=log)
     except Exception as e:                                  # figures never block the GIS outputs
         log(f'Figures failed: {e}'); figs = []
+    if results.get('xai', {}).get('tasks'):
+        try:
+            from . import xai_figures
+            figs += xai_figures.make_all(out / 'maps', d, results, xai, maps, tg, log=log)
+        except Exception as e:
+            log(f'XAI figures failed: {type(e).__name__}: {e}')
     prog(.75)
 
     # ------------------------------------------------------------------ web overlays
     try:
-        manifest = web_layers(web, d, maps, tg, tc, bg, cg, results)
+        manifest = web_layers(web, d, maps, tg, tc, bg, cg, results, xp)
     except Exception as e:
         log(f'Web overlays failed: {e}'); manifest = {}
     prog(.85)
@@ -285,11 +331,11 @@ def _save_png(path, rgba):
     Image.fromarray(rgba, 'RGBA').save(path, optimize=True)
 
 
-def web_layers(web, d, maps, tg, tc, bg, cg, results):
+def web_layers(web, d, maps, tg, tc, bg, cg, results, xp=None):
     import matplotlib
     (web / 'rasters').mkdir(exist_ok=True)
     man = dict(rasters=[], vectors=[], crs=f'EPSG:{d.epsg}')
-    def add_raster(key, title, arr, cmap, vmin, vmax, unit, group, resampling='nearest', categorical=None):
+    def add_raster(key, title, arr, cmap, vmin, vmax, unit, group, resampling='nearest', categorical=None, names=CLASS_NAMES):
         full = _full(d, arr, NODATA)
         w, bounds = _warp_png(None, full, d, NODATA, resampling)
         valid = w != NODATA
@@ -297,8 +343,8 @@ def web_layers(web, d, maps, tg, tc, bg, cg, results):
             rgba = np.zeros(w.shape + (4,), np.uint8)
             for k, col in categorical.items():
                 m = valid & (np.round(w) == k); rgba[m] = _hex(col) + (255,)
-            legend = [dict(label=CLASS_NAMES[k], color=c) for k, c in categorical.items()]
-            lo, hi = 1, 4
+            legend = [dict(label=names[k], color=c) for k, c in categorical.items()]
+            lo, hi = min(categorical), max(categorical)
         else:
             rgba, lo, hi = _rgba(w, cmap, vmin, vmax, valid)
             legend = dict(cmap=cmap, stops=[matplotlib.colors.to_hex(matplotlib.colormaps[cmap](t)) for t in np.linspace(0, 1, 7)])
@@ -313,6 +359,15 @@ def web_layers(web, d, maps, tg, tc, bg, cg, results):
             add_raster(k, t, maps[k], cm, lo, hi, unit, 'Result' if k == 'prospectivity' else
                        ('Uncertainty' if k in ('agreement_sd', 'cv_sd', 'novelty', 'extrapolation') else 'Knowledge-driven'),
                        resampling='bilinear')
+    if 'conformal_set' in maps:
+        add_raster('conformal_set', f'Conformal prediction set ({(results.get("xai") or {}).get("classification", {}).get("conformal", {}).get("confidence", 0.9) * 100:.0f}% confidence)',
+                   maps['conformal_set'], None, 0, 3, 'set', 'Explainable AI', categorical={3: SET_COLORS[3], 2: SET_COLORS[2], 1: SET_COLORS[1], 0: SET_COLORS[0]},
+                   names=SET_NAMES)
+    for k in ('conformal_p_prospective', 'grade_pred', 'grade_upper', 'grade_exceed'):
+        if k in maps:
+            t, cm, lo, hi, unit = RASTER_STYLE[k]
+            add_raster(k, t, maps[k], cm, lo, hi if hi is not None else float(np.percentile(maps[k], 99)), unit,
+                       'Explainable AI', resampling='bilinear')
     for j, n in enumerate(d.names):
         add_raster(f'in_{n}', f'{n}', d.Xraw[:, j], 'viridis', None, None, n, 'Input layers', 'bilinear')
     # vectors
@@ -331,6 +386,9 @@ def web_layers(web, d, maps, tg, tc, bg, cg, results):
             ['CLASSNM', 'AREA_HA', 'AREA_PCT'])
     add_vec('training_cells', 'Training cells (positives, negatives, pseudo-absences)', tc, dict(points='kind'), 'Validation',
             ['KIND', 'FOLD', 'OOF_PCT', 'FIN_PCT', 'CLASSNM', 'HIT'])
+    if xp is not None and len(xp):
+        add_vec('xai_shap_points', 'SHAP: strongest driver of each explained cell', xp, dict(color='#6a3d9a', weight=1, radius=4),
+                'Explainable AI', ['DRIVER', 'DRV_SHAP', 'PRED', 'BASE', 'SECOND', 'SEC_SHAP'])
     add_vec('cv_blocks', 'Spatial CV blocks (fold)', bg, dict(byFold=True, weight=1, fillOpacity=.25), 'Validation',
             ['FOLD', 'N_POS', 'N_NEG', 'N_PSEUDO', 'BLOCK_M'])
     work = web.parent / 'work'
@@ -398,3 +456,64 @@ def _hardrock_outputs(d, work, R, T, save, crs):
     pj = work / 'projected_targets.json'
     rows = json.loads(pj.read_text(encoding='utf-8')) if pj.exists() else []
     _csv(T / 'projected_targets.csv', rows, ['from_x', 'from_y', 'value', 'status', 'to_x', 'to_y', 'distance_m', 'climb_m'])
+
+
+def _xai_tables(T, d, X, xai, crs, save):
+    """CSV tables of every explanation and the SHAP point layer (one point per explained cell)."""
+    import geopandas as gpd
+    if not X.get('tasks'):
+        return None
+    _csv(T / 'xai_players.csv', X.get('players') or [])
+    names = [p['player'] for p in X.get('players') or []]
+    xp = None
+    for task, pre in (('classification', 'xai'), ('regression', 'xai_grade')):
+        S = X.get(task); A = ((xai or {}).get('fig') or {}).get(task)
+        if not S:
+            continue
+        _csv(T / f'{pre}_shap_importance.csv', S.get('importance') or [])
+        cases = S.get('cases') or []
+        _csv(T / f'{pre}_cases_shap.csv', [dict(case=c['case'], x=c['x'], y=c['y'], prediction=c.get('f'), base=S['base_value'],
+                                                player=names[j], shap=v) for c in cases for j, v in enumerate(c.get('shap') or [])])
+        _csv(T / f'{pre}_lime.csv', [dict(case=c['case'], x=c['x'], y=c['y'], condition=r['condition'], player=r['player'],
+                                          weight=r['weight'], local_r2=c['lime']['r2'], model_pred=c['lime']['model_pred'],
+                                          surrogate_pred=c['lime']['local_pred'])
+                                     for c in cases if c.get('lime') for r in c['lime']['rows']])
+        cf_rows = []
+        for c in cases:
+            cf = c.get('counterfactual') or {}
+            for k, sol in enumerate(cf.get('found') or ([cf['closest']] if cf.get('closest') else []), 1):
+                for ch in sol['changes']:
+                    cf_rows.append(dict(case=c['case'], x=c['x'], y=c['y'], option=k, reached='yes' if cf.get('found') else 'no',
+                                        goal=f'{"reach" if cf.get("direction") == "raise" else "fall below"} {cf.get("target"):.4g}',
+                                        before_pred=cf.get('f_before'), after_pred=sol['f_after'], class_after=sol.get('class_after', ''),
+                                        n_changes=sol['n_changes'], player=ch['player'], before=ch['before'], after=ch['after'],
+                                        analogue_x=sol['analogue_x'], analogue_y=sol['analogue_y']))
+        _csv(T / f'{pre}_counterfactuals.csv', cf_rows)
+        if A is not None and len(A['glob']):
+            glob, phi = np.asarray(A['glob']), np.asarray(A['phi'])
+            rows = []
+            for i, c in enumerate(glob):
+                r = dict(x=round(float(d.xy[c, 0]), 1), y=round(float(d.xy[c, 1]), 1), prediction=float(A['fx'][i]),
+                         base=S['base_value'])
+                r.update({names[j]: float(phi[i, j]) for j in range(len(names))}); rows.append(r)
+            _csv(T / f'{pre}_shap_values.csv', rows)
+            if task == 'classification':
+                o = np.argsort(-np.abs(phi), 1)
+                attrs = dict(DRIVER=[names[o[i, 0]] for i in range(len(glob))],
+                             DRV_SHAP=np.round(phi[np.arange(len(glob)), o[:, 0]], 4),
+                             SECOND=[names[o[i, 1]] if phi.shape[1] > 1 else '' for i in range(len(glob))],
+                             SEC_SHAP=np.round(phi[np.arange(len(glob)), o[:, 1]], 4) if phi.shape[1] > 1 else 0.0,
+                             PRED=np.round(A['fx'], 4), BASE=round(S['base_value'], 4))
+                for j in range(min(len(names), 99)):
+                    attrs[f'S{j + 1:02d}'] = np.round(phi[:, j], 4)
+                xp = gpd.GeoDataFrame(attrs, geometry=gpd.points_from_xy(d.xy[glob, 0], d.xy[glob, 1]), crs=crs)
+                save(xp, 'xai_shap_points')
+    C = (X.get('classification') or {}).get('conformal')
+    if C:
+        _csv(T / 'xai_conformal_coverage.csv', C['coverage'])
+    G = X.get('regression')
+    if G:
+        _csv(T / 'grade_model_leaderboard.csv', G['leaderboard'])
+        _csv(T / 'grade_conformal_coverage.csv', G['coverage'])
+    (T / 'xai_summary.json').write_text(json.dumps(X, indent=1, default=float), encoding='utf-8')
+    return xp

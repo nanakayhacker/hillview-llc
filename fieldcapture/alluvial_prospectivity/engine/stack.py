@@ -599,6 +599,8 @@ def build_target(layers, grid: Grid, prop, pdir, epsg, fill):
         elif l['slot'] == 'raster_target':
             a = grid.resample(path, 'max'); cut = float(s['cutoff'])
             m = np.isfinite(a) & (a >= cut) & prop; pos |= m; src[m] = k
+            v_ = np.isfinite(a) & prop                     # raster values are grades too (regression explanations)
+            grade[v_] = np.where(np.isfinite(grade[v_]), np.maximum(grade[v_], a[v_]), a[v_])
             if s.get('below_is_negative'):
                 neg |= np.isfinite(a) & (a < cut) & prop
             info.append(dict(layer=l['name'], slot='raster_target', cutoff=cut, positive_cells=int(m.sum())))

@@ -223,6 +223,32 @@ PARAMETERS = [
          default='5,10,15', help='The rest is Low.'),
     dict(key='target_min_ha', group='Outputs', label='Minimum target polygon area (ha)', type='float', default=0.08),
     dict(key='write_report', group='Outputs', label='Write PDF and DOCX run reports', type='bool', default=True),
+    # explainable AI
+    dict(key='xai', group='Explainable AI (XAI)', label='Explain the selected model (SHAP, LIME, counterfactuals, conformal prediction)',
+         type='bool', default=True,
+         help='After the model is chosen, explain how every input layer drives its prediction, cell by cell and over the '
+              'property, and give conformal confidence sets. Adds a few minutes (see the time limit below).'),
+    dict(key='xai_task', group='Explainable AI (XAI)', label='Prediction type to explain', type='choice', default='auto',
+         choices=['auto', 'classification', 'regression'],
+         help='auto: the prospectivity classification always, plus a grade regression when the target layers carry '
+              'measured values (pits, geochemistry, target rasters). classification: the prospectivity model only. '
+              'regression: put most of the time into the grade model (the map is still explained briefly).'),
+    dict(key='xai_minutes', group='Explainable AI (XAI)', label='Time limit for the explanations (minutes)', type='float',
+         default=10.0, min=1, max=240,
+         help='SHAP is fitted to this budget from the measured cost of the selected model: slow models (SVM, kNN, CNN) '
+              'explain fewer cells.'),
+    dict(key='xai_samples', group='Explainable AI (XAI)', label='Cells explained for the global SHAP picture', type='int',
+         default=200, min=20, max=3000),
+    dict(key='xai_cases', group='Explainable AI (XAI)', label='Cells explained one by one (waterfall, LIME, counterfactual)',
+         type='int', default=6, min=1, max=12),
+    dict(key='xai_lime_samples', group='Explainable AI (XAI)', label='LIME perturbations per cell', type='int',
+         default=1000, min=200, max=10000),
+    dict(key='xai_confidence', group='Explainable AI (XAI)', label='Conformal confidence level (%)', type='float',
+         default=90.0, min=50, max=99.5),
+    dict(key='xai_group_corr', group='Explainable AI (XAI)', label='Group layers that are near-copies (|Spearman| at least)',
+         type='float', default=0.9, min=0, max=1,
+         help='Such layers (for example a distance and its exponential proximity) are explained as one, so credit is '
+              'not split arbitrarily between them. 0 or 1 = never group.'),
     # execution
     dict(key='workers', group='Execution', label='Parallel workers (0 = automatic)', type='int', default=0, min=0, max=32,
          help='0 uses the processor cores minus one (at most 8). Each worker runs one model search at a time.'),
@@ -230,7 +256,7 @@ PARAMETERS = [
 ]
 
 PRESETS = {
-    'Quick': dict(budget=24, population=8, repeats=1, inner_folds=2, n_autoencoders=4,
+    'Quick': dict(budget=24, population=8, repeats=1, inner_folds=2, n_autoencoders=4, xai_minutes=3, xai_samples=100,
                   help='A few minutes: checks the data and gives a first map.'),
     'Standard': dict(budget=60, population=12, repeats=1, inner_folds=3, n_autoencoders=8,
                      help='A sound model for most properties.'),

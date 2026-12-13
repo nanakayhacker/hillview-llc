@@ -373,6 +373,17 @@ def validation(pid, rid):
     return render_template('ap/validation.html', p=p, r=r, res=res, catalog=C(), page='validation')
 
 
+@bp.route('/p/<pid>/runs/<rid>/xai')
+def xai_page(pid, rid):
+    p = _proj(pid); r = _run(pid, rid)
+    if r['status'] != 'done':
+        flash('Explanations are available when the run has finished.', 'error'); return redirect(url_for('.run_page', pid=pid, rid=rid))
+    res = _results(pid, rid)
+    md = S().rdir(pid, rid) / 'outputs' / 'maps'
+    figs = {f.name for f in md.glob('xai_*.png')} if md.exists() else set()
+    return render_template('ap/xai.html', p=p, r=r, res=res, X=res.get('xai') or {}, figs=figs, page='xai')
+
+
 @bp.route('/p/<pid>/runs/<rid>/downloads')
 def downloads(pid, rid):
     p = _proj(pid); r = _run(pid, rid)
@@ -483,6 +494,28 @@ _FILE_DOC = {
     'terrain_domain.shp': 'Low, medium and high terrain polygons; the modelled ones are flagged',
     'structure_intersections.shp': 'Structure-structure and structure-contact intersection points',
     'projected_targets.csv': 'Low-terrain target results and the upslope cell each was re-assigned to',
+    'conformal_set.tif': 'Conformal prediction set per cell: 0 empty, 1 background only, 2 uncertain (both), 3 prospective only',
+    'conformal_p_prospective.tif': 'Conformal p-value of the prospective class (how the cell scores against known positives)',
+    'conformal_p_background.tif': 'Conformal p-value of the background class',
+    'grade_predicted.tif': 'Grade predicted by the regression model (target units)',
+    'grade_interval.tif': 'Conformal grade interval: lower, predicted, upper',
+    'grade_exceedance.tif': 'Conformal probability that the grade reaches the cutoff',
+    'xai_shap_points.shp': 'Explained cells: strongest SHAP driver and SHAP value of every unit (S01.. as in xai_players.csv)',
+    'xai_players.csv': 'Explanation units and the input layers each one holds (S01, S02 ... in the SHAP point layer)',
+    'xai_shap_importance.csv': 'Global SHAP importance and direction of every unit (classification)',
+    'xai_shap_values.csv': 'SHAP value of every unit for every explained cell (classification)',
+    'xai_cases_shap.csv': 'SHAP values of the cells explained one by one (classification)',
+    'xai_lime.csv': 'LIME conditions and weights of the explained cells (classification)',
+    'xai_counterfactuals.csv': 'Fewest-change counterfactuals and their analogue cells (classification)',
+    'xai_conformal_coverage.csv': 'Conformal coverage and set size by confidence level, checked on held-out folds',
+    'xai_grade_shap_importance.csv': 'Global SHAP importance of every unit (grade regression)',
+    'xai_grade_shap_values.csv': 'SHAP value of every unit for every explained cell (grade regression)',
+    'xai_grade_cases_shap.csv': 'SHAP values of the cells explained one by one (grade regression)',
+    'xai_grade_lime.csv': 'LIME conditions and weights (grade regression)',
+    'xai_grade_counterfactuals.csv': 'Counterfactuals across the grade cutoff (grade regression)',
+    'grade_model_leaderboard.csv': 'Grade regressors compared by spatial cross-validation',
+    'grade_conformal_coverage.csv': 'Conformal grade-interval coverage on held-out folds',
+    'xai_summary.json': 'Every explanation result in one file',
 }
 
 

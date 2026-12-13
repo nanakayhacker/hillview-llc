@@ -28,6 +28,7 @@ STAGES = [('stack', 'Build the layer stack', 6), ('sentinel', 'Blank-cell sentin
           ('data', 'Labels, pseudo-absences and spatial blocks', 2), ('features', 'Autoencoders', 4),
           ('cv', 'Nested spatial cross-validation', 58), ('select', 'Ensembles and model selection', 2),
           ('final', 'Final models on all data', 14), ('diagnostics', 'Validation diagnostics', 5),
+          ('xai', 'Explainable AI (SHAP, LIME, counterfactuals, conformal)', 6),
           ('outputs', 'GIS layers, maps and report', 5)]
 
 
@@ -266,7 +267,8 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
     expected = sum(int(params['budget']) * fik + 1 if c.startswith('opt:') else (fik + 1 if c.startswith('base:') else 0)
                    for c in need)
     with ThreadPoolExecutor(workers) as ex, Heartbeat(R, log, 'final models', len(need), expected) as hb:
-        futs = {ex.submit(CV.run_candidate, d, space, c, rows, final_params, seed + 7, allc, R.cancelled): c for c in need}
+        futs = {ex.submit(CV.run_candidate, d, space, c, rows, final_params, seed + 7, allc, R.cancelled,
+                          bool(params.get('xai', True))): c for c in need}
         for i, fu in enumerate(as_completed(futs)):
             c = futs[fu]; hb.done = i + 1
             try:
@@ -375,11 +377,26 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
     diag['sentinel'] = sent
     R.emit(1)
 
+    # ------------------------------------------------------------------ 9 explainable AI
+    R.start('xai')
+    xai_summary, xai_maps, xai_data = {}, {}, None
+    if params.get('xai', True):
+        from . import xai as X
+        try:
+            xai_summary, xai_maps, figd, explainers, players = X.run(d, final, winner, win_pct, res, folds, params, edges,
+                                                                     seed, R.cancelled, log)
+            xai_data = dict(fig=figd, explainers=explainers, players=players)
+        except Exception as e:                                   # explanations never stop a finished model
+            log(f'Explainable AI failed: {type(e).__name__}: {e}')
+            xai_summary = dict(tasks=[], error=f'{type(e).__name__}: {e}')
+    R.check()
+
     # ------------------------------------------------------------------ persist
     maps = dict(prospectivity=win_pct, prospect_class=cls.astype(float), score=np.asarray(W['scores'], float),
                 agreement_sd=agree_sd, cv_sd=cv_sd, novelty=nov_pct, extrapolation=extrap)
     if wofe_post is not None:
         maps['wofe_posterior'] = wofe_post
+    maps.update({k: np.asarray(v, float) for k, v in xai_maps.items()})
     cand_maps = {c: final[c]['pct'] for c in final}
     np.savez_compressed(work / 'final_maps.npz', **maps)
     np.savez_compressed(work / 'grid_index.npz', cells=d.cells, lab=d.lab, y=d.y)
@@ -402,13 +419,15 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
                    fold_metrics=[dict(cand=x['cand'], rep=x['rep'], fold=x['fold'], inner=x['inner'],
                                       algo=x['cfg']['algo'] if x['cfg'] else None,
                                       ncomp=x['cfg']['ncomp'] if x['cfg'] else None, **x['metrics']) for x in res],
-                   params=params, stage_times=R.times, xgboost_native=M.HAVE_XGB)
+                   params=params, stage_times=R.times, xgboost_native=M.HAVE_XGB, xai=xai_summary)
     (work / 'results.json').write_text(json.dumps(_jsonable(results), indent=1), encoding='utf-8')
 
     # ------------------------------------------------------------------ 9 outputs
     R.start('outputs')
     from .. import outputs
-    out = outputs.generate(run_dir, d, results, maps, cand_maps, params, log=log, progress=R.emit)
+    out = outputs.generate(run_dir, d, results, maps, cand_maps, params, log=log, progress=R.emit, xai=xai_data)
+    for c in final.values():                                       # release the fitted models
+        c.pop('model', None); c.pop('tabs', None)
     results['outputs'] = out
     (work / 'results.json').write_text(json.dumps(_jsonable(results), indent=1), encoding='utf-8')
     if params.get('write_report', True):

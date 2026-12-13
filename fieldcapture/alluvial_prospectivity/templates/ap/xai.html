@@ -1,0 +1,137 @@
+{% extends ap_base %}
+{% block title %}{{ p.name }}: explainability{% endblock %}
+{% block content %}
+{% include "ap/_head.html" %}
+{% macro fig(name, caption) %}{% if name in figs %}
+  <figure class="ap-fig"><a href="{{ url_for('.output_file', pid=p.id, rid=r.id, rel='maps/' ~ name, inline=1) }}" target="_blank">
+    <img src="{{ url_for('.output_file', pid=p.id, rid=r.id, rel='maps/' ~ name, inline=1) }}" alt="{{ caption }}" loading="lazy"
+         style="max-width:100%;border:1px solid #ddd;border-radius:4px"></a>
+    <figcaption class="muted ap-small">{{ caption }}</figcaption></figure>{% endif %}{% endmacro %}
+{% macro dir(v) %}{% if v is none or v != v %}categorical / mixed{% elif v >= 0.3 %}higher values raise it{% elif v <= -0.3 %}lower values raise it{% else %}mixed (non-monotonic){% endif %}{% endmacro %}
+{% macro cases_table(S, unit, names) %}
+  <div class="table-wrap"><table class="ap-compact">
+    <tr><th>Case</th><th>Easting, northing</th><th>Prediction ({{ unit }})</th><th>Top SHAP drivers</th><th>LIME conditions</th><th>Counterfactual (fewest changes)</th></tr>
+    {% for c in S.cases if c.shap %}
+      {% set ranked = c.shap|map('abs')|list %}
+      <tr><td>{{ c.case }}</td><td>{{ c.x|round|int }}, {{ c.y|round|int }}</td>
+        <td>{{ c.f|ap_num(3) }}{% if c['class'] %} ({{ c['class'] }}){% endif %}{% if c.measured is not none and c.measured is defined %}<br><span class="muted">measured {{ c.measured|ap_num(3) }}</span>{% endif %}</td>
+        <td class="ap-small">
+          {% set pairs = [] %}{% for j in range(c.shap|length) %}{% set _ = pairs.append((ranked[j], j)) %}{% endfor %}
+          {% for a, j in (pairs|sort(reverse=true))[:3] %}{{ names[j] }} <b class="{{ 'ap-up' if c.shap[j] > 0 else 'ap-down' }}">{{ '%+.3f'|format(c.shap[j]) }}</b><br>{% endfor %}</td>
+        <td class="ap-small">{% for x in (c.lime.rows if c.lime else [])[:3] %}{{ x.condition }} <b>{{ '%+.3f'|format(x.weight) }}</b><br>{% endfor %}
+          {% if c.lime %}<span class="muted">local R² {{ c.lime.r2|ap_num(2) }}</span>{% endif %}</td>
+        <td class="ap-small">{% set cf = c.counterfactual or {} %}
+          {% if cf.found %}{% set s = cf.found[0] %}{% for ch in s.changes %}{{ ch.before }} &rarr; {{ ch.after.split(' = ', 1)[-1] }}<br>{% endfor %}
+            <b>&rArr; {{ s.f_after|ap_num(3) }}{% if s.class_after %} ({{ s.class_after }}){% endif %}</b>
+            <br><span class="muted">analogue cell {{ s.analogue_x|round|int }}, {{ s.analogue_y|round|int }}{% if cf.found|length > 1 %}; {{ cf.found|length - 1 }} more option(s){% endif %}</span>
+          {% elif cf.closest %}<span class="muted">not reached in 5 changes; closest {{ cf.closest.f_after|ap_num(3) }}</span>{% else %}-{% endif %}</td></tr>
+    {% endfor %}
+  </table></div>
+{% endmacro %}
+<div class="ap-wide">
+<h1>{{ icon('search', size=28) }} Explainable AI</h1>
+
+{% if not X.tasks %}
+  <div class="card"><p>{% if X.error %}The explanations could not be computed for this run: {{ X.error }}{% else %}Explanations were not computed for this run
+    (switch on <i>Explain the selected model</i> under Parameters &rarr; Explainable AI and run again).{% endif %}</p></div>
+{% else %}
+<div class="card">
+  <div class="ap-kpis">
+    <div><span>Prediction type</span><b>{{ X.tasks|map('capitalize')|join(' + ') }}</b>
+      <em>{{ 'binary targets' if 'classification' in X.tasks }}{{ ' and measured grades' if 'regression' in X.tasks }}</em></div>
+    {% if X.classification %}<div><span>Explained model</span><b>{{ res.winner_label }}</b><em>output: prospectivity percentile</em></div>
+    <div><span>Most influential layer</span><b>{{ X.classification.importance[0].player }}</b><em>mean |SHAP| {{ X.classification.importance[0].mean_abs_shap|ap_num(3) }}</em></div>
+    <div><span>Conformal sets ({{ (X.classification.conformal.confidence * 100)|round|int }}%)</span><b>{{ X.classification.conformal.set_area_pct['Prospective only']|ap_num(1) }}% prospective</b>
+      <em>{{ X.classification.conformal.set_area_pct['Uncertain (both)']|ap_num(1) }}% uncertain</em></div>{% endif %}
+    {% if X.regression %}<div><span>Grade model</span><b>{{ X.regression.model }}</b><em>spatial-CV R² {{ X.regression.leaderboard[0].r2|ap_num(3) }}</em></div>{% endif %}
+  </div>
+  <p class="ap-small muted">The target data decides the prediction type: positive / background target cells make the prospectivity model a
+    <b>classification</b>; when the target layers also carry measured values (pits, geochemistry, target rasters) a grade <b>regression</b> is
+    modelled and explained too. {{ X.regression_note or '' }}
+    Explanations are given in terms of the input layers: autoencoder and weights-of-evidence features are re-derived from the perturbed
+    layers, the lithology one-hot layers are one unit, and layers that are near-copies of each other are explained together.</p>
+  <table class="ap-compact ap-small">
+    <tr><th>Method</th><th>What it shows</th></tr>
+    <tr><td><b>SHAP</b></td><td>The fair share of each layer in moving a cell from the property average (base value) to its prediction; contributions add up exactly to the prediction.</td></tr>
+    <tr><td><b>LIME</b></td><td>A simple local model of one cell: readable conditions ("dist_structure &le; 120") and how much each pushes the prediction up or down.</td></tr>
+    <tr><td><b>Counterfactuals</b></td><td>The fewest layer changes that would move a cell across a class edge (or a grade across the cutoff), copied from a real analogue cell.</td></tr>
+    <tr><td><b>Conformal prediction</b></td><td>Calibrated confidence: a prediction set (prospective / background / uncertain) for every cell, or a grade interval, with coverage checked on held-out spatial folds.</td></tr>
+  </table>
+</div>
+
+{% if X.classification %}{% set C = X.classification %}
+<div class="card">
+  <h3>Classification: how the layers drive {{ res.winner_label }}</h3>
+  <p class="ap-small">Base value (property average) {{ C.base_value|ap_num(3) }}; {{ C.global_cells }} cells explained for the global picture with
+    {{ C.coalitions }} coalitions each ({{ 'exact Shapley values' if C.exact else 'kernel-weighted sample' }}), against {{ C.background_cells }} background cells.
+    The rebuilt predictor reproduces the map to within {{ '%.1e'|format(C.fidelity_max_diff) }}.
+    {% if C.members|length > 1 %}The ensemble's {{ C.members|length }} members are explained from the same cells.{% endif %}</p>
+  <div class="grid-2">
+    <div class="table-wrap"><table class="ap-compact"><tr><th>#</th><th>Layer / unit</th><th>Mean |SHAP|</th><th>Direction</th></tr>
+      {% for x in C.importance[:20] %}<tr><td>{{ loop.index }}</td><td title="{{ x.layers }}">{{ x.player }}</td><td>{{ x.mean_abs_shap|ap_num(4) }}</td><td class="ap-small">{{ dir(x.direction) }}</td></tr>{% endfor %}
+    </table></div>
+    <div>{{ fig('xai_shap_importance.png', 'Global SHAP importance; colour = direction of the effect.') }}</div>
+  </div>
+  {{ fig('xai_shap_beeswarm.png', 'SHAP summary: each dot is a cell; position = effect on the percentile, colour = layer value.') }}
+  {{ fig('xai_shap_dependence.png', 'SHAP dependence: how the effect of each important layer changes with its value.') }}
+  <div class="grid-2">{{ fig('xai_shap_map.png', 'The layer that drives each explained cell most.') }}
+    {{ fig('xai_ensemble_members.png', 'How each ensemble member uses the layers.') }}</div>
+</div>
+<div class="card">
+  <h3>Cells explained one by one</h3>
+  {{ cases_table(C, 'percentile', X.players|map(attribute='player')|list) }}
+  {{ fig('xai_shap_waterfalls.png', 'SHAP waterfalls.') }}
+  <div class="grid-2">{{ fig('xai_shap_decision.png', 'SHAP decision plot.') }}{{ fig('xai_lime.png', 'LIME local explanations.') }}</div>
+  {{ fig('xai_counterfactuals.png', 'Counterfactuals.') }}
+</div>
+<div class="card">
+  {% set cf = C.conformal %}
+  <h3>Conformal prediction ({{ (cf.confidence * 100)|round|int }}% confidence)</h3>
+  <p class="ap-small">Mondrian cross-conformal prediction calibrated on the out-of-fold percentiles of {{ cf.calibration_positive }} positive and
+    {{ cf.calibration_background }} background cells. "Prospective only": the cell scores like known positives and unlike the background;
+    "uncertain": like both; "background only": like the background. Background includes pseudo-absences, so it means
+    "like random ground away from the samples", not proven barren ground.</p>
+  <div class="grid-2">
+    <table class="ap-compact"><tr><th>Prediction set</th><th>% of the property</th></tr>
+      {% for k, v in cf.set_area_pct.items() %}<tr><td>{{ k }}</td><td>{{ v|ap_num(1) }}</td></tr>{% endfor %}</table>
+    <table class="ap-compact"><tr><th>Nominal</th><th>Coverage: positives</th><th>Coverage: background</th><th>Mean set size</th></tr>
+      {% for x in cf.coverage %}<tr><td>{{ (x.confidence * 100)|round|int }}%</td><td>{{ x.coverage_positive|ap_num(3) }}</td><td>{{ x.coverage_background|ap_num(3) }}</td><td>{{ x.mean_set_size|ap_num(2) }}</td></tr>{% endfor %}</table>
+  </div>
+  {{ fig('xai_conformal.png', 'Coverage on held-out spatial folds, set efficiency, and the sets inside each prospectivity class.') }}
+  {{ fig('xai_conformal_map.png', 'Conformal prediction sets and the p-value of the prospective class (also on the Map tab).') }}
+</div>
+{% endif %}
+
+{% if X.regression %}{% set G = X.regression %}
+<div class="card">
+  <h3>Regression: predicted {{ G.unit }}</h3>
+  <p class="ap-small">{{ G.cells }} cells with a measured {{ G.unit }} (median {{ G.measured.median|ap_num(3) }}, maximum {{ G.measured.max|ap_num(3) }}).
+    {% if G.transform != 'none' %}Modelled as log(1 + value) because the values are skewed. {% endif %}
+    Regressors compared by {{ G.folds }}-fold spatial cross-validation; the best is <b>{{ G.model }}</b>. Conformal intervals at {{ (G.confidence * 100)|round|int }}%{% if G.cutoff is not none %},
+    exceedance probability for the cutoff {{ G.cutoff }}{% endif %}.</p>
+  <div class="grid-2">
+    <table class="ap-compact"><tr><th>Model</th><th>R²</th><th>RMSE</th><th>Spearman</th><th>RMSE ({{ G.unit }})</th></tr>
+      {% for b in G.leaderboard %}<tr class="{{ 'ap-win' if b.model == G.model }}"><td>{{ b.model }}</td><td>{{ b.r2|ap_num(3) }}</td><td>{{ b.rmse|ap_num(3) }}</td><td>{{ b.spearman|ap_num(3) }}</td><td>{{ b.rmse_units|ap_num(3) }}</td></tr>{% endfor %}</table>
+    <table class="ap-compact"><tr><th>#</th><th>Layer / unit</th><th>Mean |SHAP| ({{ G.unit }})</th><th>Direction</th></tr>
+      {% for x in G.importance[:15] %}<tr><td>{{ loop.index }}</td><td>{{ x.player }}</td><td>{{ x.mean_abs_shap|ap_num(4) }}</td><td class="ap-small">{{ dir(x.direction) }}</td></tr>{% endfor %}</table>
+  </div>
+  {{ fig('xai_grade_model.png', 'Model selection, held-out predictions and conformal coverage.') }}
+  {{ fig('xai_grade_maps.png', 'Predicted grade, conformal interval and exceedance probability.') }}
+  <div class="grid-2">{{ fig('xai_grade_shap_importance.png', 'Grade SHAP importance.') }}{{ fig('xai_grade_shap_beeswarm.png', 'Grade SHAP summary.') }}</div>
+  {{ fig('xai_grade_shap_dependence.png', 'Grade SHAP dependence.') }}
+  <h3>Cells explained one by one</h3>
+  {{ cases_table(G, G.unit, X.players|map(attribute='player')|list) }}
+  {{ fig('xai_grade_shap_waterfalls.png', 'Grade SHAP waterfalls.') }}
+  <div class="grid-2">{{ fig('xai_grade_shap_decision.png', 'Grade SHAP decision plot.') }}{{ fig('xai_grade_lime.png', 'Grade LIME.') }}</div>
+  {{ fig('xai_grade_counterfactuals.png', 'Grade counterfactuals.') }}
+</div>
+{% endif %}
+
+{% if X.players %}
+<div class="card table-wrap"><h3>Explanation units</h3>
+  <table class="ap-compact"><tr><th>Unit</th><th>Kind</th><th>Input layers</th></tr>
+    {% for x in X.players %}<tr><td>{{ x.player }}</td><td>{{ x.kind }}</td><td class="ap-small">{{ x.layers }}</td></tr>{% endfor %}</table></div>
+{% endif %}
+{% endif %}
+</div>
+{% endblock %}

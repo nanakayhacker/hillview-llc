@@ -91,6 +91,29 @@
     novelty and extrapolation layers.</li>
 </ul></div>
 
+<div class="card" id="xai"><h2>Explainable AI</h2>
+<p>After the model is chosen, the run explains how every input layer drives it (tab 6 Explainability, report section 6).
+  The target data decides the prediction type: positive / background target cells make the prospectivity model a
+  <b>classification</b> (explained output: the prospectivity percentile on the map); when the target layers also carry
+  measured values (pit and geochemistry results, target rasters) a grade <b>regression</b> is chosen by spatial
+  cross-validation among random forest, extra trees, gradient boosting, ridge, k-nearest neighbours and SVR, and explained too.</p>
+<ul class="ap-small">
+  <li><b>SHAP</b> (Kernel SHAP): each layer's fair share in moving a cell from the property average to its prediction; exact
+    Shapley values when there are few layers, a kernel-weighted paired sample otherwise; contributions always add up exactly.
+    Plots: global importance with direction, beeswarm summary, dependence, waterfalls, decision plot and a map of the strongest
+    driver. Ensembles: every member is explained from the same cells.</li>
+  <li><b>LIME</b>: a local weighted ridge model on "same quartile as this cell" conditions, with its local R&sup2;.</li>
+  <li><b>Counterfactuals</b>: the fewest layer changes that move a cell across a class edge (or a grade across the cutoff),
+    copied from a real analogue cell, so every suggestion is a combination the property contains.</li>
+  <li><b>Conformal prediction</b>: Mondrian cross-conformal p-values and prediction sets (prospective / background / uncertain /
+    empty) for every cell, calibrated on the out-of-fold scores; grade intervals and the probability of reaching the cutoff for the
+    regression. Coverage is checked fold by fold.</li>
+  <li><b>Explanation units</b>: always the input layers. Autoencoder features are re-encoded and WofE features re-looked-up from the
+    perturbed layers; the lithology one-hot layers are one unit; layers that are near-copies (|Spearman| &ge; the grouping threshold) are one unit.</li>
+  <li><b>Priority targets</b> get their top three SHAP drivers (DRIVER1-3, SHAP1-3) at their peak cell.</li>
+  <li><b>Time</b>: SHAP is fitted to the time limit from the measured cost of the selected model; slow models explain fewer cells.</li>
+</ul></div>
+
 <div class="card table-wrap" id="outputs"><h2>Output layers</h2>
 <table class="ap-compact"><tr><th>Layer</th><th>Format</th><th>Content</th></tr>
 <tr><td>prospectivity_stack.tif</td><td>Raster, multi-band GeoTIFF</td><td>prospectivity (percentile 0-1), prospect_class, score, agreement_sd, cv_sd, novelty, extrapolation, wofe_posterior</td></tr>

@@ -94,6 +94,8 @@ def load(work: Path, params: dict, log=print) -> ModelData:
     d.y = np.r_[np.ones(len(pos)), np.zeros(len(neg) + len(pa))].astype(int)
     d.kind = np.array(['positive'] * len(pos) + ['negative'] * len(neg) + ['pseudo'] * len(pa))
     d.target_src = T[1].ravel()[d.cells] if len(T) > 1 else np.zeros(N)
+    g_ = T[2].ravel()[d.cells] if len(T) > 2 else np.full(N, np.nan)          # measured value (grade) per cell
+    d.grade = np.where((g_ != fill) & np.isfinite(g_), g_, np.nan)
     d.n_pos, d.n_neg, d.n_pseudo = len(pos), len(neg), len(pa)
     d.pseudo_rule = dict(requested=n_pa, local=int(n_loc), far=int(n_far), min_m=dmin, local_max_m=dloc)
 
