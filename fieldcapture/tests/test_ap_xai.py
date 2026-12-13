@@ -3,6 +3,7 @@ against the map for every algorithm and input set, LIME, counterfactuals, Mondri
 regression and its conformal intervals."""
 import itertools
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -226,3 +227,12 @@ def test_parameters_exist_in_both_modules():
         assert p['xai'] is True and p['xai_task'] == 'auto' and p['xai_minutes'] == 10
         assert catalog.coerce_params(dict(xai_task='regression', xai_confidence='95'), mode=mode)['xai_confidence'] == 95
         assert catalog.coerce_params(dict(xai_task='nonsense'), mode=mode)['xai_task'] == 'auto'
+
+
+def test_module_templates_only_use_icons_the_real_app_defines():
+    # the module's own tests run on a bare Flask host whose icon() accepts any name; the FieldCapture app does not
+    import re
+    from webapp.icons import ICON_NAMES
+    root = Path(__file__).resolve().parents[1] / 'alluvial_prospectivity' / 'templates'
+    used = {m for p in root.rglob('*.html') for m in re.findall(r"icon\(\s*['\"]([\w-]+)['\"]", p.read_text('utf-8'))}
+    assert used and not used - ICON_NAMES, sorted(used - ICON_NAMES)
