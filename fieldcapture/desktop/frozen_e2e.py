@@ -286,10 +286,14 @@ def check_sourcetrap(c: Client, synthetic: Path):
         code, _, _ = c.req(f'{ST}/p/{pid}/upload/{role}/{slot}', files={'file': synthetic / f})
         assert code in (200, 302), (f, code)
     data = c.req(f'{ST}/p/{pid}/data')[2].decode('utf-8', 'replace')
-    lids = re.findall(r'/p/' + pid + r'/layer/([0-9a-f]+)/settings', data)
-    assert len(lids) >= 2, lids
-    # every sample layer's data type is chosen on the data page: the first is stream sediment, the second soil
-    for lid, dt in zip(lids[-2:], ('Stream sediment', 'Soil')):
+    # every sample layer's data type is chosen on the data page; find each layer's settings form by its name
+    # (other slots, such as known occurrences, have settings forms too)
+    lids = []
+    for name in ('stream_sediments', 'soils'):
+        m = re.search(re.escape(name) + r'(?:(?!/layer/).)*?/p/' + pid + r'/layer/([0-9a-f]+)/settings', data, re.S)
+        assert m, f'no settings form for {name}'
+        lids.append(m.group(1))
+    for lid, dt in zip(lids, ('Stream sediment', 'Soil')):
         c.req(f'{ST}/p/{pid}/layer/{lid}/settings', data=dict(value_attr='Au_ppb', data_type=dt, detection_limit='0',
                                                                cutoff='0', flatness_attr=''))
     assert c.json(f'{ST}/p/{pid}/check.json')['ready']
@@ -324,7 +328,7 @@ def check_sourcetrap(c: Client, synthetic: Path):
                  'vectors/hybrid_tiles.prj', 'vectors/hybrid_tiles.cpg', 'vectors/hybrid_blocks.shp', 'tables/hybrid_cv.csv',
                  'vectors/hybrid_subzones.shp', 'rasters/aggregator.tif', 'rasters/agg_class.tif', 'rasters/agg_confidence.tif',
                  'vectors/agg_tiles.shp', 'vectors/agg_tiles.prj', 'vectors/agg_zones.shp', 'maps/st_agg_map.png',
-                 'maps/st_agg_analytics.png', 'tables/agg_limits_search.csv'):
+                 'maps/st_agg_analytics.png', 'tables/agg_zones.csv'):
         assert need in names, need
     zf = zipfile.ZipFile(__import__('io').BytesIO(z))
     prj = zf.read([n for n in names if n.endswith('hybrid_tiles.prj')][0]).decode('ascii', 'replace')
