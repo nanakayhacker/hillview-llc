@@ -9,6 +9,8 @@ outputs/vectors   hybrid_tiles.shp  square tiles (cells aggregated so the file s
                                     class, WofE, Bel, Dis, Unc, Pls, prior and unmixing P per tile
                   hybrid_blocks.shp the analysis blocks with their held-out correlation, strength, associative factor
                                     and a one-line interpretation
+                  hybrid_subzones.shp the subzones of the final model (uniform blocks or adaptive quadtree leaves):
+                                    depth, size, samples, mean / max score, share of high classes
 outputs/tables    hybrid_cv.csv, hybrid_folds.csv, hybrid_evidence_weights.csv, hybrid_blocks.csv,
                   hybrid_block_factors.csv, hybrid_convergence.csv
 outputs/maps      st_hybrid_map.png, st_hybrid_components.png, st_hybrid_cv.png, st_hybrid_blocks.png, st_hybrid_weights.png
@@ -71,6 +73,11 @@ def write(dirs, T, maps, res, LR, log=print):
     if blocks is not None:
         _shp(blocks, V / 'hybrid_blocks.shp', log)
         vec['hybrid_blocks'] = blocks
+    subz = _subzone_gdf(T, H, maps, crs)
+    if subz is not None:
+        _shp(subz, V / 'hybrid_subzones.shp', log)
+        vec['hybrid_subzones'] = subz
+        _csv(Tb / 'hybrid_subzones.csv', subz.drop(columns='geometry').to_dict('records'))
     _tables(Tb, H)
     figs = {}
     try:
@@ -133,6 +140,43 @@ def _tiles(T, maps, params):
     blk = agg(maps['hybrid_block'], 'max')
     d['BLOCK'] = np.nan_to_num(blk[keep], nan=-1).astype(int)
     return gpd.GeoDataFrame(d, geometry=shapely.box(x0, y0, x1, y1), crs=f'EPSG:{T.grid.epsg}'), f
+
+
+def _subzone_gdf(T, H, maps, crs):
+    """The subzones of the final model (uniform blocks or adaptive quadtree leaves) with their sample count, depth in
+    the hierarchy and summary of the hybrid score inside: one polygon per subzone for GIS."""
+    import geopandas as gpd
+    import shapely
+    subs = (H.get('final') or {}).get('subzones') or []
+    role, kind = 'model', str(H['final'].get('block_kind', 'uniform'))
+    BA = H.get('blocks_analysis') or {}
+    if len(subs) <= 1 and len(BA.get('subzones') or []) > 1:
+        subs, role, kind = BA['subzones'], 'analysis', str(BA.get('kind', 'uniform'))
+    if not subs:
+        return None
+    rho = {}
+    for r in BA.get('rows') or []:
+        if r.get('rho') is not None:
+            rho.setdefault(r['label'], []).append((r['rho'], r['n']))
+    sc = np.asarray(maps['hybrid_score'], float).reshape(T.H, T.W)
+    cl = np.asarray(maps['hybrid_class'], float).reshape(T.H, T.W)
+    recs, geoms = [], []
+    for z in subs:
+        x0, y0, x1, y1 = z['bounds']
+        c0 = int(round((x0 - T.grid.x0) / T.cell)); c1 = int(round((x1 - T.grid.x0) / T.cell))
+        r0 = int(round((T.grid.y1 - y1) / T.cell)); r1 = int(round((T.grid.y1 - y0) / T.cell))
+        a = sc[r0:r1, c0:c1]; k = cl[r0:r1, c0:c1]; ok = np.isfinite(a)
+        n = int(ok.sum())
+        recs.append(dict(SUBZONE=z['label'], ID=int(z['id']), DEPTH=z['depth'], SIDE_M=z['side_m'], SAMPLES=z['samples'],
+                         CELLS=n, AREA_HA=round(n * T.cell ** 2 / 1e4, 2),
+                         SCORE_MEAN=round(float(a[ok].mean()), 4) if n else None,
+                         SCORE_MAX=round(float(a[ok].max()), 4) if n else None,
+                         HIGH_PCT=round(100 * float((k[ok] >= 4).mean()), 2) if n else None,
+                         RHO_OOF=(round(sum(a_ * w_ for a_, w_ in rho[z['label']]) / max(sum(w_ for _, w_ in rho[z['label']]), 1), 3)
+                                  if z['label'] in rho else None),
+                         KIND=kind, ROLE=role))
+        geoms.append(shapely.box(x0, y0, x1, y1))
+    return gpd.GeoDataFrame(recs, geometry=geoms, crs=crs)
 
 
 def _block_gdf(H, crs):
@@ -243,12 +287,19 @@ def _figures(M, T, maps, res, LR):
 
     def blocks(ax, legend):
         f = H['final']
-        if f['blocks'] > 1:
-            s = f['block_side_m']
-            for k in range(1, f['blocks'] + 1):
-                ax.axvline(T.grid.x0 + k * s, color='#08306b', lw=.8, ls='--', zorder=3)
-                ax.axhline(T.grid.y1 - k * s, color='#08306b', lw=.8, ls='--', zorder=3)
-            legend.append(Line2D([], [], color='#08306b', lw=.8, ls='--', label=f'model blocks ({s / 1000:.1f} km)'))
+        subs = f.get('subzones') or []
+        if len(subs) > 1:
+            from matplotlib.patches import Rectangle
+            for z_ in subs:
+                x0, y0, x1, y1 = z_['bounds']
+                ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, fill=False, ec='#08306b', lw=.8, ls='--', zorder=3))
+                if len(subs) <= 40:
+                    ax.text(x0 + .03 * (x1 - x0), y1 - .03 * (y1 - y0), z_['label'], fontsize=5.5, color='#08306b',
+                            va='top', ha='left', zorder=4)
+            sm = min(z_['side_m'] for z_ in subs)
+            legend.append(Line2D([], [], color='#08306b', lw=.8, ls='--',
+                                 label=(f'model subzones ({len(subs)}, smallest {sm / 1000:.2f} km)' if f.get('block_kind') == 'adaptive'
+                                        else f'model blocks ({sm / 1000:.1f} km)')))
         z = maps['zones'].reshape(T.H, T.W)
         if (z > 0).any():
             ax.contour((z > 0).astype(float), levels=[.5], colors='#00ffff', linewidths=1.0, extent=ext, origin='upper', zorder=3)

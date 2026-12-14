@@ -54,6 +54,20 @@ def _find_datasets(folder: Path):
     return vec, ras
 
 
+def field_types(path, layer=None, fields=None, limit=60):
+    """Detected kind of every attribute (numeric, integer, ordinal, categorical, multi-categorical) with its classes:
+    shown on the Data page so a label column (e.g. 'Au', 'Au, Cu') is read as labels, not as failed numbers."""
+    import pyogrio
+    from .engine.attrtypes import describe, profile
+    df = pyogrio.read_dataframe(path, layer=layer, read_geometry=False, columns=(fields or None) and list(fields)[:limit])
+    out = {}
+    for c in list(df.columns)[:limit]:
+        p = profile(df[c].values, max_classes=20)
+        out[str(c)] = dict(kind=p['kind'], text=describe(p), classes=p.get('classes', [])[:20],
+                           suggested=p.get('suggested', []), order=p.get('order', []))
+    return out
+
+
 def inspect_vector(path: Path, layer: str | None = None) -> dict:
     import pyogrio
     info = pyogrio.read_info(path, layer=layer)
@@ -65,6 +79,10 @@ def inspect_vector(path: Path, layer: str | None = None) -> dict:
                n_features=int(info.get('features', -1)), fields=fields,
                numeric_fields=[f for f, t in zip(fields, dtypes) if t.startswith(('int', 'float', 'uint'))],
                bounds=[float(x) for x in info.get('total_bounds', [np.nan] * 4)])
+    try:
+        out['field_types'] = field_types(path, layer, fields)
+    except Exception:  # noqa: BLE001 -- a profile is a convenience for the Data page
+        out['field_types'] = {}
     if layer is None:
         try:
             out['layers'] = [l[0] for l in pyogrio.list_layers(path)]
@@ -263,6 +281,14 @@ def check_project(proj: dict) -> dict:
                 errors.append(f'{l["name"]}: set "{a["label"]}".')
             if a['type'] == 'field' and v and v not in l['info'].get('fields', []):
                 errors.append(f'{l["name"]}: attribute {v!r} is not in the layer.')
+            elif (a['type'] == 'field' and v and a['key'] in ('value_attr', 'elev_attr') and l['slot'] != 'zones'
+                  and l['role'] == 'target' and l['slot'] in ('pits', 'geochem')
+                  and (l['info'].get('field_types') or {}).get(v, {}).get('kind') in ('categorical', 'multi-categorical', 'ordinal')):
+                ft = l['info']['field_types'][v]
+                pc = l['settings'].get('positive_classes') or '; '.join(ft.get('suggested') or [])
+                warnings.append(f'{l["name"]}: attribute {v!r} is {ft["text"]}. Positive records: '
+                                f'{"labels " + pc if ft["kind"] != "ordinal" else "classes from " + (pc or "the second lowest")}'
+                                f' (change "Positive classes" to choose others).')
             elif (a['type'] == 'field' and v and a['key'] in ('value_attr', 'elev_attr') and l['slot'] != 'zones'
                   and l['info'].get('numeric_fields') is not None and v not in l['info']['numeric_fields']):
                 warnings.append(f'{l["name"]}: attribute {v!r} is stored as text. Entries such as "<0.005" are read as '

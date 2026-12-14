@@ -282,7 +282,7 @@ def check_sourcetrap(c: Client, synthetic: Path):
     for role, slot, f in [('input', 'boundary', 'boundary.geojson'), ('input', 'geology', 'geology.gpkg'),
                           ('input', 'dem', 'dem.tif'), ('input', 'structures', 'faults.gpkg'),
                           ('target', 'samples', 'stream_sediments.gpkg'), ('target', 'samples', 'soils.gpkg'),
-                          ('target', 'occurrences', 'occurrences.gpkg')]:
+                          ('target', 'occurrences', 'occurrences.gpkg'), ('input', 'hr_result', 'hr_prospectivity.tif')]:
         code, _, _ = c.req(f'{ST}/p/{pid}/upload/{role}/{slot}', files={'file': synthetic / f})
         assert code in (200, 302), (f, code)
     data = c.req(f'{ST}/p/{pid}/data')[2].decode('utf-8', 'replace')
@@ -321,7 +321,10 @@ def check_sourcetrap(c: Client, synthetic: Path):
                  'report/source_pathway_trap_report.pdf', 'report/source_pathway_trap_report.docx',
                  'rasters/hybrid_prospectivity.tif', 'rasters/hybrid_class.tif', 'maps/st_hybrid_map.png',
                  'vectors/hybrid_tiles.shp', 'vectors/hybrid_tiles.shx', 'vectors/hybrid_tiles.dbf',
-                 'vectors/hybrid_tiles.prj', 'vectors/hybrid_tiles.cpg', 'vectors/hybrid_blocks.shp', 'tables/hybrid_cv.csv'):
+                 'vectors/hybrid_tiles.prj', 'vectors/hybrid_tiles.cpg', 'vectors/hybrid_blocks.shp', 'tables/hybrid_cv.csv',
+                 'vectors/hybrid_subzones.shp', 'rasters/aggregator.tif', 'rasters/agg_class.tif', 'rasters/agg_confidence.tif',
+                 'vectors/agg_tiles.shp', 'vectors/agg_tiles.prj', 'vectors/agg_zones.shp', 'maps/st_agg_map.png',
+                 'maps/st_agg_analytics.png', 'tables/agg_limits_search.csv'):
         assert need in names, need
     zf = zipfile.ZipFile(__import__('io').BytesIO(z))
     prj = zf.read([n for n in names if n.endswith('hybrid_tiles.prj')][0]).decode('ascii', 'replace')
@@ -331,8 +334,27 @@ def check_sourcetrap(c: Client, synthetic: Path):
     print('hybrid OK:', json.dumps(dict(score=h['cv']['hybrid']['pooled'], unmixing=h['cv']['data']['pooled'],
                                         idw=h['cv']['idw']['pooled'], verdict=h['verdict'], optimiser=h['final']['optimiser'],
                                         blocks=h['final']['blocks'])))
+    a = res.get('aggregator') or {}
+    assert a.get('class_area'), f'aggregator missing: {a.get("skipped")}'
+    print('aggregator OK:', json.dumps(dict(limits=a['limits']['medium'], class_area=a['class_area'],
+                                            occurrences=a['occurrences'], concordant=a['occ_concordant'],
+                                            halo_m=a['halo'].get('width'))))
     print('source-trap run OK:', json.dumps([dict(layer=L['name'], model=L['chosen'], rmse=round(L['cv']['rmse_log10'], 3),
                                                    idw=round(L['idw']['rmse_log10'], 3)) for L in res['layers']]))
+
+
+def _hr_standin(folder: Path):
+    """A hard-rock percentile map for the Boolean aggregator check: elevation turned into percentiles (a stand-in;
+    the check is that the aggregator runs and writes its files in the frozen app, not its accuracy)."""
+    import numpy as np
+    import rasterio
+    from scipy.stats import rankdata
+    with rasterio.open(folder / 'dem.tif') as d:
+        prof = d.profile; z = d.read(1).astype(float)
+    pct = ((rankdata(z.ravel()) - 0.5) / z.size).reshape(z.shape).astype('float32')
+    prof.update(dtype='float32', nodata=-9999)
+    with rasterio.open(folder / 'hr_prospectivity.tif', 'w', **prof) as o:
+        o.write(pct, 1)
 
 
 def main():
@@ -343,6 +365,7 @@ def main():
     synthetic_hr = make_hardrock(work / 'synthetic_hardrock')
     from tests.st_synthetic import make as make_st
     synthetic_st = make_st(work / 'synthetic_sourcetrap')['folder']
+    _hr_standin(synthetic_st)
     deep_parent = _deep_dir(Path(os.environ.get('RUNNER_TEMP', work)) / 'deep')
     deep_parent.mkdir(parents=True, exist_ok=True)
     deep = deep_parent / 'FieldCapture'

@@ -127,6 +127,7 @@ def init_app(app, data_dir: str | Path | None = None, inject_nav: bool = True, m
         store = Store(folder, mode)
         store.mark_interrupted()
         app.extensions[key] = dict(store=store, jobs=JobManager(store, max_parallel_runs), root=folder, mode=mode)
+        app.extensions[key]['jobs'].registry = app.extensions
     app.register_blueprint(bp, url_prefix=URL_PREFIX)
     app.register_blueprint(bp, name='hr', url_prefix=HR_URL_PREFIX)
     app.register_blueprint(bp, name='st', url_prefix=ST_URL_PREFIX)

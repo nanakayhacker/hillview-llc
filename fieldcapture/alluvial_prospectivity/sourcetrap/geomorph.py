@@ -182,8 +182,9 @@ def build(layers, params, epsg, pdir, work, sample_xy, log=print) -> Terrain:
     T.aoi_geom = aoi
 
     # ------------------------------------------------------------------ geology and the plausibility prior
-    T.prior, T.prior_source, T.prior_known, T.evidence = _prior(layers, params, epsg, pdir, work, grid, dem, hand.reshape(H, W),
-                                                    stream.reshape(H, W), domain, notes, log, P, inp)
+    T.prior, T.prior_source, T.prior_known, T.evidence, T.geo = _prior(layers, params, epsg, pdir, work, grid, dem,
+                                                                        hand.reshape(H, W), stream.reshape(H, W), domain,
+                                                                        notes, log, P, inp)
     names = list(T.idx)
     _write_tif(work / 'geomorph.tif', grid, [np.where(np.isfinite(T.idx[k]), T.idx[k], -9999).reshape(H, W) for k in names],
                names, -9999)
@@ -232,11 +233,16 @@ def _prior(layers, params, epsg, pdir, work, grid, dem, hand, stream, domain, no
                               dist_contact, contact_lines, st, np.zeros((H, W)), np.zeros((H, W)), work, epsg, notes, log)
     score = feat['hardrock_score']
     evidence = classed_evidence(feat, ev, evl, geol, gcode, domain, params)
+    # kept for the Boolean aggregator: lithology, contacts (with their type) and structural distances
+    geo = dict(geol=geol.ravel().astype(np.int16), gcode=gcode,
+               dist_contact=None if dist_contact is None else dist_contact.ravel().astype(np.float32),
+               contact_lines=[dict(contact=c['contact'], geometry=c['geometry']) for c in contact_lines],
+               dist_structure=None if feat.get('dist_structure') is None else np.asarray(feat['dist_structure']).ravel().astype(np.float32))
     del feat
     if raster is not None:
         log(f'Plausibility prior: the supplied favourability raster covers {100 * raster[2].mean():.0f}% of the grid '
             f'(elsewhere neutral, 0.5).')
-        return raster + (evidence,)
+        return raster + (evidence, geo)
     known = domain & ((geol > 0) if gcode else np.ones((H, W), bool))
     pr = np.full((H, W), 0.5); pr[known] = _rank(score, known)[known]
     parts = (['structures'] if st is not None else []) + (['contacts and lithological complexity'] if gcode else []) + ['terrain']
@@ -244,7 +250,7 @@ def _prior(layers, params, epsg, pdir, work, grid, dem, hand, stream, domain, no
         f'components); {100 * known.mean():.0f}% of the grid has geology (elsewhere neutral, 0.5).')
     T_geol = geol
     np.save(work / 'geology_code.npy', T_geol)
-    return pr.ravel(), 'knowledge-driven hard-rock score (' + ', '.join(parts) + ')', known.ravel(), evidence
+    return pr.ravel(), 'knowledge-driven hard-rock score (' + ', '.join(parts) + ')', known.ravel(), evidence, geo
 
 
 def _quantile_classes(a, domain, k, unit='m', nd=0):

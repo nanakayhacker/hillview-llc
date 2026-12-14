@@ -43,6 +43,7 @@ def test_text_entries_in_the_value_column_are_skipped_not_fatal(tmp_path):
 def test_a_column_without_numbers_gives_a_clear_message(tmp_path):
     l = _geochem(tmp_path, ['1', '2', '3'])
     l['settings']['value_attr'] = 'Element'
+    l['settings']['value_type'] = 'numeric'            # forced numeric: auto would read the labels (see test_target_types)
     grid = Grid(500000.0, 800000.0, 10, 10, 100.0, 32621)
     with pytest.raises(StackError, match=r'"Element" holds no numeric values.*Au_ppb'):
         build_target([l], grid, np.ones((10, 10), bool), tmp_path, 32621, 9999.0)

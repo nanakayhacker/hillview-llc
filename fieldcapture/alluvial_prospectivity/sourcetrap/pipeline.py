@@ -16,8 +16,9 @@ STAGES = [('read', 'Read the gold evidence samples', 2),
           ('unmix', 'Unmixing: forward models, variants and cross-validation', 30),
           ('uncert', 'Uncertainty: bootstrap, resolution and recovery tests', 16),
           ('trace', 'Source zones, pathways, placer traps and follow-up sites', 8),
-          ('hybrid', 'Hybrid: weights of evidence, belief functions, metaheuristics, block analysis', 20),
-          ('outputs', 'GIS outputs, figures and reports', 12)]
+          ('hybrid', 'Hybrid: weights of evidence, belief functions, metaheuristics, subzone analysis', 19),
+          ('aggregate', 'Boolean aggregator: hard-rock x tracing, contact haloes, confidence', 4),
+          ('outputs', 'GIS outputs, figures and reports', 9)]
 STAGES_LABEL = [(k, l) for k, l, _ in STAGES]
 
 
@@ -163,16 +164,30 @@ def uncertainty(R, params, seed, log, cancel, progress):
     return R
 
 
+def filter_labels(g, l):
+    """Keep the features whose label attribute carries a chosen class. Works for one label per feature ('Au') and for
+    several ('Au, Cu Zn'): a feature is kept when any of its labels is chosen; 'gold' and 'Au' are the same label."""
+    from ..engine.attrtypes import to_target
+    s = l.get('settings') or {}
+    att = s.get('value_attr')
+    want = s.get('positive_classes') or s.get('filter_value')
+    if not att or att not in g.columns:
+        return g
+    kind = s.get('value_type') or 'auto'
+    t = to_target(g[att].values, kind, want or None, s.get('cutoff') if s.get('cutoff') not in (None, '', 0, 0.0) else None)
+    if t['kind'] in ('numeric', 'integer') and not want and s.get('cutoff') in (None, '', 0, 0.0):
+        return g                                            # a numeric column without a cutoff: keep every feature
+    return g[t['pos']]
+
+
 def _occurrence_cells(layers, pdir, epsg, T):
     cells = []
     for l in layers:
         if l['role'] != 'target' or l['slot'] not in ('occurrences', 'zones'):
             continue
         g = _read_vector(Path(pdir) / l['path'], epsg)
+        g = filter_labels(g, l)
         if l['slot'] == 'zones':
-            s = l['settings']
-            if s.get('value_attr') and s.get('filter_value'):
-                g = g[g[s['value_attr']].astype(str) == str(s['filter_value'])]
             m = T.grid.rasterize([(geom, 1) for geom in g.geometry], fill=0, dtype='uint8').astype(bool).ravel()
             cells.append(np.flatnonzero(m))
         else:
@@ -262,6 +277,7 @@ def run(rdir, layers, params, epsg, pdir, name, progress=lambda *a, **k: None, l
     constrained &= T.domain
     prior = T.prior
     occ = _occurrence_cells(layers, pdir, epsg, T)
+    T.occ = occ
     pu = params.get('prior_use', 'auto')
     ev = {}
     if constrained.sum() > 20 and len(occ):
@@ -416,6 +432,25 @@ def run(rdir, layers, params, epsg, pdir, name, progress=lambda *a, **k: None, l
     for i, R in enumerate(LR, 1):
         maps[f'L{i}_concentration'] = R['cell_c']; maps[f'L{i}_p_above'] = R['cell_pex']
         maps[f'L{i}_p95'] = R['cell_p95']; maps[f'L{i}_resolution'] = R['cell_res']; maps[f'L{i}_recovery'] = R['cell_rec']
+
+    # ---------------------------------------------------------------- Boolean aggregator (hard-rock x tracing)
+    t1 = time.time(); stage('aggregate')(0, 'Boolean aggregator')
+    from . import aggregator
+    from ..engine.optimizers import Cancelled
+    try:
+        agg_maps, agg = aggregator.run(T, maps, layers, pdir, epsg, params, occ, hyb, log, cancel)
+    except Cancelled:
+        raise
+    except Exception as e:                         # never takes the tracing results down with it
+        import traceback
+        agg_maps, agg = None, dict(skipped=f'Failed: {type(e).__name__}: {e}')
+        log('Aggregator failed: ' + traceback.format_exc(limit=4))
+    if agg_maps is None:
+        log(f'Aggregator: {agg["skipped"]}')
+    else:
+        maps.update(agg_maps)
+    res['aggregator'] = agg
+    finish('aggregate', t1)
     from . import outputs
     out = outputs.write_all(rdir, T, LR, maps, res, path_geoms, log, lambda f, msg=None: stage('outputs')(f, msg))
     res['outputs'] = out

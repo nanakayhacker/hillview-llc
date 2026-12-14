@@ -24,8 +24,11 @@
   <div class="ap-kpis">
     {% if s.hybrid and not s.hybrid.skipped %}<div><span>Hybrid (held-out score)</span><b>{{ s.hybrid.score|ap_num(2) }}</b>
       <em>unmixing alone {{ s.hybrid.data|ap_num(2) }}, inverse distance {{ s.hybrid.idw|ap_num(2) }}; {{ s.hybrid.verdict }};
-        {{ s.hybrid.optimiser }}, {{ s.hybrid.blocks }} x {{ s.hybrid.blocks }} block(s)</em></div>
+        {{ s.hybrid.optimiser }}, blocks {% if s.hybrid.blocks is number %}{{ s.hybrid.blocks }} x {{ s.hybrid.blocks }}{% else %}{{ s.hybrid.blocks }}{% endif %}</em></div>
     {% elif s.hybrid %}<div><span>Hybrid</span><b>-</b><em>{{ s.hybrid.skipped }}</em></div>{% endif %}
+    {% if s.aggregator and not s.aggregator.skipped %}<div><span>Aggregator (concordant)</span><b>{{ s.aggregator.concordant_km2|ap_num(2) }} km&sup2;</b>
+      <em>{{ s.aggregator.occ_concordant }} of {{ s.aggregator.occurrences }} occurrences inside{% if s.aggregator.heldout_ratio %}; held-out capture / area ratio {{ s.aggregator.heldout_ratio|ap_num(1) }}{% endif %}{% if s.aggregator.halo_m %}; halo buffer {{ s.aggregator.halo_m|ap_num(0) }} m{% endif %}</em></div>
+    {% elif s.aggregator %}<div><span>Aggregator</span><b>-</b><em>{{ s.aggregator.skipped }}</em></div>{% endif %}
     <div><span>Source zones</span><b>{{ s.zones }}</b><em>most likely source ground</em></div>
     <div><span>Next samples proposed</span><b>{{ s.followup }}</b></div>
     <div><span>Plausibility prior</span><b style="font-size:1rem;line-height:1.3">{{ s.prior or '-' }}</b></div>
@@ -58,6 +61,44 @@
     <a class="btn" href="{{ url_for('.downloads', pid=p.id, rid=r.id) }}">{{ icon('download') }} GIS outputs and report</a>
   </div>
 </div>
+{% endif %}
+{% if st_plan and not st_plan.error %}
+<div class="card" id="to-st">
+  <h3>{{ icon('layers') }} Send to Source-Pathway-Trap</h3>
+  <p class="ap-small muted">Copies this run's input layers, targets and prospectivity map into a linked tracing project (the
+    hard-rock project is not changed). Layers with measured gold become samples for the unmixing; label layers (e.g.
+    Label = Au; Au, Cu) become known occurrences; the prospectivity map becomes the "Hard-rock result" that the Boolean
+    aggregator overlays with the tracing result.
+    {% if st_plan.linked %}Linked project: <a href="{{ url_for('st.data', pid=st_plan.linked.id) }}"><b>{{ st_plan.linked.name }}</b></a>
+    (last sent {{ st_plan.linked.linked_hr.transferred }}, run {{ st_plan.linked.linked_hr.rid }}); sending again refreshes the
+    carried layers and keeps any you uploaded there.{% endif %}
+    {% if r.st_link %}<br><b>Sent automatically</b> when the run finished to
+    <a href="{{ url_for('st.data', pid=r.st_link.pid) }}">{{ r.st_link.name }}</a>{% if r.st_link.rid %};
+    tracing run <a href="{{ url_for('st.run_page', pid=r.st_link.pid, rid=r.st_link.rid) }}">{{ r.st_link.rid }}</a>{% elif r.st_link.errors %};
+    not run yet: {{ r.st_link.errors|join('; ') }}{% endif %}.{% endif %}</p>
+  <form method="post" action="{{ url_for('.to_sourcetrap', pid=p.id, rid=r.id) }}">
+    <div class="table-wrap"><table class="ap-compact">
+      <tr><th>Layer</th><th>Here</th><th>Detected values</th><th>Becomes</th><th>Sample type</th></tr>
+      {% for row in st_plan.rows %}
+      <tr><td>{{ row.name }}</td><td class="ap-small">{{ row.role }} / {{ row.slot }}</td>
+        <td class="ap-small">{{ row.detected or '' }}</td>
+        <td>{% if row.role == 'input' %}{{ row.to or 'not used' }}
+          {% elif row.to %}<select name="role_{{ row.id }}">
+            {% for o in (['samples', 'occurrences', 'skip'] if row.slot != 'zones' else ['occurrences', 'skip']) %}
+            <option value="{{ o }}" {{ 'selected' if o == row.to or (o == 'occurrences' and row.to == 'zones') }}>{{ {'samples': 'gold samples (unmixing)', 'occurrences': 'known occurrences / zones', 'skip': 'skip'}[o] }}</option>{% endfor %}
+          </select>{% else %}not used{% endif %}</td>
+        <td>{% if row.to == 'samples' %}<select name="dt_{{ row.id }}">{% for d in st_plan.data_types %}<option {{ 'selected' if d == row.data_type }}>{{ d }}</option>{% endfor %}</select>{% endif %}</td></tr>
+      {% endfor %}
+    </table></div>
+    <p class="ap-small"><label><input type="checkbox" name="use_prior"> Also use the hard-rock map as the plausibility prior</label>
+      <span class="muted">(off by default: the aggregator then combines two independent lines of evidence instead of counting the hard-rock map twice)</span></p>
+    <p class="ap-small"><label><input type="checkbox" name="run_now" {{ 'checked' if st_plan.samples }}> Start the tracing run now</label>
+      with preset <select name="preset">{% for k in st_plan.presets %}<option {{ 'selected' if k == 'Standard' }}>{{ k }}</option>{% endfor %}</select>
+      {% if not st_plan.samples %}<span class="muted">(no layer with measured gold values: add sample layers on the tracing project's Data page first)</span>{% endif %}</p>
+    <button type="submit">{{ icon('layers') }} Send to Source-Pathway-Trap</button>
+  </form>
+</div>
+{% elif st_plan and st_plan.error %}<div class="card"><p class="ap-small muted">Send to Source-Pathway-Trap is not available: {{ st_plan.error }}</p></div>
 {% endif %}
 <div class="card"><h3>Log</h3><pre class="ap-log" id="ap-log"></pre></div>
 <div class="card"><h3>Settings of this run</h3>

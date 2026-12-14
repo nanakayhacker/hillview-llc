@@ -535,6 +535,12 @@ def build_stack(layers: list[dict], params: dict, epsg: int, pdir: Path, work: P
                    f'{t.get("not_numeric", 0)} entries of "{t.get("attribute")}" are not numbers and were skipped'
                    + (f' (e.g. {", ".join(repr(e) for e in t.get("not_numeric_examples", [])[:3])})' if t.get('not_numeric') else '') + '.')
             log(msg); notes.append(msg)
+        if t.get('value_type') in ('categorical', 'multi-categorical', 'ordinal'):
+            cl = ', '.join(f'{c} ({n})' for c, n in t.get('classes', [])[:8])
+            msg = (f'{t["layer"]}: attribute "{t["attribute"]}" is {t["value_type"]} ({cl}); positive where {t["rule"]}: '
+                   f'{t["positive_points"]} positive records' + (f', {t["negative_points"]} negative' if t.get('negative_points') else '')
+                   + (f', {t["unlabelled"]} unlabelled (unknown)' if t.get('unlabelled') else '') + '.')
+            log(msg); notes.append(msg)
     if hr:
         tgt, tsrc, grade, projection = project_targets(tgt, tsrc, grade, prop, prop_full, dem, grid,
                                                        float(params['low_target_projection_m']), fill)
@@ -583,28 +589,41 @@ def build_target(layers, grid: Grid, prop, pdir, epsg, fill):
             att = s['value_attr']
             if att not in g.columns:
                 raise StackError(f'{l["name"]}: attribute "{att}" is not in the layer; choose the value column on the Data page.')
+            from .attrtypes import to_target
             from .values import no_numbers_message, parse_values
-            v, cens, vinfo = parse_values(g[att].values)
-            if not np.isfinite(v).any():
+            kind = s.get('value_type') or 'auto'
+            tt = to_target(g[att].values, kind, s.get('positive_classes'), s.get('cutoff'))
+            if tt['kind'] in ('numeric', 'integer') and not tt['has'].any():
+                vinfo = tt.get('numeric_info') or parse_values(g[att].values)[2]
                 num_cols = [c for c in g.columns if c != 'geometry' and np.isfinite(parse_values(g[c].values[:200])[0]).mean() > .8]
-                raise StackError(no_numbers_message(l['name'], att, vinfo, num_cols))
-            v = np.where(cens, v / 2.0, v)                                # "<DL": half the detection limit
-            ok = np.isfinite(v)
+                raise StackError(no_numbers_message(l['name'], att, vinfo, num_cols)
+                                 + ' Or set "Type of values" to categorical if the column holds labels.')
+            if tt['kind'] in ('categorical', 'multi-categorical', 'ordinal') and not tt['pos'].any():
+                cl = ', '.join(c for c, _ in tt['profile']['classes'][:8])
+                raise StackError(f'{l["name"]}: no record of attribute "{att}" is one of the positive classes '
+                                 f'({", ".join(tt["positive_classes"]) or "none"}); its classes are {cl}. '
+                                 f'Set "Positive classes" on the Data page.')
+            v = tt['value']; cens = tt['censored']; vinfo = tt.get('numeric_info') or dict(text=0, examples=[])
+            ok = tt['has']; ispos = tt['pos']
             xy = np.round(np.column_stack([g.geometry.x.values, g.geometry.y.values]), 1)
             _, first = np.unique(xy, axis=0, return_index=True)            # duplicates share a cell: max is kept
             dup = np.ones(len(g), bool); dup[first] = False
             keep = ok.copy()
-            r, c = grid.rowcol(xy[keep, 0], xy[keep, 1]); v = v[keep]
+            r, c = grid.rowcol(xy[keep, 0], xy[keep, 1]); v = v[keep]; pk = ispos[keep]
             inside = (r >= 0) & (r < H) & (c >= 0) & (c < W)
-            r, c, v = r[inside], c[inside], v[inside]
-            inside2 = prop[r, c]; r, c, v = r[inside2], c[inside2], v[inside2]
-            cut = float(s['cutoff']); p = v >= cut
+            r, c, v, pk = r[inside], c[inside], v[inside], pk[inside]
+            inside2 = prop[r, c]; r, c, v, pk = r[inside2], c[inside2], v[inside2], pk[inside2]
+            cut = tt.get('cutoff'); p = pk
+            graded = tt['kind'] in ('numeric', 'integer', 'ordinal')
             for rr, cc, vv in zip(r, c, v):
-                grade[rr, cc] = vv if np.isnan(grade[rr, cc]) else max(grade[rr, cc], vv)
+                if graded and np.isfinite(vv):
+                    grade[rr, cc] = vv if np.isnan(grade[rr, cc]) else max(grade[rr, cc], vv)
             pos[r[p], c[p]] = True; src[r[p], c[p]] = k
             if s.get('below_is_negative'):
                 neg[r[~p], c[~p]] = True
             info.append(dict(layer=l['name'], slot=l['slot'], attribute=att, cutoff=cut, records=int(len(g)),
+                             value_type=tt['kind'], rule=tt['rule'], positive_classes=tt['positive_classes'],
+                             classes=tt['profile'].get('classes', [])[:12], unlabelled=int((~ok).sum()),
                              used=int(len(v)), duplicate_locations=int(dup.sum()),
                              positive_cells=int(len({(a, b) for a, b in zip(r[p], c[p])})),
                              positive_points=int(p.sum()), negative_points=int((~p).sum()) if s.get('below_is_negative') else 0,

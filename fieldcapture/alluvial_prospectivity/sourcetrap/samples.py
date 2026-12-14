@@ -24,6 +24,12 @@ def read_points(layers, pdir, epsg):
         from ..engine.values import no_numbers_message, parse_values
         v, cens, vinfo = parse_values(g[att].values)
         if not np.isfinite(v).any():
+            from ..engine.attrtypes import describe, profile
+            pf = profile(g[att].values)
+            if pf['kind'] in ('categorical', 'multi-categorical', 'ordinal'):
+                raise StackError(f'{l["name"]}: attribute "{att}" holds labels, not measured gold ({describe(pf)}). The '
+                                 f'unmixing needs gold values; put a label layer in "Known primary gold occurrences" '
+                                 f'(it filters on the labels) or choose the column with the assay results.')
             raise StackError(no_numbers_message(l['name'], att, vinfo))
         v = np.where(cens, -v, v)                                          # censored: negative, as "<DL" convention below
         fl = parse_values(g[s['flatness_attr']].values)[0] if s.get('flatness_attr') in g.columns else np.full(len(g), np.nan)

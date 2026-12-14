@@ -25,7 +25,8 @@
         {% if a.type == 'field' %}
           <select name="{{ a.key }}">
             <option value="">-</option>
-            {% for f in l.info.get('fields', []) %}<option value="{{ f }}" {{ 'selected' if f == v }}>{{ f }}{{ ' (numeric)' if f in l.info.get('numeric_fields', []) }}</option>{% endfor %}
+            {% set ft = l.info.get('field_types') or {} %}
+            {% for f in l.info.get('fields', []) %}<option value="{{ f }}" {{ 'selected' if f == v }}>{{ f }}{% if ft.get(f) %} ({{ ft[f].kind }}){% elif f in l.info.get('numeric_fields', []) %} (numeric){% endif %}</option>{% endfor %}
           </select>
         {% elif a.type == 'number' %}
           <input type="number" step="any" name="{{ a.key }}" value="{{ v if v is not none else a.default }}">
@@ -40,6 +41,15 @@
       {% endfor %}
       <button class="btn-small" type="submit">Save</button>
     </form>
+    {% set va = l.settings.get('value_attr') %}{% set ftv = (l.info.get('field_types') or {}).get(va) if va else None %}
+    {% if ftv and role == 'target' %}
+    <p class="ap-small muted"><b>Detected in "{{ va }}":</b> {{ ftv.text }}.
+      {% if ftv.kind in ('categorical', 'multi-categorical') %} Positive records: those with
+        {{ 'a label' if ftv.kind == 'categorical' else 'any label' }} in <b>{{ l.settings.get('positive_classes') or (ftv.suggested|join('; ')) }}</b>
+        (set "Positive classes" to choose, e.g. <i>Au</i> or <i>Au; Cu</i>).
+      {% elif ftv.kind == 'ordinal' %} Positive records: classes from <b>{{ l.settings.get('positive_classes') or (ftv.suggested|join('; ')) }}</b> up.
+      {% elif ftv.kind in ('numeric', 'integer') %} Positive records: value &ge; the cutoff.{% endif %}</p>
+    {% endif %}
     {% endif %}
   </div>
   {% endfor %}

@@ -38,6 +38,9 @@ REFERENCES = [
     'Carranza E.J.M. 2009. Geochemical Anomaly and Mineral Prospectivity Mapping in GIS. Handbook of Exploration and '
     'Environmental Geochemistry 11, Elsevier.',
     'Shafer G. 1976. A Mathematical Theory of Evidence. Princeton University Press.',
+    'Cheng Q., Agterberg F.P., Ballantyne S.B. 1994. The separation of geochemical anomalies from background by fractal methods. Journal of Geochemical Exploration 51, 109-130.',
+    'Yousefi M., Carranza E.J.M. 2015. Prediction-area (P-A) plot and C-A fractal analysis to classify and evaluate evidential maps for mineral prospectivity modeling. Computers & Geosciences 79, 69-81.',
+    'Youden W.J. 1950. Index for rating diagnostic tests. Cancer 3, 32-35.',
     'Roberts D.R. et al. 2017. Cross-validation strategies for data with temporal, spatial, hierarchical, or phylogenetic '
     'structure. Ecography 40, 913-929.',
     'Storn R., Price K. 1997. Differential evolution: a simple and efficient heuristic for global optimization over continuous '
@@ -61,6 +64,11 @@ def _f(v, n=3):
     if not np.isfinite(v):
         return '-'
     return f'{v:.{n}g}' if abs(v) < 1e-3 or abs(v) >= 1e4 else f'{v:.{n}f}'.rstrip('0').rstrip('.') if n else f'{v:.0f}'
+
+
+def _bl(x):
+    """Block label: old runs store n (an n x n grid), new ones a label such as '3 x 3' or 'adaptive, depth 3 (10 subzones)'."""
+    return f'{x} x {x}' if isinstance(x, (int, float)) else str(x)
 
 
 def blocks(res, LR, figs, T):
@@ -194,7 +202,8 @@ def blocks(res, LR, figs, T):
               ('p', f'Samples {it["samples_before"]} -> {it["samples_now"]}; source zones {it["zones_before"]} -> {it["zones_now"]}; '
                     f'total zone area {it["zone_area_before_ha"]} ha -> {it["zone_area_now_ha"]} ha (previous run {it["previous_run"]}).')]
     B += _hybrid(res, figs, M)
-    B += [('h1', '9  Limitations'),
+    B += _aggregator(res, figs, M)
+    B += [('h1', '10  Limitations'),
           ('bullets', ['Mixing assumes the sampled fraction represents the eroding ground, a steady erosion pattern and that '
                        'gold is neither added nor removed between source and sample except where a grain-loss length is '
                        'adopted. Gold\'s particle (nugget) effect makes single values noisy: the held-out error measures it.',
@@ -248,19 +257,19 @@ def _hybrid(res, figs, M):
           ('bullets', h['interpretation'])]
     B += [('h2', 'Outer folds'),
           ('table', ['Fold', 'Optimiser chosen', 'Blocks'] + [f'{o} inner' for o in h['optimisers']] + ['Hybrid held out', 'Unmixing alone', 'Inverse distance'],
-           [[str(r['fold']), r['optimiser'], f'{r["blocks"]} x {r["blocks"]}'] + [_f(r['inner'].get(o), 3) for o in h['optimisers']]
+           [[str(r['fold']), r['optimiser'], _bl(r['blocks'])] + [_f(r['inner'].get(o), 3) for o in h['optimisers']]
             + [_f(r['outer'].get('hybrid'), 3), _f(r['outer'].get('data'), 3), _f(r['outer'].get('idw'), 3)] for r in h['outer']])]
     B += [('h2', 'Evidence layers'),
           ('table', ['Layer', 'Reliability', 'Contrast x reliability', 'Favourable', 'Unfavourable'],
            [[e['name'], _f(e['alpha'], 2), _f(e['contrast'], 2), ', '.join(e['favourable']) or '-', ', '.join(e['unfavourable']) or '-']
             for e in h['evidence']]),
           ('p', 'Final weights: ' + ', '.join(f'{k} {v:.2f}' for k, v in f['weights'].items())
-                + f'; {f["blocks"]} x {f["blocks"]} blocks of {f["block_side_m"] / 1000:.1f} km.')]
+                + f'; blocks {_bl(f["blocks"])}, smallest {f["block_side_m"] / 1000:.2f} km.')]
     for k in ('st_hybrid_map.png', 'st_hybrid_components.png', 'st_hybrid_cv.png', 'st_hybrid_weights.png'):
         if k in figs:
             B += [('img', M(k), figs[k])]
     BA = h['blocks_analysis']
-    B += [('h2', f'Blocks ({BA["blocks"]} x {BA["blocks"]}, {BA["side_m"] / 1000:.1f} km; {BA["note"]})'),
+    B += [('h2', f'Blocks ({_bl(BA["blocks"])}, {BA["side_m"] / 1000:.2f} km; {BA["note"]})'),
           ('table', ['Block', 'Layer', 'Samples', 'rho', 'p', 'Strength', 'Unmixing alone', 'Inverse distance'],
            [[r['label'], r['layer'], str(r['n']), _f(r.get('rho'), 2), _f(r.get('p'), 3), r['strength'], _f(r.get('rho_data'), 2),
              _f(r.get('rho_idw'), 2)] for r in BA['rows']]),
@@ -282,6 +291,66 @@ def _hybrid(res, figs, M):
     B += [('p', 'Associative factors are what goes with the gold in a block and what the prediction relies on. Correlation is '
                 'not causation: treat them as candidate controls to be confirmed by the geological mechanism and new samples. '
                 'Hybrid classes rank ground by area and are not probabilities of a deposit.')]
+    return B
+
+
+def _aggregator(res, figs, M):
+    A = res.get('aggregator') or {}
+    B = [('h1', '9  Boolean aggregator: hard-rock prospectivity x source tracing')]
+    if not A.get('class_area'):
+        return B + [('p', A.get('skipped') or 'The aggregator did not run.')]
+    B += [('p', 'The aggregator overlays the hard-rock prospectivity map (H) and the source-tracing map (S) on the same cells. '
+                'Both are re-ranked on the ground they share. A cell is concordant when both are medium-high: these cells are '
+                'pointed to by two independent lines of evidence (the rock and its geochemistry on one side, the dispersed '
+                'samples traced up-gradient on the other). Each cell then gets a confidence of source mineralisation, learnt '
+                'from the known occurrences by weights of evidence and evidential belief functions, with the distance to '
+                'lithological contacts and the number of contact types nearby as a second evidence layer.'),
+          ('bullets', [
+              'Classes: 5 concordant high (H and S above the high limits), 4 concordant medium-high, 3 hard-rock only, '
+              '2 tracing only, 1 neither.',
+              f'Limits: {A["limits"]["how"]}. Medium: H >= {A["limits"]["medium"]["h"]:g}, S >= {A["limits"]["medium"]["s"]:g}; '
+              f'high: H >= {A["limits"]["high"]["h"]:g}, S >= {A["limits"]["high"]["s"]:g} (percentiles).',
+              'Contrast C = W+ - W-, W+ = ln[P(zone | occurrence) / P(zone | no occurrence)]; studentised Cs = C / s(C) '
+              '(Bonham-Carter 1994). Youden J = %occurrences - %area.',
+              'Belief functions: Bel, Dis, Unc and Pls per evidence class (Carranza & Hale 2003), combined by Dempster\'s rule. '
+              'Confidence = mean of the percentile of the WofE posterior and the percentile of Bel.',
+              'Primary haloes: concordant cells within the contact buffer whose width has the largest studentised contrast; '
+              'junctions where two or more contact types lie within the buffer.',
+              f'Hard-rock layer: {A["hr_layer"]}; tracing layer: {A["st_source"]}'
+              + (' (the tracing prior was the hard-rock map, so its no-prior score is used to keep the two independent)' if A.get('prior_is_hr') else '') + '.']),
+          ('h2', 'Reading'), ('bullets', A['interpretation'])]
+    ca = A['class_area']; oc = A.get('occ_in_classes') or {}
+    B += [('h2', 'Area and occurrences per class'),
+          ('table', ['Class', 'Area (km2)', 'Share of area', 'Occurrences'],
+           [[k, _f(v, 3), f'{100 * v / max(A["common_km2"], 1e-9):.1f}%', str(oc.get(k, 0))] for k, v in ca.items()])]
+    h = A.get('heldout') or {}
+    if h.get('folds'):
+        B += [('h2', f'Held-out check ({h.get("groups", "")})'),
+              ('table', ['Group', 'Medium limit H', 'Medium limit S', 'Area %', 'Held out', 'Inside'],
+               [[str(r['fold']), _f(r['h'], 0), _f(r['s'], 0), _f(r['area_pct'], 2), str(r['held_out']), str(r['inside'])] for r in h['folds']])]
+    hl = A.get('halo') or {}
+    if hl.get('buffers'):
+        B += [('h2', 'Contact buffers tested for the primary halo'),
+              ('table', ['Buffer (m)', 'Area %', 'Occurrences inside', '%', 'C', 'Cs'],
+               [[_f(r['buffer_m'], 0), _f(r['area_pct'], 2), str(r['occ_in']), _f(r['occ_pct'], 1), _f(r['C'], 2), _f(r['Cs'], 2)]
+                for r in hl['buffers']])]
+    if A.get('lithology'):
+        B += [('h2', 'Per lithology'),
+              ('table', ['Lithology', 'Area (km2)', 'Area %', 'Occurrences', 'Concordant %', 'Mean confidence', 'Halo (km2)'],
+               [[r['lithology'], _f(r['area_km2'], 3), _f(r['area_pct'], 1), str(r['occurrences']), _f(r['concordant_pct'], 1),
+                 _f(r['mean_confidence'], 2), _f(r['halo_km2'], 3)] for r in A['lithology'][:20]])]
+    ev = A.get('evidence') or []
+    if ev:
+        B += [('h2', 'Evidence classes (weights of evidence and belief)'),
+              ('table', ['Layer', 'Class', 'Area (km2)', 'Occurrences', 'W', 'Bel', 'Dis', 'Unc'],
+               [[r['layer'], r['cls'], _f(r['area_km2'], 3), str(r['occurrences']), _f(r['W'], 2), _f(r['Bel'], 3), _f(r['Dis'], 3),
+                 _f(r['Unc'], 3)] for r in ev if r['area_km2'] > 0][:40])]
+    for k in ('st_agg_map.png', 'st_agg_confidence.png', 'st_agg_analytics.png'):
+        if k in figs:
+            B += [('img', M(k), figs[k])]
+    B += [('p', 'Outputs: aggregator.tif (13 bands), agg_class.tif, agg_confidence.tif, agg_tiles.shp (every tile with its '
+                'class and confidence), agg_zones.shp (ranked concordant zones), agg_haloes.shp (inferred primary haloes), all '
+                'in the run CRS. The classes and confidence rank ground for ground truthing; they are not probabilities of a deposit.')]
     return B
 
 
@@ -309,7 +378,7 @@ def _glance(res, LR):
         out.append(f'Hybrid model (weights of evidence + belief functions + metaheuristics): held-out score '
                    f'{h["cv"]["hybrid"]["pooled"]:.2f} against {h["cv"]["data"]["pooled"]:.2f} for the unmixing alone and '
                    f'{h["cv"]["idw"]["pooled"]:.2f} for inverse distance ({h["verdict"]}); {h["final"]["optimiser"]} chosen, '
-                   f'{h["final"]["blocks"]} x {h["final"]["blocks"]} block(s).')
+                   f'blocks {_bl(h["final"]["blocks"])}.')
     elif h.get('skipped'):
         out.append(f'Hybrid model: {h["skipped"]}')
     v = res.get('validation') or {}

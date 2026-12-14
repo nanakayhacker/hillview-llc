@@ -49,6 +49,9 @@
         <a class="btn btn-small btn-secondary" href="{{ url_for('.params', pid=p.id) }}">Parameters</a>
         <form method="post" action="{{ url_for('.run_start', pid=p.id) }}"><button class="btn-small" type="submit" {{ 'disabled' if not check.ready }}>{{ icon('flask') }} Run model</button></form>
       </div>
+      {% if ap_mode == 'sourcetrap' and p.linked_hr %}<p class="ap-small">Linked to the hard-rock project
+        <a href="{{ url_for('hr.run_page', pid=p.linked_hr.pid, rid=p.linked_hr.rid) }}"><b>{{ p.linked_hr.project }}</b>, run {{ p.linked_hr.rid }}</a>
+        (sent {{ p.linked_hr.transferred }}). The Boolean aggregator overlays its prospectivity map with this project's tracing result.</p>{% endif %}
       {% if ap_mode == 'sourcetrap' %}<p class="ap-small"><a class="btn btn-small btn-secondary" href="{{ url_for('.import_layers', pid=p.id) }}">{{ icon('download') }} Import layers from an alluvial or hard-rock project</a></p>{% endif %}
       {% if runs %}<p class="ap-small">Last run: <a href="{{ url_for('.run_page', pid=p.id, rid=runs[0].id) }}">{{ runs[0].id }}</a> ({{ runs[0].status }})</p>{% endif %}
     </div>

@@ -159,6 +159,17 @@ def write_all(rdir, T, LR, maps, res, path_geoms, log=print, progress=lambda *a,
         except Exception as e:
             import traceback
             log(f'Hybrid outputs incomplete: {type(e).__name__}: {e}\n' + traceback.format_exc(limit=3))
+    if (res.get('aggregator') or {}).get('class_area') and 'agg_class' in maps:
+        progress(0.4, 'Aggregator outputs')
+        from . import aggregator_out
+        try:
+            av, afigs = aggregator_out.write((R_, V, Tb, M), T, maps, res, log)
+            for k, g in av.items():
+                g.to_file(gpkg, layer=k, driver='GPKG'); vec[k] = g
+            hfigs.update(afigs)
+        except Exception as e:
+            import traceback
+            log(f'Aggregator outputs incomplete: {type(e).__name__}: {e}\n' + traceback.format_exc(limit=3))
     (out / 'tables' / 'source_pathway_trap.json').write_text(json.dumps(res, indent=1, default=_j), encoding='utf-8')
     progress(0.45, 'Figures')
 
@@ -402,6 +413,15 @@ def web_layers(web, T, LR, maps, res, vec):
         add_r('ebf_belief', 'Evidential belief (Bel)', maps['ebf_belief'], 'YlOrRd', 0,
               float(np.nanpercentile(maps['ebf_belief'], 99.5)), 'mass', 'Hybrid')
         add_r('ebf_uncertainty', 'Evidential uncertainty (Unc)', maps['ebf_uncertainty'], 'Greys', 0, 1, 'mass', 'Hybrid')
+    if 'agg_class' in maps:
+        from .aggregator import CLASSES as ACL, CLASS_COLOURS as ACC
+        add_r('agg_class', 'Aggregate class (hard-rock x tracing)', maps['agg_class'], None, None, None, 'class', 'Aggregator',
+              cat={c: ACC[c] for c, _ in ACL}, names=dict(ACL))
+        add_r('agg_confidence', 'Aggregate confidence (0-1)', maps['agg_confidence'], 'magma_r', 0, 1, '0-1', 'Aggregator')
+        add_r('agg_hr_pct', 'Hard-rock prospectivity (percentile, common ground)', maps['agg_hr_pct'], 'Purples', 0, 1, 'percentile', 'Aggregator')
+        add_r('agg_st_pct', 'Tracing source confidence (percentile, common ground)', maps['agg_st_pct'], 'Blues', 0, 1, 'percentile', 'Aggregator')
+        if np.isfinite(np.asarray(maps['agg_uncertainty'], float)).any():
+            add_r('agg_uncertainty', 'Aggregate uncertainty (Unc)', maps['agg_uncertainty'], 'Greys', 0, 1, 'mass', 'Aggregator')
     for i, R in enumerate(LR, 1):
         n = R['S']['name']
         v = maps[f'L{i}_concentration']; ok = np.isfinite(v)
@@ -427,7 +447,12 @@ def web_layers(web, T, LR, maps, res, vec):
               'structure_intersections': (dict(color='#e31a1c', weight=1, radius=3), 'Plausibility', 'Structure intersections', ['KIND']),
               'hybrid_blocks': (dict(color='#08306b', weight=1.5, fillOpacity=0, dashArray='4 3'), 'Hybrid',
                                 'Hybrid analysis blocks (held-out correlation)',
-                                ['LABEL', 'LAYER', 'N', 'RHO', 'P', 'STRENGTH', 'RHO_DATA', 'RHO_IDW', 'FACTOR', 'TEXT'])}
+                                ['LABEL', 'LAYER', 'N', 'RHO', 'P', 'STRENGTH', 'RHO_DATA', 'RHO_IDW', 'FACTOR', 'TEXT']),
+              'agg_zones': (dict(color='#7f0000', weight=1.8, fillOpacity=0), 'Aggregator', 'Concordant zones (ranked)',
+                            ['RANK', 'CLS_NAME', 'AREA_HA', 'CONF_MEAN', 'CONF_MAX', 'HR_MEAN', 'ST_MEAN', 'OCC', 'HALO_PCT', 'LITH']),
+              'agg_haloes': (dict(color='#000000', weight=1.2, fillOpacity=0, dashArray='3 2'), 'Aggregator',
+                             'Inferred primary haloes (contact buffer)',
+                             ['RANK', 'AREA_HA', 'CONF_MEAN', 'JUNC_PCT', 'MULT_MAX', 'OCC', 'LITH'])}
     for k, g in vec.items():
         if k.startswith('samples_'):
             st, grp, title, pop = dict(color='#000', weight=1, radius=4), 'Samples', 'Samples: ' + k[8:], \

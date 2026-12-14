@@ -74,10 +74,15 @@
     W<sub>kD</sub> = P(k|D)/P(k|&not;D) and W<sub>k&not;D</sub> = (1 &minus; P(k|D))/(1 &minus; P(k|&not;D)). Each layer is discounted by its
     reliability and the layers are combined by Dempster's rule: Bel = (B<sub>1</sub>B<sub>2</sub> + B<sub>1</sub>U<sub>2</sub> + B<sub>2</sub>U<sub>1</sub>)/&beta;,
     Dis = (D<sub>1</sub>D<sub>2</sub> + D<sub>1</sub>U<sub>2</sub> + D<sub>2</sub>U<sub>1</sub>)/&beta;, Unc = U<sub>1</sub>U<sub>2</sub>/&beta;, &beta; = 1 &minus; B<sub>1</sub>D<sub>2</sub> &minus; D<sub>1</sub>B<sub>2</sub>.</li>
-  <li><b>Sub-blocks.</b> The grid is cut into n &times; n squares. Each block learns its own class weights, pulled towards the whole
-    area's by 10 pseudo-units (a Dirichlet prior): a block with few samples keeps the regional relation, a block with many learns
-    its own geological setting. n (1 = one model) is chosen by the optimiser; a split is offered only if at least two blocks hold
-    the minimum number of samples.</li>
+  <li><b>Sub-blocks and adaptive subzones.</b> Two kinds of candidates. (1) Uniform: the grid is cut into n &times; n squares.
+    (2) Adaptive (hierarchical): the area is cut into quarters, and a quarter is cut again only while at least two of its own
+    quarters hold the minimum number of samples (or one of them holds twice that, enough to be cut again), down to the chosen depth (default 4). Dense ground ends up in small subzones,
+    sparse ground stays in large ones, so each subzone is justified by its own samples. Labels give the path: Q2.4 is the fourth
+    quarter of the second quarter. Every subzone learns its own class weights, pulled towards its parent zone by 10 pseudo-units
+    and the parent towards its own parent, up to the whole area (hierarchical Dirichlet shrinkage): a subzone with few samples keeps
+    its parent's relation, one with many learns its own geological setting. The optimiser chooses among all candidates (1 = one
+    model); a split is offered only if at least two parts hold the minimum number of samples.
+    <code>hybrid_subzones.shp</code> holds the subzones with depth, size, samples, mean and maximum score and held-out correlation.</li>
   <li><b>Combination.</b> score = w<sub>W</sub>&middot;rank(WofE) + w<sub>B</sub>&middot;rank(Bel) + w<sub>K</sub>&middot;plausibility + w<sub>P</sub>&middot;rank(P),
     weights &ge; 0 summing to 1. A sample is predicted through its forward model (the weighted mean of the score upstream or around it).</li>
   <li><b>Metaheuristic optimisation with nested spatial-block cross-validation.</b> Genes: the 4 weights, one reliability per layer and
@@ -119,6 +124,62 @@
   with AUC 0.975 by the hybrid (90% of source cells in the top 10% of the area) against 0.92 (73%) for the plausibility prior and
   0.90 (65%) for the unmixing probability; on held-out samples it scored 0.69 against 0.42 for the unmixing alone and 0.46 for inverse
   distance (the difference with inverse distance, +0.22, has a 95% interval from &minus;0.01 to +0.45, so it is not claimed). Results on real data depend on the data; read the checks of each run.</p>
+</div>
+
+<div class="card" id="aggregator"><h2>Boolean aggregator: hard-rock prospectivity x source tracing</h2>
+<p class="ap-small">Runs after the tracing when the project holds a hard-rock result (sent from a finished Hard-rock run with
+  <i>Send to Source-Pathway-Trap</i>, or automatically if the hard-rock parameter <i>After the run</i> says so). It answers: where do
+  the hard-rock model (rock, structure and geochemistry) and the source tracing (dispersed samples followed up-gradient) both point,
+  and how confident can we be that the source of mineralisation is there?</p>
+<h3>Mechanism and formulas</h3>
+<ol class="ap-small">
+  <li><b>Common ground.</b> The hard-rock percentile is resampled to the tracing grid. Both maps are re-ranked on the cells both cover:
+    H and S are percentiles (0-100). If the tracing prior was the hard-rock map itself, the tracing score without the prior is used,
+    so the two lines of evidence stay independent. At occurrences that trained the hard-rock model, its out-of-fold value is used.</li>
+  <li><b>Boolean overlay.</b> Class 5 concordant high: H &ge; H<sub>high</sub> AND S &ge; S<sub>high</sub>; 4 concordant medium-high:
+    H &ge; H<sub>med</sub> AND S &ge; S<sub>med</sub>; 3 hard-rock only; 2 tracing only; 1 neither.</li>
+  <li><b>Overlay optimisation.</b> Every limit pair on a 5-percentile grid is scored with the known occurrences: the medium limits
+    maximise the Youden index J = %occurrences &minus; %area of the concordant zone; the high limits maximise the studentised
+    contrast C / s(C) above them (C = W<sup>+</sup> &minus; W<sup>&minus;</sup>, Bonham-Carter 1994), with at least 2 occurrences.
+    The choice is checked by leaving out spatial groups of occurrences (square tiles): the limits are chosen without them and the
+    share of them that falls inside is compared with the area share. With fewer than 3 occurrences, fixed limits are used.</li>
+  <li><b>Contact-proximity haloes.</b> Distance to the nearest lithological contact is buffered at several widths (default 50-1000 m);
+    each buffer is scored by its studentised contrast with the occurrences, and the best supported width defines the halo. Contact
+    multiplicity counts the distinct contact types (unit pairs) within that width; 2 or more marks a junction. Inferred primary
+    halo = concordant ground within the buffer.</li>
+  <li><b>Confidence of source mineralisation.</b> Two evidence layers: (a) the joint H band x S band (25 classes, so the correlation of H
+    and S is not counted twice), (b) contact distance band x multiplicity. Weights of evidence with an area-proportional
+    pseudo-count give a posterior; evidential belief functions (Bel, Dis, Unc, Pls) are combined by Dempster's rule.
+    Confidence = mean of the percentile of the posterior and the percentile of Bel. It is checked on spatial groups of held-out
+    occurrences (ROC-AUC, share in the top 10%).</li>
+  <li><b>Quantisation analytics.</b> Concentration-area fractal (three straight segments of log area &ge; v against log v; the two breaks
+    give low / moderate / high confidence classes), prediction-area plot (where the occurrence and area curves cross: normalised
+    density Nd = %occurrences / %area, weight ln Nd), and a per-lithology table.</li>
+</ol>
+<h3>How to read it</h3>
+<ul class="ap-small">
+  <li><b>Concordant high</b> ground with high confidence, inside a halo, is the first place to ground truth. <b>Hard-rock only</b>: the
+    rock looks right but no dispersion was traced to it (no samples downstream, or a blind source). <b>Tracing only</b>: the samples
+    point there but the hard-rock model does not favour the rock (an unmapped unit or structure, or transported material).</li>
+  <li>The conditional-independence ratio above 1.15 means the evidence layers overlap; read the posterior as a ranking.</li>
+  <li>Every number is an association between two models and the known occurrences; it ranks ground for follow-up and does not prove a deposit.</li>
+</ul>
+<h3>Outputs (run CRS)</h3>
+<ul class="ap-small">
+  <li><code>aggregator.tif</code> (13 bands: H, S, class, confidence, confidence class, posterior, Bel, Dis, Unc, Pls, distance to contact,
+    multiplicity, halo), <code>agg_class.tif</code> (colour table), <code>agg_confidence.tif</code>.</li>
+  <li><code>agg_tiles.shp</code>: every tile with H, S, class, confidence and its class, posterior, Bel, Dis, Unc, Pls, contact distance,
+    multiplicity, halo flag and lithology. <code>agg_zones.shp</code>: connected concordant zones ranked by confidence, with area,
+    occurrences, halo share and centre. <code>agg_haloes.shp</code>: inferred primary haloes, junctions flagged.</li>
+  <li>CSV tables of the limit search, held-out groups, evidence weights, halo buffers, lithology and prediction-area curve.</li>
+</ul>
+<p class="muted ap-small">Synthetic tests (two geological settings, five planted sources, 30 labelled occurrences, a stand-in
+  hard-rock map). <b>Good hard-rock map</b> (planted-source AUC 0.99): the concordant zone covered 6.9% of the ground and held 99.6% of
+  the source cells; held out, 93% of left-out occurrences fell in 6.2% of the ground; the aggregate confidence scored AUC 0.96, slightly
+  below the hard-rock map alone. <b>Weak hard-rock map</b> (misses two sources, noisy; AUC 0.82, 63% of source cells in its top 10%):
+  the aggregate confidence scored AUC 0.97 with 95% of source cells in its top 10%, and the concordant zone held 78% of the source cells
+  in 7.1% of the ground. So the aggregator does not beat its best input; it protects against a weak one and marks where two
+  independent lines of evidence agree. Read the checks of each run.</p>
 </div>
 
 <div class="card" id="types"><h2>Data types</h2>

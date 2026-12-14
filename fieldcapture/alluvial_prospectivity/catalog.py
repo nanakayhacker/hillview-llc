@@ -76,15 +76,26 @@ INPUT_SLOTS = [
 # ----------------------------------------------------------------------------------------------------
 TARGET_SLOTS = [
     dict(key='pits', label='Alluvial pits / prospecting results', kind='vector', geometry=POINT, required=False, multi=True,
-         attributes=[dict(key='value_attr', label='Grade attribute (e.g. F4)', type='field', required=True),
-                     dict(key='cutoff', label='Anomaly cutoff (>= is positive)', type='number', required=True, default=0.007),
-                     dict(key='below_is_negative', label='Below-cutoff points are true negatives', type='bool', default=True)],
-         derives='Positive cells (grade >= cutoff) and true-negative cells (grade < cutoff).',
+         attributes=[dict(key='value_attr', label='Grade or label attribute (e.g. F4, Au_ppb, Label)', type='field', required=True),
+                     dict(key='cutoff', label='Anomaly cutoff for numbers (>= is positive)', type='number', required=True, default=0.007),
+                     dict(key='below_is_negative', label='Below-cutoff (or other-class) points are true negatives', type='bool', default=True),
+                     dict(key='value_type', label='Type of values (auto = detected from the column)', type='choice',
+                          required=False, default='auto',
+                          choices=['auto', 'numeric', 'integer', 'ordinal', 'categorical', 'multi-categorical']),
+                     dict(key='positive_classes', label='Positive classes for labels (e.g. Au; empty = gold labels, else all)',
+                          type='text', required=False)],
+         derives='Positive cells (grade >= cutoff) and true-negative cells (grade < cutoff). A label column (e.g. Au; '
+                 'Au, Cu; Cu) is read as categorical: records with a positive class are positive.',
          fallback='At least one target layer is required.'),
     dict(key='geochem', label='Geochemistry samples', kind='vector', geometry=POINT, required=False, multi=True,
-         attributes=[dict(key='value_attr', label='Value attribute (e.g. Au_ppb_INA)', type='field', required=True),
-                     dict(key='cutoff', label='Anomaly cutoff (>= is positive)', type='number', required=True, default=0.007),
-                     dict(key='below_is_negative', label='Below-cutoff samples are true negatives', type='bool', default=False)],
+         attributes=[dict(key='value_attr', label='Value or label attribute (e.g. Au_ppb_INA, Label)', type='field', required=True),
+                     dict(key='cutoff', label='Anomaly cutoff for numbers (>= is positive)', type='number', required=True, default=0.007),
+                     dict(key='below_is_negative', label='Below-cutoff (or other-class) samples are true negatives', type='bool', default=False),
+                     dict(key='value_type', label='Type of values (auto = detected from the column)', type='choice',
+                          required=False, default='auto',
+                          choices=['auto', 'numeric', 'integer', 'ordinal', 'categorical', 'multi-categorical']),
+                     dict(key='positive_classes', label='Positive classes for labels (e.g. Au; empty = gold labels, else all)',
+                          type='text', required=False)],
          derives='Positive cells where the value is >= the cutoff (duplicate sample locations are counted once).',
          fallback='Optional.'),
     dict(key='zones', label='Known mineralised / mined zones', kind='vector', geometry=POLYGON, required=False, multi=True,
@@ -343,7 +354,8 @@ _HR_INPUT = {
 }
 _HR_TARGET = {
     'pits': dict(label='Pits / trenches / prospecting results',
-                 derives='Positive cells (grade >= cutoff) and true-negative cells (grade < cutoff). Results on low terrain '
+                 derives='Positive cells (grade >= cutoff, or a positive label such as Au in a label column like '
+                         '"Au, Cu") and true-negative cells (grade < cutoff). Results on low terrain '
                          '(valley floors) are re-assigned to the nearest medium- or high-terrain cell upslope within the '
                          'projection distance (the slope they were shed from), or dropped when none is that close.'),
     'geochem': dict(label='Geochemistry samples (soil / rock chip / stream sediment)',
@@ -394,6 +406,11 @@ HR_PARAMETERS = [
          label='Largest acceptable loss of cross-validated PR-AUC / ROC-AUC', type='float', default=0.02, min=0, max=0.5,
          help='A larger loss on any of the three lenses (heuristic score, weights of evidence, reference model) counts '
               'as a very negative impact and keeps the default heuristics.'),
+    dict(key='st_transfer', group='Link to Source-Pathway-Trap', label='When the run finishes',
+         type='choice', default='ask', choices=['ask', 'transfer', 'transfer and run'],
+         help='ask: the finished run page offers "Send to Source-Pathway-Trap". transfer: the inputs, targets and the '
+              'prospectivity map are copied into a linked tracing project automatically. transfer and run: copied and '
+              'the tracing run (with the Boolean aggregator) starts at once, when the targets include gold samples.'),
     dict(key='contact_zone_exaggeration', group='Contact influence zone (evidence-tested)',
          label='Largest acceptable excess of the zone in the top decile (share points)', type='float', default=0.25,
          min=0, max=1,
@@ -526,7 +543,13 @@ ST_TARGET_SLOTS = [
                  'pathway), then the layers are combined. Duplicates in one cell are averaged geometrically.',
          fallback='At least one sample layer is required.'),
     dict(key='occurrences', label='Known primary gold occurrences / workings / reefs (points, optional)', kind='vector',
-         geometry=POINT, required=False, multi=True, attributes=[],
+         geometry=POINT, required=False, multi=True,
+         attributes=[dict(key='value_attr', label='Label or value attribute (optional, e.g. Label = Au; Au, Cu)', type='field', required=False),
+                     dict(key='positive_classes', label='Keep records with these labels (empty = gold labels, else all)',
+                          type='text', required=False),
+                     dict(key='value_type', label='Type of values (auto = detected)', type='choice', required=False,
+                          default='auto', choices=['auto', 'numeric', 'integer', 'ordinal', 'categorical', 'multi-categorical']),
+                     dict(key='cutoff', label='Cutoff for numeric values (0 = keep all)', type='number', required=False, default=0.0)],
          derives='Never used to fit: an independent check of whether the inferred source zones and the plausibility '
                  'prior find known hard-rock gold.', fallback='The source zones are then checked only against the samples.'),
     dict(key='zones', label='Known mineralised zones (polygons, optional)', kind='vector', geometry=POLYGON,
@@ -638,7 +661,15 @@ ST_PARAMETERS = [
               'area\'s where it has few samples. 1 = one model for the whole area. The optimiser picks the count.'),
     dict(key='hybrid_min_block_samples', group='Hybrid model', label='Samples a block needs to count as informed',
          type='int', default=12, min=3, max=200,
-         help='A split into n x n blocks is offered only if at least two blocks hold this many samples.'),
+         help='A split into n x n blocks is offered only if at least two blocks hold this many samples. The same '
+              'number decides where an adaptive subzone may split again.'),
+    dict(key='hybrid_adaptive_depth', group='Hybrid model', label='Adaptive subzones: deepest split (0 = off)',
+         type='int', default=4, min=0, max=6,
+         help='Besides the n x n grids, the optimiser may choose adaptive subzones: the area is cut into quarters, '
+              'and a quarter is cut again only where at least two of its quarters hold enough samples (above), or one holds twice that. Dense '
+              'ground gets small subzones, sparse ground stays in larger ones. Each subzone learns its own evidence '
+              'weights, pulled first to its parent zone, then to the whole area. Depth 4 allows subzones 1/16 of the '
+              'area side.'),
     dict(key='hybrid_minutes', group='Hybrid model', label='Time limit for the optimisation (minutes)', type='float',
          default=10.0, min=0.5, max=240),
     dict(key='hybrid_tile_m', group='Hybrid model', label='Shapefile tile size (m, 0 = automatic)', type='float',
@@ -647,9 +678,42 @@ ST_PARAMETERS = [
               'multiple of it that keeps the file under the tile limit.'),
     dict(key='hybrid_max_tiles', group='Hybrid model', label='Largest number of shapefile tiles (automatic size)',
          type='int', default=60000, min=1000, max=500000),
+    dict(key='aggregator', group='Boolean aggregator (hard-rock x tracing)',
+         label='Boolean aggregator: overlay the hard-rock prospectivity with the tracing result', type='bool', default=True,
+         help='Runs when the project has a "Hard-rock result" layer (send a finished hard-rock run here, or upload its '
+              'prospectivity.tif). Cells where the hard-rock map is medium-high AND the tracing gives medium-high '
+              'source confidence are concordant; their confidence (weights of evidence + belief functions with the '
+              'contact-proximity halo) is written to GeoTIFF and shapefile.'),
+    dict(key='agg_thresholds', group='Boolean aggregator (hard-rock x tracing)', label='Medium / high limits',
+         type='choice', default='optimise', choices=['optimise', 'fixed'],
+         help='optimise: the percentile limits of both maps are searched (every pair on a 5-percentile grid) for the '
+              'largest studentised contrast of the concordant zone against the known occurrences, checked by '
+              'leave-one-out; fixed (or fewer than 3 occurrences): the limits below.'),
+    dict(key='agg_medium_pct', group='Boolean aggregator (hard-rock x tracing)', label='Fixed medium limit (percentile of each map)',
+         type='float', default=75.0, min=1, max=99),
+    dict(key='agg_high_pct', group='Boolean aggregator (hard-rock x tracing)', label='Fixed high limit (percentile of each map)',
+         type='float', default=90.0, min=1, max=99.9),
+    dict(key='agg_min_pct', group='Boolean aggregator (hard-rock x tracing)', label='Lowest medium limit the search may choose',
+         type='float', default=50.0, min=1, max=95),
+    dict(key='agg_halo_buffers', group='Boolean aggregator (hard-rock x tracing)',
+         label='Contact-proximity buffers tested for primary haloes (m)', type='text', default='50,100,150,250,400,600,1000',
+         help='Each width is scored by the weights-of-evidence contrast of the occurrences inside it; the best supported '
+              'width becomes the halo buffer around lithological contacts.'),
+    dict(key='agg_halo_default_m', group='Boolean aggregator (hard-rock x tracing)',
+         label='Halo buffer when the occurrences cannot choose (m)', type='float', default=250.0, min=10),
+    dict(key='agg_max_tiles', group='Boolean aggregator (hard-rock x tracing)',
+         label='Largest number of shapefile tiles (automatic size)', type='int', default=60000, min=1000, max=500000),
     dict(key='write_report', group='Outputs', label='Write PDF and Word reports', type='bool', default=True),
     dict(key='seed', group='Execution', label='Random seed', type='int', default=2026),
 ]
+
+ST_HR_SLOT = dict(key='hr_result', label='Hard-rock result (prospectivity raster, for the Boolean aggregator)', kind='raster',
+                  geometry=RASTER, required=False, attributes=[],
+                  derives='The prospectivity percentile map of a Hard Rock Gold Prospectivity run. The Boolean aggregator '
+                          'overlays it with the tracing result: cells where both are medium-high are concordant. Filled by '
+                          '"Send to Source-Pathway-Trap" on a finished hard-rock run (which also brings its out-of-fold '
+                          'training cells, so the hard-rock map is not scored on the points it was trained on).',
+                  fallback='The Boolean aggregator is skipped.')
 
 ST_PRESETS = {
     'Quick': dict(bootstrap=30, recovery_tests=40, hybrid_budget=50, hybrid_minutes=3, help='A first look in a few minutes.'),
@@ -662,7 +726,7 @@ ST_PRESETS = {
 
 def _st_view(v):
     v.MODULE_NAME, v.MODULE_SLUG = ST_MODULE_NAME, ST_MODULE_SLUG
-    v.INPUT_SLOTS = _merged(INPUT_SLOTS, _ST_INPUT) + [ST_PRIOR_SLOT]
+    v.INPUT_SLOTS = _merged(INPUT_SLOTS, _ST_INPUT) + [ST_PRIOR_SLOT, ST_HR_SLOT]
     v.TARGET_SLOTS = ST_TARGET_SLOTS
     v.PARAMETERS = ST_PARAMETERS
     v.PRESETS = ST_PRESETS

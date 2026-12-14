@@ -114,6 +114,7 @@ def project(pid):
 @bp.route('/p/<pid>/data')
 def data(pid):
     p = _proj(pid)
+    _backfill_field_types(p)
     return render_template('ap/data.html', p=p, catalog=C(), by_slot=_layers_by_slot(p), check=ingest.check_project(p),
                            runs=S().runs(pid), page='data')
 
@@ -270,7 +271,61 @@ def run_page(pid, rid):
         from .sourcetrap.pipeline import STAGES
     else:
         from .engine.pipeline import STAGES
-    return render_template('ap/run.html', p=p, r=r, stages=STAGES, page='runs')
+    st_plan = None
+    if mode() == catalog.HARDROCK and r.get('status') == 'done' and _st_ext():
+        from . import transfer
+        try:
+            st_plan = transfer.plan(S(), pid, rid)
+            st_plan['linked'] = transfer.find_linked(_st_ext()['store'], pid)
+            st_plan['data_types'] = list(catalog.DATA_TYPES)
+            st_plan['presets'] = list(catalog.ST_PRESETS)
+        except Exception as e:  # noqa: BLE001 -- the card is optional
+            st_plan = dict(error=f'{type(e).__name__}: {e}')
+    return render_template('ap/run.html', p=p, r=r, stages=STAGES, page='runs', st_plan=st_plan)
+
+
+def _st_ext():
+    return current_app.extensions.get(EXTENSION_KEY[catalog.SOURCETRAP])
+
+
+@bp.route('/p/<pid>/runs/<rid>/to-st', methods=['POST'])
+def to_sourcetrap(pid, rid):
+    """Send a finished hard-rock run's inputs, targets and map to a linked Source-Pathway-Trap project; optionally
+    start the tracing run (with the Boolean aggregator) at once."""
+    if mode() != catalog.HARDROCK or not _st_ext():
+        abort(404)
+    _proj(pid); r = _run(pid, rid)
+    if r.get('status') != 'done':
+        flash('The run has not finished.', 'error'); return redirect(url_for('.run_page', pid=pid, rid=rid))
+    from . import transfer
+    roles = {k[5:]: v for k, v in request.form.items() if k.startswith('role_')}
+    dts = {k[3:]: v for k, v in request.form.items() if k.startswith('dt_')}
+    ext = _st_ext()
+    try:
+        st, rep = transfer.hr_to_st(S(), pid, rid, ext['store'], use_prior=request.form.get('use_prior') == 'on',
+                                    data_types=dts, roles=roles)
+    except Exception as e:  # noqa: BLE001
+        flash(f'Could not send the run: {type(e).__name__}: {e}', 'error')
+        return redirect(url_for('.run_page', pid=pid, rid=rid))
+    flash(f'Source-Pathway-Trap project "{st["name"]}" {"created" if rep["created"] else "refreshed"}: '
+          + '; '.join(rep['done']) + '.', 'success')
+    if rep['skipped']:
+        flash('Not carried: ' + '; '.join(rep['skipped']) + '.', 'error')
+    if request.form.get('run_now') == 'on':
+        if not rep['ready']:
+            flash('The tracing run was not started: ' + '; '.join(rep['errors']), 'error')
+        else:
+            preset = request.form.get('preset') or 'Standard'
+            if preset in catalog.ST_PRESETS:
+                st['preset'] = preset
+                st['params'].update({k: v for k, v in catalog.ST_PRESETS[preset].items() if k != 'help'})
+                ext['store'].save(st)
+            try:
+                run = ext['jobs'].submit(st)
+                return redirect(url_for('st.run_page', pid=st['id'], rid=run['id']))
+            except ValueError as e:
+                flash(f'The tracing run was not started: {e}', 'error')
+    return redirect(url_for('st.data', pid=st['id']))
 
 
 @bp.route('/p/<pid>/runs/<rid>/status')
@@ -510,7 +565,16 @@ ST_QUERY_LABELS = {'source_likelihood': 'Source likelihood', 'source_probability
                    'hybrid_score': 'Hybrid score (percentile)', 'hybrid_class': 'Hybrid class (5 very high ... 1 background)',
                    'wofe_posterior': 'Weights-of-evidence posterior', 'ebf_belief': 'Belief (Bel)',
                    'ebf_disbelief': 'Disbelief (Dis)', 'ebf_uncertainty': 'Uncertainty (Unc)', 'ebf_plausibility': 'Plausibility (Pls)',
-                   'hybrid_data_p': 'Unmixing soft label P', 'hybrid_block': 'Hybrid block id'}
+                   'hybrid_data_p': 'Unmixing soft label P', 'hybrid_block': 'Hybrid block id',
+                   'agg_hr_pct': 'Aggregator: hard-rock percentile (common ground)',
+                   'agg_st_pct': 'Aggregator: tracing percentile (common ground)',
+                   'agg_class': 'Aggregator class (5 concordant high, 4 concordant medium-high, 3 hard-rock only, 2 tracing only, 1 neither)',
+                   'agg_confidence': 'Aggregator confidence of source mineralisation (0-1)',
+                   'agg_conf_class': 'Aggregator confidence class', 'agg_posterior': 'Aggregator WofE posterior',
+                   'agg_belief': 'Aggregator belief (Bel)', 'agg_disbelief': 'Aggregator disbelief (Dis)',
+                   'agg_uncertainty': 'Aggregator uncertainty (Unc)', 'agg_plausibility': 'Aggregator plausibility (Pls)',
+                   'agg_dist_contact': 'Distance to the nearest lithological contact (m)',
+                   'agg_contact_mult': 'Contact types within the halo buffer', 'agg_halo': 'Inferred primary halo (1 halo, 2 contact junction)'}
 
 
 def _st_query(w):
@@ -535,6 +599,21 @@ def _st_query(w):
                 vals[k] = float(v[i])
         out.update(inside=bool(vals), cell_id=int(i), outputs=vals, labels={k: labels.get(k, k) for k in labels if k in vals})
     return jsonify(out)
+
+
+def _backfill_field_types(p):
+    """Layers uploaded before the attribute-type detection get their field profiles once."""
+    changed = False
+    for l in p['layers']:
+        if l['info'].get('kind') == 'vector' and 'field_types' not in l['info'] and l['role'] == 'target':
+            try:
+                l['info']['field_types'] = ingest.field_types(S().pdir(p['id']) / l['path'], l['info'].get('layer'),
+                                                              l['info'].get('fields'))
+            except Exception:  # noqa: BLE001 -- a profile is a convenience
+                l['info']['field_types'] = {}
+            changed = True
+    if changed:
+        S().save(p)
 
 
 # data types a geochemistry layer of an alluvial / hard-rock project can be, and what pit results are
@@ -621,6 +700,15 @@ def import_layers(pid):
             slot = IMPORT_SLOT['target'].get(l['slot'])
             if slot is None:
                 skipped.append(f'{l["name"]} (a target raster has no sample values to trace)'); continue
+            if slot == 'samples':
+                from . import transfer
+                kind, ft = transfer.target_kind(l, src_store.pdir(src['id']))
+                if kind == 'occurrences':          # a label column (Au; Au, Cu ...): known occurrences, not samples
+                    s_ = l['settings']
+                    sett = dict(value_attr=s_.get('value_attr', ''), positive_classes=s_.get('positive_classes', ''),
+                                value_type=s_.get('value_type') or 'auto', cutoff=0.0)
+                    _copy_layer(src_store, src['id'], l, p, 'target', 'occurrences', sett)
+                    done.append(f'{l["name"]} -> known occurrences (labels: {(ft or {}).get("text", "")})'); continue
             if slot == 'samples':
                 dt = PIT_TYPE if l['slot'] == 'pits' else request.form.get(f'dt_{l["id"]}', 'Stream sediment')
                 if dt not in C().DATA_TYPES:
@@ -757,6 +845,22 @@ _FILE_DOC = {
     'hybrid_class.tif': 'Hybrid classes by area: 5 top 2%, 4 top 2-5%, 3 top 5-10%, 2 top 10-25%, 1 rest (colour table, run CRS)',
     'hybrid_tiles.shp': 'Hybrid map as square polygon tiles (with .shx .dbf .prj .cpg): mean / max score, class, WofE, Bel, Dis, Unc, Pls, prior, unmixing P',
     'hybrid_blocks.shp': 'Analysis blocks: held-out correlation, strength, associative factor and a one-line interpretation',
+    'hybrid_subzones.shp': 'Subzones of the final hybrid model (uniform blocks or adaptive quadtree leaves): depth, size, samples, mean / max score, share of high classes',
+    'hybrid_subzones.csv': 'Subzones of the final hybrid model as a table',
+    'aggregator.tif': 'Boolean aggregator, 13 bands with the run CRS: hard-rock and tracing percentiles, class, confidence, confidence class, WofE posterior, Bel, Dis, Unc, Pls, distance to contact, contact multiplicity, halo',
+    'agg_class.tif': 'Aggregator classes: 5 concordant high, 4 concordant medium-high, 3 hard-rock only, 2 tracing only, 1 neither (colour table, run CRS)',
+    'agg_confidence.tif': 'Confidence of source mineralisation per cell (0-1, run CRS)',
+    'agg_tiles.shp': 'Aggregator per square tile: percentiles, class, confidence, WofE, Bel/Dis/Unc/Pls, contact distance, multiplicity, halo, lithology',
+    'agg_zones.shp': 'Concordant zones (class 4-5) ranked by confidence: area, occurrences, halo share, lithology, centre',
+    'agg_haloes.shp': 'Inferred primary haloes: concordant ground within the supported contact buffer (junctions flagged)',
+    'agg_zones.csv': 'Concordant zones as a table', 'agg_limits_search.csv': 'Aggregator limit search: share of occurrences and area, Youden J and contrast per limit pair',
+    'agg_folds.csv': 'Aggregator held-out check per spatial group', 'agg_evidence.csv': 'Weights of evidence and belief of every aggregator evidence class',
+    'agg_halo_buffers.csv': 'Contact buffer widths tested for the halo: contrast and studentised contrast',
+    'agg_lithology.csv': 'Per lithology: area, occurrences, concordant share, mean confidence, halo area',
+    'agg_prediction_area.csv': 'Prediction-area curve of the aggregator confidence',
+    'st_agg_map.png': 'Aggregator classes and inferred haloes in projected coordinates',
+    'st_agg_confidence.png': 'Aggregator confidence, belief and uncertainty maps',
+    'st_agg_analytics.png': 'Aggregator analytics: limit search, prediction-area, concentration-area fractal, lithology',
     'hybrid_cv.csv': 'Every method scored on the same spatial-block folds (objective, Spearman, rank-biserial, per fold)',
     'hybrid_folds.csv': 'Outer folds: optimiser chosen, block count, inner and outer scores',
     'hybrid_evidence_weights.csv': 'Weights of evidence, belief and disbelief of every evidence class, and each layer reliability',

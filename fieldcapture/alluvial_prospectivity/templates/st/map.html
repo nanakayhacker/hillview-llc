@@ -10,8 +10,14 @@
     (unmixing alone {{ res.hybrid.cv.data.pooled|ap_num(2) }}){% endif %}</span></h1>
 {% if res.hybrid and res.hybrid.cv %}<p class="ap-small muted">The <b>Hybrid</b> layers (on by default) combine the unmixing, weights of evidence,
   belief functions and the plausibility, tuned by {{ res.hybrid.final.optimiser }} on held-out samples
-  ({{ res.hybrid.final.blocks }} x {{ res.hybrid.final.blocks }} block{{ 's' if res.hybrid.final.blocks > 1 }}). The classes rank ground by area
+  (blocks {% if res.hybrid.final.blocks is number %}{{ res.hybrid.final.blocks }} x {{ res.hybrid.final.blocks }}{% else %}{{ res.hybrid.final.blocks }}{% endif %}). The classes rank ground by area
   (top 2%, 2-5%, 5-10%, 10-25%); they are not probabilities. <a href="{{ url_for('.validation', pid=p.id, rid=r.id) }}#hybrid">How well it predicts</a>.</p>{% endif %}
+{% if res.aggregator and res.aggregator.class_area %}{% set ca = res.aggregator.class_area %}<p class="ap-small muted">The <b>Aggregator</b> layers
+  overlay the hard-rock map and the tracing: {{ (ca['Concordant high'] + ca['Concordant medium-high'])|ap_num(2) }} km&sup2; is concordant
+  (dark red / red){% if res.aggregator.occurrences %}, holding {{ res.aggregator.occ_concordant }} of {{ res.aggregator.occurrences }} known occurrences{% endif %};
+  purple is hard-rock only, blue tracing only. Click a cell for its confidence of source mineralisation.
+  <a href="{{ url_for('.validation', pid=p.id, rid=r.id) }}#aggregator">Checks</a>.</p>
+{% elif res.aggregator and res.aggregator.skipped %}<p class="ap-small muted">Aggregator: {{ res.aggregator.skipped }}</p>{% endif %}
 <div class="ap-mapwrap">
   <div id="ap-map" class="ap-map"
        data-web="{{ url_for('.web_file', pid=p.id, rid=r.id, fn='') }}"

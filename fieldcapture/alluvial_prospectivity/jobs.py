@@ -17,6 +17,7 @@ class JobManager:
         self.pool = ThreadPoolExecutor(max_parallel_runs, thread_name_prefix=f"{getattr(store, 'mode', 'ap')}-run")
         self.cancel_flags: dict[str, threading.Event] = {}
         self.lock = threading.Lock()
+        self.registry = {}                  # app.extensions: lets a finished hard-rock run reach the tracing module
 
     def submit(self, proj: dict) -> dict:
         chk = ingest.check_project(proj)
@@ -54,9 +55,38 @@ class JobManager:
                                      objective=h.get('objective'))
         elif h.get('skipped'):
             summary['hybrid'] = dict(skipped=h['skipped'])
+        a = res.get('aggregator') or {}
+        if a.get('class_area'):
+            ca = a['class_area']
+            summary['aggregator'] = dict(concordant_km2=round(ca.get('Concordant high', 0) + ca.get('Concordant medium-high', 0), 3),
+                                         high_km2=ca.get('Concordant high'), occurrences=a.get('occurrences'),
+                                         occ_concordant=a.get('occ_concordant'), halo_m=(a.get('halo') or {}).get('width'),
+                                         heldout_ratio=(a.get('heldout') or {}).get('ratio'))
+        elif a.get('skipped'):
+            summary['aggregator'] = dict(skipped=a['skipped'])
         self.store.update_run(pid, rid, status='done', progress=1.0, stage='Finished', summary=summary,
                               finished=time.strftime('%Y-%m-%d %H:%M:%S'), stage_times=res.get('stage_times'))
         log(f'Finished in {summary["minutes"]} min: {summary["zones"]} source zone(s), {summary["followup"]} follow-up site(s).')
+
+    def _send_to_st(self, pid, rid, run_now, log):
+        """Hard-rock -> Source-Pathway-Trap, as the run's parameters ask. A failure here never fails the run."""
+        ext = self.registry.get('source_pathway_trap')
+        if not ext:
+            log('Send to Source-Pathway-Trap: the tracing module is not mounted.'); return
+        try:
+            from . import transfer
+            st, rep = transfer.hr_to_st(self.store, pid, rid, ext['store'], log=log)
+            self.store.update_run(pid, rid, st_link=dict(pid=st['id'], name=st['name'], ready=rep['ready'],
+                                                         errors=rep['errors']))
+            if run_now:
+                if rep['ready']:
+                    r2 = ext['jobs'].submit(st)
+                    self.store.update_run(pid, rid, st_link=dict(pid=st['id'], name=st['name'], ready=True, rid=r2['id']))
+                    log(f'Source-Pathway-Trap run {r2["id"]} queued for "{st["name"]}".')
+                else:
+                    log('Source-Pathway-Trap run not started: ' + '; '.join(rep['errors']))
+        except Exception as e:  # noqa: BLE001
+            log(f'Send to Source-Pathway-Trap failed: {type(e).__name__}: {e}')
 
     def cancel(self, pid, rid):
         ev = self.cancel_flags.get(rid)
@@ -115,6 +145,8 @@ class JobManager:
             self.store.update_run(pid, rid, status='done', progress=1.0, stage='Finished', summary=summary,
                                   finished=time.strftime('%Y-%m-%d %H:%M:%S'), stage_times=res.get('stage_times'))
             log(f'Finished in {summary["minutes"]} min. Winner: {summary["winner_label"]}.')
+            if mode == 'hardrock' and params.get('st_transfer') in ('transfer', 'transfer and run'):
+                self._send_to_st(pid, rid, params['st_transfer'] == 'transfer and run', log)
         except Cancelled:
             self.store.update_run(pid, rid, status='cancelled', stage='Cancelled', finished=time.strftime('%Y-%m-%d %H:%M:%S'))
             log('Cancelled by the user.')

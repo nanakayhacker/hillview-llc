@@ -211,32 +211,71 @@ class Setup:
             K = np.zeros(0, np.int64); binv = np.zeros(nd, np.int64); cls = np.zeros((1, 0), np.int64)
         self.K = K
         self.missing = [e.get('missing') for e in evidence]
-        # block candidates
+        # block candidates: uniform n x n squares, and adaptive quadtree subzones (squares split into four only where
+        # at least two of the quarters hold enough samples; each subzone is pulled towards its parent, not the region)
         side_cells = lambda n: int(np.ceil(max(T.W, T.H) / n))
         txt = str(params.get('hybrid_blocks', 'auto')).strip().lower()
         cand_n = [1, 2, 3, 4, 6] if txt in ('', 'auto') else sorted({max(1, int(float(x))) for x in txt.replace(';', ',').split(',') if x.strip()})
         min_s = int(params.get('hybrid_min_block_samples', 12))
-        self.cands = []
+        dmax = int(params.get('hybrid_adaptive_depth', 4) or 0)
+        srow = np.concatenate([R['S']['cell'] // T.W for R in LR]); scol = np.concatenate([R['S']['cell'] % T.W for R in LR])
+        parts = []
         for n in cand_n:
-            s = side_cells(n); nbx = int(np.ceil(T.W / s))
-            blk = (rows // s) * nbx + (cols // s)
-            sblk = [((S['cell'] // T.W) // s) * nbx + ((S['cell'] % T.W) // s) for S in (R['S'] for R in LR)]
-            counts = np.bincount(np.concatenate(sblk))
-            if n > 1 and (counts >= min_s).sum() < 2:
+            s_ = side_cells(n); nbx = int(np.ceil(T.W / s_)); nby = int(np.ceil(T.H / s_))
+            leaves = [dict(r0=by * s_, c0=bx * s_, size=s_, depth=1 if n > 1 else 0, label=f'B{by + 1}-{bx + 1}' if n > 1 else 'whole area')
+                      for by in range(nby) for bx in range(nbx)]
+            parent = np.array([-1] + [0] * len(leaves)) if n > 1 else np.array([-1])
+            leaf_node = np.arange(1, len(leaves) + 1) if n > 1 else np.array([0])
+            parts.append(dict(n=n, kind='uniform', label=f'{n} x {n}', side=s_, leaves=leaves, parent=parent, leaf_node=leaf_node))
+        if dmax > 0:
+            seen_sig = set()
+            for d in range(2, dmax + 1):
+                q = _quadtree(T.H, T.W, srow, scol, min_s, d)
+                sig = tuple((l['r0'], l['c0'], l['size']) for l in q['leaves'])
+                if len(q['leaves']) < 3 or sig in seen_sig or len({l['size'] for l in q['leaves']}) < 2:
+                    continue                      # no split, the same as a shallower tree, or a plain uniform grid
+                seen_sig.add(sig)
+                parts.append(dict(n=len(q['leaves']), kind='adaptive', label=f'adaptive, depth {d} ({len(q["leaves"])} subzones)',
+                                  side=min(l['size'] for l in q['leaves']), leaves=q['leaves'], parent=q['parent'],
+                                  leaf_node=q['leaf_node'], depth=d))
+        self.cands = []
+        for P_ in parts:
+            leaves = P_['leaves']
+            lid = np.full((T.H, T.W), -1, np.int64)
+            for i, l in enumerate(leaves):
+                lid[l['r0']:l['r0'] + l['size'], l['c0']:l['c0'] + l['size']] = i
+            blk = lid[rows, cols]
+            sblk = [lid[S['cell'] // T.W, S['cell'] % T.W] for S in (R['S'] for R in LR)]
+            counts = np.bincount(np.concatenate(sblk), minlength=len(leaves))
+            if P_['n'] > 1 and (counts >= min_s).sum() < 2:
                 continue
-            full = binv * (int(blk.max()) + 1) + blk
+            nb = len(leaves)
+            full = binv * nb + blk
             uc, inv = np.unique(full, return_inverse=True)
-            cblock = (uc % (int(blk.max()) + 1)).astype(np.int64)
-            cbase = (uc // (int(blk.max()) + 1)).astype(np.int64)
+            cblock = (uc % nb).astype(np.int64)
+            cbase = (uc // nb).astype(np.int64)
             cnt = np.bincount(inv, minlength=len(uc)).astype(float)
             M = []
             for R in LR:
                 lab = R['U']['lab'][dom]; ok = lab >= 0
                 M.append(_row_norm(sparse.coo_matrix((np.ones(ok.sum()), (lab[ok], inv[ok])),
                                                      shape=(len(R['U']['area_m2']), len(uc)))))
-            self.cands.append(dict(n=n, side_m=s * T.cell, nbx=nbx, blk=blk.astype(np.int32), inv=inv.astype(np.int32),
-                                   ncombo=len(uc), cblock=cblock, ccls=cls[cbase], cnt=cnt, M=M, nblk=int(blk.max()) + 1,
-                                   sblk=sblk, occupied=int((counts > 0).sum()), rich=int((counts >= min_s).sum())))
+            par = np.asarray(P_['parent'], np.int64)
+            depth = np.zeros(len(par), np.int64)
+            for i in range(1, len(par)):
+                depth[i] = depth[par[i]] + 1 if par[i] >= 0 else 0
+            for l in leaves:
+                l['x0'] = T.grid.x0 + l['c0'] * T.cell; l['y1'] = T.grid.y1 - l['r0'] * T.cell
+                l['side_m'] = l['size'] * T.cell
+                l['w_m'] = max(0, min(l['size'], T.W - l['c0'])) * T.cell      # clipped to the grid
+                l['h_m'] = max(0, min(l['size'], T.H - l['r0'])) * T.cell
+            self.cands.append(dict(n=P_['n'], kind=P_['kind'], label=P_['label'], side_m=P_['side'] * T.cell,
+                                   blk=blk.astype(np.int32), inv=inv.astype(np.int32), leaves=leaves,
+                                   tree=dict(parent=par, order=np.argsort(depth, kind='stable'),
+                                             leaf_node=np.asarray(P_['leaf_node'], np.int64)),
+                                   ncombo=len(uc), cblock=cblock, ccls=cls[cbase], cnt=cnt, M=M, nblk=nb,
+                                   sblk=sblk, occupied=int((counts > 0).sum()), rich=int((counts >= min_s).sum()),
+                                   samples=counts))
         # unit means of the prior; operators
         pr = T.prior[dom]
         self.prior_dom = pr
@@ -320,11 +359,39 @@ class State:
 
     @staticmethod
     def _tables(H, C, Nc, Dc):
+        """Per block (leaf) class distributions, each pulled by KAPPA pseudo-units towards its parent's (the parent's
+        towards its own parent, up to the whole area): a subzone with few samples keeps the relation of the larger
+        square it sits in, one with many learns its own."""
         nb = C['nblk']; out = dict(N=float(Nc.sum()), D=float(Dc.sum()))
         Ng, Dg = Nc.sum(), Dc.sum()
         rg = (Dg + EPS) / (Ng + 2 * EPS)
+        tree = C.get('tree')
         Nb = np.bincount(C['cblock'], Nc, minlength=nb); Db = np.bincount(C['cblock'], Dc, minlength=nb)
-        rb = (Db + KAPPA * rg) / (Nb + KAPPA)
+        if tree is None:
+            tree = dict(parent=np.array([-1] + [0] * nb) if nb > 1 else np.array([-1]),
+                        leaf_node=np.arange(1, nb + 1) if nb > 1 else np.array([0]))
+            tree['order'] = np.arange(len(tree['parent']))
+        par, order, leaf_node = tree['parent'], tree['order'], tree['leaf_node']
+        nn = len(par)
+
+        def up(x):                                  # leaf sums -> node sums (every ancestor holds its leaves)
+            a = np.zeros((nn,) + x.shape[1:]); np.add.at(a, leaf_node, x)
+            for i in order[::-1]:
+                if par[i] >= 0:
+                    a[par[i]] += a[i]
+            return a
+
+        def down(cnt, base):                        # root = base; child = (own counts + KAPPA x parent) / (n + KAPPA)
+            p = np.zeros((nn,) + np.shape(base)); p[order[0]] = base
+            for i in order[1:]:
+                v = cnt[i] + KAPPA * p[par[i]]
+                p[i] = v / v.sum() if np.ndim(base) else v
+            return p
+        nN, nD = up(Nb), up(Db)
+        r = np.zeros(nn); r[order[0]] = rg
+        for i in order[1:]:
+            r[i] = (nD[i] + KAPPA * r[par[i]]) / (nN[i] + KAPPA)
+        rb = r[leaf_node]
         out['lz'] = np.log(rb / (1 - rb))[C['cblock']]
         nL = H.nL
         Wc = np.zeros((C['ncombo'], nL)); Bc = np.zeros((C['ncombo'], nL)); Dsc = np.zeros((C['ncombo'], nL))
@@ -335,8 +402,8 @@ class State:
             pDg = (Dk + EPS) / (Dk.sum() + EPS * k); pNg = (Nk - Dk + EPS) / ((Nk - Dk).sum() + EPS * k)
             idx = C['cblock'] * k + cl
             Nbk = np.bincount(idx, Nc, minlength=nb * k).reshape(nb, k); Dbk = np.bincount(idx, Dc, minlength=nb * k).reshape(nb, k)
-            pD = Dbk + KAPPA * pDg; pD /= pD.sum(1, keepdims=True)
-            pN = np.maximum(Nbk - Dbk, 0) + KAPPA * pNg; pN /= pN.sum(1, keepdims=True)
+            pD = down(up(Dbk), pDg)[leaf_node]
+            pN = down(up(np.maximum(Nbk - Dbk, 0)), pNg)[leaf_node]
             W = np.log(pD / pN)
             WD = pD / pN; WnD = (1 - pD) / np.maximum(1 - pN, 1e-12)
             miss = (getattr(H, 'missing', None) or [None] * nL)[L]
@@ -352,6 +419,41 @@ class State:
             out['W_block'].append(dict(W=W, Bel=Bel, Dis=Dis, N=Nbk, D=Dbk))
         out.update(Wc=Wc, Bc=Bc, Dc=Dsc)
         return out
+
+
+def _quadtree(H_, W_, srow, scol, min_s, dmax, min_cells=8):
+    """Adaptive subzones: start from one square over the grid; split a square into four while it is shallower than
+    dmax, at least 2 x min_cells wide, and at least two of its quarters hold min_s samples (or one quarter holds
+    2 x min_s, enough to be split again: samples crowded in one corner still get fine subzones). Quarters with few
+    samples stay whole (as subzones pulled to their parent). Returns leaves (r0, c0, size, depth, label) and the node tree."""
+    S0 = max(H_, W_)
+    nodes = [dict(r0=0, c0=0, size=S0, depth=0, parent=-1, label='Q')]
+    leaves, leaf_node = [], []
+    stack = [0]
+    while stack:
+        i = stack.pop(); nd = nodes[i]
+        kids = []
+        if nd['depth'] < dmax and nd['size'] >= 2 * min_cells:
+            h = int(np.ceil(nd['size'] / 2))
+            for k, (dr, dc) in enumerate(((0, 0), (0, 1), (1, 0), (1, 1))):
+                r0, c0 = nd['r0'] + dr * h, nd['c0'] + dc * h
+                if r0 >= H_ or c0 >= W_:
+                    continue
+                cnt = int(((srow >= r0) & (srow < r0 + h) & (scol >= c0) & (scol < c0 + h)).sum())
+                kids.append((r0, c0, h, cnt, k))
+        if kids and (sum(c >= min_s for *_, c, _ in kids) >= 2 or max(c for *_, c, _ in kids) >= 2 * min_s):
+            for r0, c0, h, cnt, k in sorted(kids, key=lambda t: -t[4]):
+                nodes.append(dict(r0=r0, c0=c0, size=h, depth=nd['depth'] + 1, parent=i, label=f'{nd["label"]}{k + 1}'))
+                stack.append(len(nodes) - 1)
+        else:
+            leaves.append(dict(r0=nd['r0'], c0=nd['c0'], size=nd['size'], depth=nd['depth'],
+                               label=nd['label'] if nd['label'] != 'Q' else 'whole area'))
+            leaf_node.append(i)
+    order = sorted(range(len(leaves)), key=lambda j: (leaves[j]['r0'], leaves[j]['c0']))
+    leaves = [leaves[j] for j in order]; leaf_node = [leaf_node[j] for j in order]
+    for l in leaves:                                # Q.2.4 = second quarter, then its fourth quarter
+        l['label'] = 'Q' + '.'.join(l['label'][1:]) if l['label'].startswith('Q') and len(l['label']) > 1 else l['label']
+    return dict(leaves=leaves, parent=np.array([n['parent'] for n in nodes], np.int64), leaf_node=np.array(leaf_node, np.int64))
 
 
 # --------------------------------------------------------------------------------------------- the model
@@ -438,7 +540,7 @@ def run(T, LR, params, occ, seed, log=print, cancel=lambda: False, progress=lamb
     kind = str(params.get('hybrid_objective', 'blend'))
     thr = [float(R['threshold']) for R in LR]
     log(f'Hybrid: {H.nL} evidence layers ({", ".join(e["name"] for e in evidence) or "none"}); block candidates '
-        + ', '.join(f'{C["n"]} x {C["n"]} ({C["side_m"] / 1000:.1f} km)' for C in H.cands)
+        + ', '.join(f'{C["label"]} ({C["side_m"] / 1000:.1f} km{" smallest" if C["kind"] == "adaptive" else ""})' for C in H.cands)
         + f'; {fold_desc}; optimisers {", ".join(names)}, {budget} evaluations each.')
     cache = {}
 
@@ -490,7 +592,7 @@ def run(T, LR, params, occ, seed, log=print, cancel=lambda: False, progress=lamb
         row = dict(fold=f + 1, optimiser=best, inner={k: round(v['best'], 4) for k, v in res.items()})
         gbest = res[best]['g']
         m = Model(H, st, gbest)
-        row['blocks'] = H.cands[m.ci]['n']
+        row['blocks'] = H.cands[m.ci]['label']
         for l, gr in enumerate(groups):
             rows = np.flatnonzero(gr == f)
             if not len(rows):
@@ -514,7 +616,7 @@ def run(T, LR, params, occ, seed, log=print, cancel=lambda: False, progress=lamb
         row['outer'] = {k: _wscore([oof[k][l][gr == f] for l, gr in enumerate(groups)],
                                    [LR[l]['S']['obs'][gr == f] for l, gr in enumerate(groups)], thr, kind) for k in methods}
         outer.append(row)
-        log(f'Hybrid fold {f + 1}/{nG}: optimiser {best} (inner {res[best]["best"]:.3f}), {row["blocks"]} x {row["blocks"]} blocks; '
+        log(f'Hybrid fold {f + 1}/{nG}: optimiser {best} (inner {res[best]["best"]:.3f}), blocks {row["blocks"]}; '
             f'held-out correlation {row["outer"]["hybrid"]:.3f} against {row["outer"]["data"]:.3f} for the unmixing alone.')
     # final model on all samples
     best, res_final = search(list(range(nG)), 'final', seed + 99)
@@ -527,7 +629,7 @@ def run(T, LR, params, occ, seed, log=print, cancel=lambda: False, progress=lamb
     summary.update(mstats)
     summary['interpretation'] = _interpret(summary, evidence)
     summary['minutes'] = round((time.time() - t_start) / 60, 2)
-    log(f'Hybrid: final optimiser {best}, {mf.C["n"]} x {mf.C["n"]} blocks; outer cross-validated correlation '
+    log(f'Hybrid: final optimiser {best}, blocks {mf.C["label"]}; outer cross-validated correlation '
         f'{summary["cv"]["hybrid"]["pooled"]:.3f} (unmixing alone {summary["cv"]["data"]["pooled"]:.3f}, inverse-distance '
         f'{summary["cv"]["idw"]["pooled"]:.3f}; {OBJ_LABEL[kind]}); {summary["minutes"]:.1f} min.')
     return maps, summary
@@ -644,8 +746,15 @@ def _summary(H, LR, groups, nG, fold_desc, names, methods, oof, outer, best, res
                            timed_out=[k for k, v in res_final.items() if v['timed_out']],
                            hist={k: v['hist'] for k, v in res_final.items()},
                            weights={c: round(float(x), 3) for c, x in zip(COMP, w)},
-                           blocks=C['n'], block_side_m=round(C['side_m'], 1), n_blocks_occupied=C['occupied'],
-                           candidates=[dict(n=c['n'], side_m=round(c['side_m'], 1), rich_blocks=c['rich']) for c in H.cands]),
+                           blocks=C['label'], block_kind=C['kind'], n_subzones=int(C['nblk']),
+                           block_side_m=round(C['side_m'], 1), n_blocks_occupied=C['occupied'],
+                           subzones=[dict(id=i, label=l['label'], depth=int(l['depth']), side_m=round(l['side_m'], 1),
+                                          samples=int(C['samples'][i]),
+                                          bounds=[round(l['x0'], 1), round(l['y1'] - l['h_m'], 1),
+                                                  round(l['x0'] + l['w_m'], 1), round(l['y1'], 1)])
+                                     for i, l in enumerate(C['leaves']) if l['w_m'] > 0 and l['h_m'] > 0],
+                           candidates=[dict(label=c['label'], kind=c['kind'], n=int(c['nblk']), side_m=round(c['side_m'], 1),
+                                            rich_blocks=c['rich']) for c in H.cands]),
                 evidence=layers, ci_ratio=round(ci_ratio, 3) if ci_ratio else None,
                 training=dict(soft_deposit_units=round(observed, 2), unit_cells=round(st.a, 1),
                               training_km2=round(float(st.seen.sum()) * H.T.cell ** 2 / 1e6, 2)))
@@ -655,9 +764,9 @@ def _blocks(H, LR, mf, oof, oof_abl, fac, summary):
     """Per block and layer: out-of-fold correlation; for moderate and high, the associative-factor analysis."""
     from scipy.stats import spearmanr, t as tdist
     C = mf.C
-    if C['n'] == 1:                   # one block: analyse the finest candidate with at least two rich blocks
-        alt = [c for c in H.cands if c['n'] > 1]
-        C = alt[0] if alt else C
+    if C['nblk'] == 1:                # one block: analyse the candidate with the most subzones that has two rich ones
+        alt = [c for c in H.cands if c['nblk'] > 1 and c['rich'] >= 2]
+        C = max(alt, key=lambda c: (c['kind'] == 'adaptive', c['nblk'])) if alt else C
     rows = []
     for l, R in enumerate(LR):
         S = R['S']; o = S['obs']
@@ -666,11 +775,13 @@ def _blocks(H, LR, mf, oof, oof_abl, fac, summary):
             idx = np.flatnonzero(sb == b)
             p = oof['hybrid'][l][idx]; ok = np.isfinite(p)
             idx = idx[ok]; p = p[ok]
-            bx, by = int(b % C['nbx']), int(b // C['nbx'])
-            x0 = H.T.grid.x0 + bx * C['side_m']; y1 = H.T.grid.y1 - by * C['side_m']
-            r = dict(block=int(b), label=f'B{by + 1}-{bx + 1}', layer=S['name'], n=int(len(idx)),
-                     bounds=[round(x0, 1), round(y1 - C['side_m'], 1), round(x0 + C['side_m'], 1), round(y1, 1)],
-                     side_m=round(C['side_m'], 1))
+            if b < 0:
+                continue
+            L = C['leaves'][int(b)]
+            x0 = L['x0']; y1 = L['y1']
+            r = dict(block=int(b), label=L['label'], depth=int(L['depth']), layer=S['name'], n=int(len(idx)),
+                     bounds=[round(x0, 1), round(y1 - L.get('h_m', L['side_m']), 1), round(x0 + L.get('w_m', L['side_m']), 1), round(y1, 1)],
+                     side_m=round(L['side_m'], 1))
             if len(idx) < 8 or np.ptp(o[idx]) == 0:
                 r.update(rho=None, p=None, strength='too few samples' if len(idx) < 8 else 'constant values')
                 rows.append(r); continue
@@ -693,9 +804,14 @@ def _blocks(H, LR, mf, oof, oof_abl, fac, summary):
             else:
                 r['interpretation'] = _block_text(r)
             rows.append(r)
-    return dict(blocks=C['n'], side_m=round(C['side_m'], 1), rows=rows,
-                note=('the model uses one block (the whole area); the analysis uses the finest candidate split'
-                      if mf.C['n'] == 1 and C['n'] > 1 else 'the blocks of the final model'))
+    return dict(blocks=C['label'], kind=C['kind'], n_subzones=int(C['nblk']), side_m=round(C['side_m'], 1), rows=rows,
+                subzones=[dict(id=i, label=l['label'], depth=int(l['depth']), side_m=round(l['side_m'], 1),
+                               samples=int(C['samples'][i]),
+                               bounds=[round(l['x0'], 1), round(l['y1'] - l['h_m'], 1), round(l['x0'] + l['w_m'], 1), round(l['y1'], 1)])
+                          for i, l in enumerate(C['leaves']) if l['w_m'] > 0 and l['h_m'] > 0],
+                note=(('the model uses one block (the whole area); the analysis uses the '
+                       + ('adaptive subzones (split only where the samples support it)' if C['kind'] == 'adaptive' else 'finest candidate split'))
+                      if mf.C['nblk'] == 1 and C['nblk'] > 1 else 'the blocks (subzones) of the final model'))
 
 
 def _r(a, b):
@@ -801,7 +917,13 @@ def _maps(T, H, mf, st, occ):
         cls[sel] = c
     cls[~np.isfinite(hyb)] = np.nan
     post = 1 / (1 + np.exp(-mf.zW))
-    maps = dict(hybrid_score=hyb, hybrid_class=cls, wofe_posterior=full(post[inv]), ebf_belief=full(mf.B[inv]),
+    # the same combination without the plausibility prior: the Boolean aggregator uses it when the prior IS the
+    # hard-rock map, so that map is not counted twice
+    wn = w[[0, 1, 3]]
+    raw_np = (wn[0] * mf.rW[inv] + wn[1] * mf.rB[inv] + wn[2] * st.Prank) / max(float(wn.sum()), 1e-9)
+    u2, ui2, uc2 = np.unique(raw_np, return_inverse=True, return_counts=True)
+    maps_np = full(_wrank(u2, uc2.astype(float))[ui2])
+    maps = dict(hybrid_score=hyb, hybrid_class=cls, hybrid_score_noprior=maps_np, wofe_posterior=full(post[inv]), ebf_belief=full(mf.B[inv]),
                 ebf_disbelief=full(mf.D[inv]), ebf_uncertainty=full(mf.U[inv]), ebf_plausibility=full(mf.B[inv] + mf.U[inv]),
                 hybrid_data_p=full(st.Pc), hybrid_block=full(mf.C['blk'].astype(float)))
     stats = dict(class_area={lab: round(float(np.sum(cls == c)) * T.cell ** 2 / 1e6, 3) for _, c, lab in CLASSES})
@@ -836,9 +958,16 @@ def _interpret(s, evidence):
     oc = ', '.join(f'{k} {v}x' for k, v in sorted(s['optimiser_choice'].items(), key=lambda t: -t[1]))
     out.append(f'Optimiser: {f["optimiser"]} gave the best cross-validated correlation for the final model '
                f'({", ".join(f"{k} {v:.3f}" for k, v in f["inner"].items())}); chosen in the outer folds: {oc}.')
-    bc = ', '.join(f'{k} x {k}: {v}' for k, v in sorted(s['block_choice'].items()))
-    out.append(f'Block size: {f["blocks"]} x {f["blocks"]} blocks of {f["block_side_m"] / 1000:.1f} km'
-               + (' (one model for the whole area)' if f['blocks'] == 1 else ' (each block keeps its own evidence weights, pulled to the regional ones where it has few samples)')
+    bc = ', '.join(f'{k}: {v}' for k, v in sorted(s['block_choice'].items(), key=lambda t: str(t[0])))
+    if f.get('block_kind') == 'adaptive':
+        out.append(f'Subzones: {f["blocks"]}, smallest {f["block_side_m"] / 1000:.2f} km. The area was split into quarters '
+                   'only where at least two quarters hold enough samples, so dense ground has small subzones and sparse '
+                   'ground stays in larger ones; each subzone keeps its own evidence weights, pulled first to its parent '
+                   'zone and then to the region where it has few samples'
+                   + f'; chosen in the outer folds: {bc}.')
+    else:
+        out.append(f'Block size: {f["blocks"]} blocks of {f["block_side_m"] / 1000:.1f} km'
+               + (' (one model for the whole area)' if f.get('n_subzones', 2) == 1 else ' (each block keeps its own evidence weights, pulled to the regional ones where it has few samples)')
                + f'; chosen in the outer folds: {bc}.')
     wt = f['weights']
     out.append('Weights of the final combination: ' + ', '.join(f'{COMP_LABEL[k].lower()} {v:.2f}' for k, v in wt.items()) + '.')

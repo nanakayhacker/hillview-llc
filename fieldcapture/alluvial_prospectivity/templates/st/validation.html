@@ -19,7 +19,7 @@
     <div><span>Inverse distance</span><b>{{ h.cv.idw.pooled|ap_num(2) }}</b><em>neighbouring samples, no geology</em></div>
     <div><span>Verdict</span><b style="font-size:1rem;line-height:1.3">{{ h.verdict }}</b><em>nothing is called better unless the interval excludes 0</em></div>
     <div><span>Optimiser (final)</span><b>{{ h.final.optimiser }}</b><em>best inner cross-validated score of {{ h.optimisers|length }}</em></div>
-    <div><span>Blocks</span><b>{{ h.final.blocks }} x {{ h.final.blocks }}</b><em>{{ (h.final.block_side_m / 1000)|round(1) }} km squares, chosen by the optimiser</em></div>
+    <div><span>Blocks</span><b>{% if h.final.blocks is number %}{{ h.final.blocks }} x {{ h.final.blocks }}{% else %}{{ h.final.blocks }}{% endif %}</b><em>{% if h.final.block_kind == 'adaptive' %}{{ h.final.n_subzones }} adaptive subzones, smallest {{ (h.final.block_side_m / 1000)|round(2) }} km{% else %}{{ (h.final.block_side_m / 1000)|round(1) }} km squares{% endif %}, chosen by the optimiser</em></div>
     {% if h.ci_ratio %}<div><span>Conditional independence</span><b>{{ h.ci_ratio|ap_num(2) }}</b><em>predicted / observed soft count (0.85-1.15 fine)</em></div>{% endif %}
     {% if h.occurrences %}<div><span>Known occurrences</span><b>{{ h.occurrences.in_top10 }} / {{ h.occurrences.n }}</b><em>in the top 10% of the hybrid map (never used to train)</em></div>{% endif %}
   </div>
@@ -37,7 +37,7 @@
   <h4>Outer folds</h4>
   <div class="table-wrap"><table class="ap-compact">
     <tr><th>Fold</th><th>Optimiser chosen</th><th>Blocks</th>{% for o in h.optimisers %}<th>{{ o }} (inner)</th>{% endfor %}<th>Hybrid (held out)</th><th>Unmixing alone</th><th>Inverse distance</th></tr>
-    {% for f in h.outer %}<tr><td>{{ f.fold }}</td><td>{{ f.optimiser }}</td><td>{{ f.blocks }} x {{ f.blocks }}</td>{% for o in h.optimisers %}<td>{{ f.inner[o]|ap_num(3) }}</td>{% endfor %}
+    {% for f in h.outer %}<tr><td>{{ f.fold }}</td><td>{{ f.optimiser }}</td><td>{% if f.blocks is number %}{{ f.blocks }} x {{ f.blocks }}{% else %}{{ f.blocks }}{% endif %}</td>{% for o in h.optimisers %}<td>{{ f.inner[o]|ap_num(3) }}</td>{% endfor %}
       <td>{{ f.outer.hybrid|ap_num(3) }}</td><td>{{ f.outer.data|ap_num(3) }}</td><td>{{ f.outer.idw|ap_num(3) }}</td></tr>{% endfor %}
   </table></div>
   <h4>Evidence layers</h4>
@@ -49,7 +49,7 @@
   <p class="muted ap-small">Final weights: {% for k, v in h.final.weights.items() %}{{ {'wofe': 'weights of evidence', 'ebf': 'belief', 'prior': 'plausibility', 'data': 'unmixing'}[k] }} {{ v|ap_num(2) }}{{ ', ' if not loop.last }}{% endfor %}.
     Training ground: {{ h.training.training_km2 }} km2 seen by the samples, {{ h.training.soft_deposit_units }} soft source units.</p>
   {% set BA = h.blocks_analysis %}
-  <h4>Blocks <span class="muted ap-small">{{ BA.blocks }} x {{ BA.blocks }} blocks of {{ (BA.side_m / 1000)|round(1) }} km ({{ BA.note }})</span></h4>
+  <h4>Blocks <span class="muted ap-small">blocks {% if BA.blocks is number %}{{ BA.blocks }} x {{ BA.blocks }}{% else %}{{ BA.blocks }}{% endif %}, smallest {{ (BA.side_m / 1000)|round(2) }} km ({{ BA.note }})</span></h4>
   <div class="table-wrap"><table class="ap-compact">
     <tr><th>Block</th><th>Layer</th><th>Samples</th><th>rho (held out)</th><th>p</th><th>Strength</th><th>Unmixing alone</th><th>Inverse distance</th><th>Interpretation</th></tr>
     {% for b in BA.rows %}<tr><td>{{ b.label }}</td><td>{{ b.layer }}</td><td>{{ b.n }}</td><td>{{ b.rho|ap_num(2) }}</td><td>{{ b.p|ap_num(3) }}</td><td>{{ b.strength }}</td>
@@ -73,6 +73,45 @@
 </div>
 {% elif h and h.skipped %}
 <div class="card" id="hybrid"><h3>{{ icon('flask') }} Hybrid model</h3><p class="ap-small muted">{{ h.skipped }}</p></div>
+{% endif %}
+
+{% set A = res.aggregator %}
+{% if A and A.class_area %}
+<div class="card" id="aggregator">
+  <h3>{{ icon('layers') }} Boolean aggregator <span class="muted ap-small">hard-rock prospectivity x source tracing, contact haloes and confidence
+    &middot; <a href="{{ url_for('.guide', pid=p.id) }}#aggregator">how it works</a></span></h3>
+  {% set ca = A.class_area %}
+  <div class="ap-kpis">
+    <div><span>Concordant ground</span><b>{{ (ca['Concordant high'] + ca['Concordant medium-high'])|ap_num(2) }} km&sup2;</b><em>of {{ A.common_km2|ap_num(1) }} km&sup2; both maps cover; {{ ca['Concordant high']|ap_num(2) }} km&sup2; high on both</em></div>
+    <div><span>Limits (percentiles)</span><b style="font-size:1rem;line-height:1.3">medium H &ge; {{ A.limits.medium.h|ap_num(0) }}, S &ge; {{ A.limits.medium.s|ap_num(0) }}<br>high H &ge; {{ A.limits.high.h|ap_num(0) }}, S &ge; {{ A.limits.high.s|ap_num(0) }}</b><em>{{ A.limits.how }}</em></div>
+    {% if A.occurrences %}<div><span>Known occurrences inside</span><b>{{ A.occ_concordant }} / {{ A.occurrences }}</b><em>{% if A.oof_used %}hard-rock values out-of-fold for {{ A.oof_used }}{% else %}occurrence cells in classes 4-5{% endif %}</em></div>{% endif %}
+    {% if A.heldout %}<div><span>Held out</span><b>{{ A.heldout.capture_pct|ap_num(0) }}% in {{ A.heldout.area_pct|ap_num(1) }}%</b><em>of the left-out occurrences in that share of the ground (ratio {{ A.heldout.ratio|ap_num(1) }}; {{ A.heldout.groups }})</em></div>{% endif %}
+    {% if A.confidence.heldout %}<div><span>Confidence, held out</span><b>AUC {{ A.confidence.heldout.auc|ap_num(2) }}</b><em>{{ A.confidence.heldout.top10|ap_num(0) }}% of left-out occurrences in the top 10%</em></div>{% endif %}
+    {% if A.confidence.ci_ratio %}<div><span>Conditional independence</span><b>{{ A.confidence.ci_ratio|ap_num(2) }}</b><em>predicted / observed occurrences (0.85-1.15 fine; above: read the posterior as a ranking)</em></div>{% endif %}
+    {% if A.halo.width %}<div><span>Primary halo buffer</span><b>{{ A.halo.width|ap_num(0) }} m</b><em>{{ A.halo.status }}; {{ A.halo.halo_km2|ap_num(2) }} km&sup2; halo, {{ A.halo.junction_km2|ap_num(2) }} km&sup2; at contact junctions</em></div>{% endif %}
+  </div>
+  <h4>What the results say</h4>
+  <ul class="ap-small">{% for t in A.interpretation %}<li>{{ t }}</li>{% endfor %}</ul>
+  <h4>Area and occurrences per class</h4>
+  <div class="table-wrap"><table class="ap-compact">
+    <tr><th>Class</th><th>Area (km&sup2;)</th><th>Share</th><th>Occurrences</th></tr>
+    {% for k, v in ca.items() %}<tr><td>{{ k }}</td><td>{{ v|ap_num(3) }}</td><td>{{ (100 * v / A.common_km2)|round(1) }}%</td><td>{{ (A.occ_in_classes or {}).get(k, 0) }}</td></tr>{% endfor %}
+  </table></div>
+  {% if A.halo.buffers %}<h4>Contact buffers tested for the halo</h4>
+  <div class="table-wrap"><table class="ap-compact">
+    <tr><th>Buffer (m)</th><th>Area %</th><th>Occurrences inside</th><th>C</th><th>C / s(C)</th></tr>
+    {% for b in A.halo.buffers %}<tr{% if b.buffer_m == A.halo.width %} style="font-weight:600"{% endif %}><td>{{ b.buffer_m|ap_num(0) }}</td><td>{{ b.area_pct|ap_num(1) }}</td><td>{{ b.occ_in }} ({{ b.occ_pct|ap_num(0) }}%)</td><td>{{ b.C|ap_num(2) }}</td><td>{{ b.Cs|ap_num(2) }}</td></tr>{% endfor %}
+  </table></div>{% endif %}
+  {% if A.lithology %}<h4>Per lithology</h4>
+  <div class="table-wrap"><table class="ap-compact">
+    <tr><th>Lithology</th><th>Area (km&sup2;)</th><th>Occurrences</th><th>Concordant %</th><th>Mean confidence</th><th>Halo (km&sup2;)</th></tr>
+    {% for l in A.lithology[:15] %}<tr><td>{{ l.lithology }}</td><td>{{ l.area_km2|ap_num(2) }}</td><td>{{ l.occurrences }}</td><td>{{ l.concordant_pct|ap_num(1) }}</td><td>{{ l.mean_confidence|ap_num(2) }}</td><td>{{ l.halo_km2|ap_num(3) }}</td></tr>{% endfor %}
+  </table></div>{% endif %}
+  <p class="muted ap-small">Downloads (Files page): aggregator.tif, agg_class.tif, agg_confidence.tif, agg_tiles.shp, agg_zones.shp, agg_haloes.shp, all in the run CRS.
+    The classes and confidence rank ground for ground truthing; they do not prove a deposit.</p>
+</div>
+{% elif A and A.skipped %}
+<div class="card" id="aggregator"><h3>{{ icon('layers') }} Boolean aggregator</h3><p class="ap-small muted">{{ A.skipped }}</p></div>
 {% endif %}
 
 {% for L in res.layers %}
