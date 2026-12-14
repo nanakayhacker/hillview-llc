@@ -140,7 +140,8 @@ def test_knowledge_candidates_and_nested_ensembles_are_rebuilt(data):
     pl = xai.Players(d, 0.9, 0, d.meta.get('feature_doc'))
     ev = xai.Evaluator(d, pl, [xai.make_member(d, c, final) for c in final['ens:all']['members']], xai.Pct(S2))
     cells = np.arange(0, len(d.cells), 7)
-    assert np.max(np.abs(ev.same(cells)[:, 0] - final['ens:all']['pct'][cells])) <= 1.0001 / len(d.cells)
+    # at most one rank apart; the stored percentiles are float32, so allow its rounding on top (Windows hit 1/n + 1e-8)
+    assert np.max(np.abs(ev.same(cells)[:, 0] - final['ens:all']['pct'][cells])) <= 1.0 / len(d.cells) + 1e-6
     assert ev.Q == 1 + 4                                                                  # every member reported
 
 
