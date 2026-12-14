@@ -4,7 +4,22 @@
 {% set p = None %}{% set r = None %}
 {% include "ap/_head.html" %}
 <h1>{{ icon('target', size=28) }} {{ ap_module }}</h1>
-{% if ap_mode == 'hardrock' %}
+{% if ap_mode == 'sourcetrap' %}
+<p class="muted">Traces gold back from where it was sampled (the sink) along the way it travelled (the pathway) to the ground it
+  most probably came from (the source), and forward again to where it would be trapped. Choose what each sample layer is
+  &mdash; stream sediment, heavy-mineral concentrate, placer grade, soil, rock chip or any other point layer with a gold value
+  &mdash; and the module picks the matching transport model: drainage samples are unmixed over their sub-catchments
+  (conservative mixing, the inverse of the Hawkes dilution relation), soils over their upslope footprint, rock chips in place.
+  Transport and erosion variants are kept only when held-out samples prove them better, every result carries bootstrap
+  uncertainty, resolution and a recovery test, and the hard-rock geology (or a hard-rock prospectivity raster) weighs where a
+  source is geologically plausible. Alluvial and hard-rock projects use the same data: import their layers in one step.</p>
+<div class="ap-steps">
+  <div><b>1 Data</b><span>Upload or import terrain, geology, structures and one or more gold sample layers; pick each layer's data type.</span></div>
+  <div><b>2 Parameters</b><span>Choose a preset or tune the terrain, transport variants, uncertainty and pathway settings.</span></div>
+  <div><b>3 Run</b><span>Terrain and drainage, unmixing with cross-validation, bootstrap, tracing and follow-up run in the background.</span></div>
+  <div><b>4-6 Results</b><span>Source zones, source-to-trap paths and next samples on the map; checks; GeoTIFFs, shapefiles, report.</span></div>
+</div>
+{% elif ap_mode == 'hardrock' %}
 <p class="muted">Turns the same geology, terrain, drainage, SPI/STI and structural layers plus your prospecting results into a
   cross-validated <b>hard-rock (primary, lode) gold</b> prospectivity map of the <b>medium and high terrain only</b>.
   Valley floors and other low terrain, where alluvial gold collects, are classed out of the model domain (see the
@@ -14,7 +29,7 @@
   geological complexity, and resistant, elevated terrain. For every area
 {% else %}
 <p class="muted">Turns geology, terrain, drainage and stream-energy layers plus your prospecting results into a
-  cross-validated alluvial gold prospectivity map. For every area{% endif %} it searches over {{ catalog.ALGORITHMS|length }}
+  cross-validated alluvial gold prospectivity map. For every area{% endif %}{% if ap_mode != 'sourcetrap' %} it searches over {{ catalog.ALGORITHMS|length }}
   machine-learning algorithms with {{ catalog.OPTIMISERS|length }} metaheuristic optimisers, scores untuned baselines,
   weights of evidence and ensembles on the same spatial folds, and lets the data pick the winner.</p>
 
@@ -24,6 +39,7 @@
   <div><b>3 Run</b><span>Stack, nested spatial cross-validation, selection and final models run in the background.</span></div>
   <div><b>4-6 Results</b><span>Interactive map, validation dashboard, GeoTIFFs, shapefiles, GeoPackage, report.</span></div>
 </div>
+{% endif %}
 
 <div class="grid-2">
   <div class="card">

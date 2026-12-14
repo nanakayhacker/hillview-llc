@@ -13,9 +13,14 @@
       <a class="{{ 'on' if page == 'runs' }}" href="{{ url_for('.runs', pid=p.id) }}">{{ icon('flask') }} 3 Runs</a>
       {% if r and r.status == 'done' %}
         <a class="{{ 'on' if page == 'map' }}" href="{{ url_for('.results_map', pid=p.id, rid=r.id) }}">{{ icon('map') }} 4 Map</a>
+        {% if ap_mode == 'sourcetrap' %}
+        <a class="{{ 'on' if page == 'validation' }}" href="{{ url_for('.validation', pid=p.id, rid=r.id) }}">{{ icon('bar-chart') }} 5 Evidence and checks</a>
+        <a class="{{ 'on' if page == 'downloads' }}" href="{{ url_for('.downloads', pid=p.id, rid=r.id) }}">{{ icon('download') }} 6 Outputs</a>
+        {% else %}
         <a class="{{ 'on' if page == 'validation' }}" href="{{ url_for('.validation', pid=p.id, rid=r.id) }}">{{ icon('bar-chart') }} 5 Validation</a>
         <a class="{{ 'on' if page == 'xai' }}" href="{{ url_for('.xai_page', pid=p.id, rid=r.id) }}">{{ icon('compass') }} 6 Explainability</a>
         <a class="{{ 'on' if page == 'downloads' }}" href="{{ url_for('.downloads', pid=p.id, rid=r.id) }}">{{ icon('download') }} 7 Outputs</a>
+        {% endif %}
       {% endif %}
     {% else %}
       <a class="{{ 'on' if page == 'projects' }}" href="{{ url_for('.index') }}">{{ icon('folder') }} Projects</a>

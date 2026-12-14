@@ -33,6 +33,24 @@ class JobManager:
         self.pool.submit(self._run, proj, run, chk['epsg'], ev)
         return run
 
+    def _finish_st(self, pid, rid, res, epsg, t0, log):
+        """Summary of a Source-Pathway-Trap run: zones, follow-up sites, and how the best layer predicts held-out
+        samples against inverse-distance interpolation (stated as measured: better, comparable or worse)."""
+        L = res.get('layers') or []
+        best = min(L, key=lambda x: x['cv']['rmse_log10']) if L else None
+        summary = dict(zones=len(res.get('zones') or []), followup=len(res.get('followup') or []),
+                       layers=[dict(name=x['name'], data_type=x['data_type'], model=x['chosen_label'],
+                                    rmse=x['cv']['rmse_log10'], rmse_idw=x['idw']['rmse_log10'],
+                                    p_idw=x['idw'].get('p_vs_model'), units_above=x['units_above'], units=x['units'])
+                               for x in L],
+                       best_layer=best['name'] if best else None, rmse=best['cv']['rmse_log10'] if best else None,
+                       rmse_idw=best['idw']['rmse_log10'] if best else None,
+                       prior=(res.get('prior') or {}).get('source'), validation=res.get('validation'),
+                       bundle=(res.get('outputs') or {}).get('bundle'), minutes=round((time.time() - t0) / 60, 1), epsg=epsg)
+        self.store.update_run(pid, rid, status='done', progress=1.0, stage='Finished', summary=summary,
+                              finished=time.strftime('%Y-%m-%d %H:%M:%S'), stage_times=res.get('stage_times'))
+        log(f'Finished in {summary["minutes"]} min: {summary["zones"]} source zone(s), {summary["followup"]} follow-up site(s).')
+
     def cancel(self, pid, rid):
         ev = self.cancel_flags.get(rid)
         if ev:
@@ -60,19 +78,27 @@ class JobManager:
             if now - last[0] < 0.7 and frac < 1 and stage == last[1]:
                 return
             last[0], last[1] = now, stage
-            label = dict(pipeline.STAGES_LABEL).get(stage, stage or '')
+            label = dict(stage_labels).get(stage, stage or '')
             self.store.update_run(pid, rid, progress=round(float(frac), 4), stage=label, stage_key=stage,
                                   detail=msg or '')
+        mode = getattr(self.store, 'mode', 'alluvial')
+        if mode == 'sourcetrap':
+            from .sourcetrap import pipeline as engine
+        else:
+            engine = pipeline
+        stage_labels = engine.STAGES_LABEL
         t0 = time.time()
         self.store.update_run(pid, rid, status='running', started=time.strftime('%Y-%m-%d %H:%M:%S'))
         log(f'Run {rid} for project "{proj["name"]}" (EPSG:{epsg}).')
         try:
             from . import catalog
-            mode = getattr(self.store, 'mode', 'alluvial')
             # defaults first, so a project saved by an older version still gets every parameter of its mode
             params = {**catalog.default_params(mode), **(run['params'] or {}), 'mode': mode}
-            res = pipeline.run(rdir, run['layers'], params, epsg, self.store.pdir(pid), proj['name'],
-                               progress=progress, log=log, cancel=ev.is_set, run_id=rid)
+            res = engine.run(rdir, run['layers'], params, epsg, self.store.pdir(pid), proj['name'],
+                             progress=progress, log=log, cancel=ev.is_set, run_id=rid)
+            if mode == 'sourcetrap':
+                self._finish_st(pid, rid, res, epsg, t0, log)
+                return
             win = next(r for r in res['leaderboard'] if r['cand'] == res['winner'])
             summary = dict(winner=res['winner'], winner_label=res['winner_label'], metric=res['selection_metric'],
                            pr_auc=win['PR-AUC'], roc_auc=win['ROC-AUC'], capture10=win['Capture@10%'],

@@ -9,7 +9,9 @@
   var FOLD = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf'];
   var KIND = { positive: '#a50026', negative: '#000000', pseudo: '#9e9e9e' };
   var list = document.getElementById('ap-layerlist'), legend = document.getElementById('ap-legend');
-  var layers = {}, meta = {}, order = [];
+  var layers = {}, meta = {}, order = [], ST = false;
+  // shown when the map opens: prospectivity classes and targets, or (Source-Pathway-Trap) source likelihood, zones and next samples
+  var ON = ['prospect_class', 'priority_targets', 'training_cells', 'source_likelihood', 'source_zones', 'followup_sites', 'source_to_trap_paths'];
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function fmt(v, n) { return (v == null || isNaN(v)) ? '-' : (+v).toFixed(n == null ? 3 : n); }
 
@@ -44,13 +46,15 @@
     var groups = {};
     man.rasters.forEach(function (r) { (groups[r.group] = groups[r.group] || []).push(['raster', r]); });
     man.vectors.forEach(function (v) { (groups[v.group] = groups[v.group] || []).push(['vector', v]); });
-    var bounds = null, gnames = ['Result', 'Uncertainty', 'Knowledge-driven', 'Validation', 'Inputs', 'Input layers'];
+    ST = man.mode === 'sourcetrap';
+    var bounds = null, gnames = ST ? ['Result', 'Follow-up', 'Samples', 'Pathway and trap', 'Unmixing', 'Uncertainty', 'Plausibility', 'Geomorphology']
+                                   : ['Result', 'Uncertainty', 'Knowledge-driven', 'Validation', 'Inputs', 'Input layers'];
     Object.keys(groups).forEach(function (g) { if (gnames.indexOf(g) < 0) gnames.push(g); });
     var vecLoads = [];
     gnames.forEach(function (g) {
       if (!groups[g]) return; group(g);
       groups[g].forEach(function (it) {
-        var t = it[0], m = it[1], on = (m.key === 'prospect_class' || m.key === 'priority_targets' || m.key === 'training_cells');
+        var t = it[0], m = it[1], on = ON.indexOf(m.key) >= 0 || /^samples_/.test(m.key);
         if (t === 'raster') {
           layers[m.key] = L.imageOverlay(WEB + m.url, m.bounds, { opacity: 0.8, interactive: false });
           meta[m.key] = Object.assign({ type: 'raster' }, m); order.push(m.key);
@@ -85,6 +89,7 @@
             });
             holder.addLayer(lay);
             if (m.key === 'priority_targets') targetsTable(gj, lay);
+            if (m.key === 'source_zones') zonesTable(gj, lay);
           }));
         }
       });
@@ -112,6 +117,20 @@
     });
   }
 
+  function zonesTable(gj, lay) {
+    var tb = document.querySelector('#st-zones tbody'); if (!tb) return;
+    var byId = {}; lay.eachLayer(function (l) { byId[l.feature.properties.ZONE] = l; });
+    var feats = gj.features.slice().sort(function (a, b) { return a.properties.ZONE - b.properties.ZONE; });
+    tb.innerHTML = feats.map(function (f) {
+      var p = f.properties;
+      return '<tr data-id="' + esc(p.ZONE) + '"><td><b>' + esc(p.ZONE) + '</b></td><td>' + fmt(p.AREA_HA, 2) + '</td><td>' + fmt(p.MEAN_SL) + '</td><td>' + fmt(p.MAX_P, 2) +
+        '</td><td>' + fmt(p.MEAN_PRIOR, 2) + '</td><td>' + esc(p.LAYER) + '</td><td>' + esc(p.OCC_IN) + '</td></tr>';
+    }).join('') || '<tr><td colspan="7" class="muted">No source zone: no unit is more likely than not above the threshold.</td></tr>';
+    tb.querySelectorAll('tr[data-id]').forEach(function (tr) {
+      tr.addEventListener('click', function () { var l = byId[tr.dataset.id]; if (l) { map.fitBounds(l.getBounds().pad(0.6)); l.openPopup(); window.scrollTo({ top: 0, behavior: 'smooth' }); } });
+    });
+  }
+
   var marker = null;
   map.on('click', function (e) { runQuery(e.latlng); });
   function runQuery(latlng) {
@@ -120,6 +139,12 @@
       if (marker) map.removeLayer(marker);
       marker = L.circleMarker(e.latlng, { radius: 6, color: '#000', weight: 2, fill: false }).addTo(map);
       if (!d.inside) { q.innerHTML = 'Outside the modelled property (E ' + d.x + ', N ' + d.y + ').'; return; }
+      if (d.labels) {          // Source-Pathway-Trap: every map value at the cell
+        var keys = Object.keys(d.labels).filter(function (k) { return d.outputs[k] != null; });
+        q.innerHTML = '<b>Cell ' + d.cell_id + '</b> (row ' + d.row + ', col ' + d.col + ')<br>E ' + d.x + ', N ' + d.y +
+          '<table class="ap-qtable">' + keys.map(function (k) { return '<tr><td>' + esc(d.labels[k]) + '</td><td>' + (k === 'zones' ? (d.outputs[k] > 0 ? 'zone ' + d.outputs[k] : '-') : fmt(d.outputs[k], /concentration|p95|dispersion/.test(k) ? 4 : 3)) + '</td></tr>'; }).join('') + '</table>';
+        q.classList.remove('muted'); return;
+      }
       var o = d.outputs, h = '<b>Cell ' + d.cell_id + '</b> (row ' + d.row + ', col ' + d.col + ')<br>E ' + d.x + ', N ' + d.y +
         '<table class="ap-qtable"><tr><td>Class</td><td><span class="ap-sw" style="background:' + CLASS[d.prospect_class] + '"></span><b>' + d.prospect_class + '</b></td></tr>' +
         '<tr><td>Prospectivity</td><td>' + fmt(o.prospectivity) + '</td></tr><tr><td>Model disagreement</td><td>' + fmt(o.agreement_sd) + '</td></tr>' +

@@ -20,7 +20,7 @@
   <table class="ap-compact">
     {% for f in groups[g] if not (g == 'vectors' and f.name.split('.')[-1] in ('shx', 'dbf', 'prj', 'cpg')) %}
     <tr><td><a href="{{ url_for('.output_file', pid=p.id, rid=r.id, rel=f.rel) }}">{{ f.name }}</a></td>
-      <td class="muted ap-small">{{ descriptions.get(f.name, '') }}{% if f.name.endswith('.shp') %} (download the .shx, .dbf, .prj and .cpg too, or use the bundle){% endif %}</td>
+      <td class="muted ap-small">{{ descriptions.get(f.name) or (st_doc(f.name) if st_doc else '') or '' }}{% if f.name.endswith('.shp') %} (download the .shx, .dbf, .prj and .cpg too, or use the bundle){% endif %}</td>
       <td class="ap-small" style="white-space:nowrap">{{ f.size|ap_size }}</td></tr>
     {% endfor %}
   </table>

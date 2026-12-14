@@ -1,4 +1,5 @@
-"""Alluvial and Hard Rock Gold Prospectivity Mapping: a standalone FieldCapture module.
+"""Alluvial and Hard Rock Gold Prospectivity Mapping and Source-Pathway-Trap Gold Tracing: a standalone
+FieldCapture module.
 
 Integration (one line in webapp/app.py, at the end of create_app, before `return app`):
 
@@ -6,10 +7,12 @@ Integration (one line in webapp/app.py, at the end of create_app, before `return
 
 The module then
   * mounts its pages at /alluvial-prospectivity (Flask blueprint 'ap') and, from the same blueprint with the
-    hard-rock heuristics and a medium/high-terrain domain, at /hardrock-prospectivity (blueprint 'hr');
+    hard-rock heuristics and a medium/high-terrain domain, at /hardrock-prospectivity (blueprint 'hr'), and with the
+    sink-to-source tracing engine (sourcetrap/) at /source-pathway-trap (blueprint 'st');
   * adds a "Prospectivity" menu to the FieldCapture top bar by wrapping the template loader (the host's
     base.html file is not edited; if its </nav> marker is not found the menu is simply not added);
-  * keeps its own data under <FieldCapture data dir>/alluvial_prospectivity and .../hardrock_prospectivity;
+  * keeps its own data under <FieldCapture data dir>/alluvial_prospectivity, .../hardrock_prospectivity and
+    .../source_pathway_trap;
   * runs models in a background thread, one at a time, and marks runs interrupted by an app restart.
 """
 from __future__ import annotations
@@ -21,9 +24,10 @@ from jinja2 import BaseLoader
 
 from .catalog import MODULE_NAME, MODULE_SLUG  # noqa: F401
 
-__version__ = '1.1.0'  # bumped with every static-file change: the pages load ?v=<version>
+__version__ = '1.2.0'  # bumped with every static-file change: the pages load ?v=<version>
 URL_PREFIX = '/alluvial-prospectivity'
 HR_URL_PREFIX = '/hardrock-prospectivity'
+ST_URL_PREFIX = '/source-pathway-trap'
 
 NAV_SNIPPET = """
       <details class="nav-group" name="nav-group">
@@ -31,6 +35,7 @@ NAV_SNIPPET = """
         <div class="dropdown">
           <a href="{{ url_for('ap.index') }}">{{ icon('target') if icon is defined else '' }} Alluvial Prospectivity Mapping</a>
           <a href="{{ url_for('hr.index') }}">{{ icon('target') if icon is defined else '' }} Hard Rock Prospectivity Mapping</a>
+          <a href="{{ url_for('st.index') }}">{{ icon('compass') if icon is defined else '' }} Source-Pathway-Trap Gold Tracing</a>
           <a href="{{ url_for('ap.guide') }}">{{ icon('layers') if icon is defined else '' }} Layers, models &amp; guide</a>
         </div>
       </details>
@@ -93,8 +98,15 @@ def _hardrock_dir(root: Path) -> Path:
     return root.parent / 'hardrock_prospectivity' if root.name == 'alluvial_prospectivity' else root / 'hardrock_prospectivity'
 
 
+def _sourcetrap_dir(root: Path) -> Path:
+    env = os.environ.get('FIELDCAPTURE_ST_DIR')
+    if env:
+        return Path(env)
+    return root.parent / 'source_pathway_trap' if root.name == 'alluvial_prospectivity' else root / 'source_pathway_trap'
+
+
 def init_app(app, data_dir: str | Path | None = None, inject_nav: bool = True, max_parallel_runs: int = 1,
-             hardrock_dir: str | Path | None = None):
+             hardrock_dir: str | Path | None = None, sourcetrap_dir: str | Path | None = None):
     """Mount the module (alluvial and hard rock). Raises ImportError, before registering anything, if an engine
     library is missing."""
     require_engine()
@@ -106,15 +118,18 @@ def init_app(app, data_dir: str | Path | None = None, inject_nav: bool = True, m
 
     root = Path(data_dir) if data_dir else _default_data_dir(app)
     hr_root = Path(hardrock_dir) if hardrock_dir else _hardrock_dir(root)
+    st_root = Path(sourcetrap_dir) if sourcetrap_dir else _sourcetrap_dir(root)
     # one store and one job queue per module: separate projects and runs, and every safeguard (Windows-safe JSON
     # writes, interrupted-run marking, error explanations) applies to both
-    for key, folder, mode in (('alluvial_prospectivity', root, 'alluvial'), ('hardrock_prospectivity', hr_root, 'hardrock')):
+    for key, folder, mode in (('alluvial_prospectivity', root, 'alluvial'), ('hardrock_prospectivity', hr_root, 'hardrock'),
+                              ('source_pathway_trap', st_root, 'sourcetrap')):
         folder.mkdir(parents=True, exist_ok=True)
         store = Store(folder, mode)
         store.mark_interrupted()
         app.extensions[key] = dict(store=store, jobs=JobManager(store, max_parallel_runs), root=folder, mode=mode)
     app.register_blueprint(bp, url_prefix=URL_PREFIX)
     app.register_blueprint(bp, name='hr', url_prefix=HR_URL_PREFIX)
+    app.register_blueprint(bp, name='st', url_prefix=ST_URL_PREFIX)
 
     host_has_base = False
     try:
@@ -134,15 +149,15 @@ def init_app(app, data_dir: str | Path | None = None, inject_nav: bool = True, m
             return url_for('static', filename=f'vendor/{path}')
         return url_for('ap.static', filename=f'vendor/{path}')
 
-    from .catalog import HR_MODULE_NAME
+    from .catalog import HR_MODULE_NAME, ST_MODULE_NAME
+    names = {'ap': (MODULE_NAME, 'alluvial'), 'hr': (HR_MODULE_NAME, 'hardrock'), 'st': (ST_MODULE_NAME, 'sourcetrap')}
 
     @app.context_processor
     def _ap_ctx():
         from flask import has_request_context, request
-        hr = has_request_context() and request.blueprint == 'hr'
+        name, mode = names.get(request.blueprint if has_request_context() else 'ap', names['ap'])
         return dict(ap_base='base.html' if host_has_base else 'ap/standalone_base.html', ap_vendor=vendor,
-                    ap_module=HR_MODULE_NAME if hr else MODULE_NAME, ap_mode='hardrock' if hr else 'alluvial',
-                    ap_version=__version__)
+                    ap_module=name, ap_mode=mode, ap_version=__version__)
 
     from jinja2 import Undefined
 

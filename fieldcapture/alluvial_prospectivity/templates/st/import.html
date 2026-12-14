@@ -1,0 +1,47 @@
+{% extends ap_base %}
+{% block title %}{{ p.name }}: import layers{% endblock %}
+{% block content %}
+{% include "ap/_head.html" %}
+<div class="ap-wide">
+<h1>{{ icon('download', size=28) }} Import layers from an alluvial or hard-rock project</h1>
+<p class="muted">Both modules take the same terrain, geology, structures and sample layers, so a project there can be reused here without
+  uploading again. The files are copied (the other project is not changed). Geochemistry layers become gold evidence samples of the
+  type you choose; alluvial pit results become placer-grade samples; known zones stay known zones (an independent check). The
+  prospectivity raster of a finished hard-rock run can become the plausibility prior. Target rasters carry no sample values and are not imported.</p>
+{% if not sources %}
+<div class="card"><p class="muted">No alluvial or hard-rock project yet.</p></div>
+{% endif %}
+{% for src in sources %}
+<form method="post" class="card">
+  <input type="hidden" name="source" value="{{ src.mode }}:{{ src.id }}">
+  <h3>{{ src.name }} <span class="muted ap-small">{{ src.module }} &middot; {{ src.layers|length }} layers</span></h3>
+  {% if src.layers %}
+  <div class="table-wrap"><table class="ap-compact">
+    <tr><th>Import</th><th>Layer</th><th>Container there</th><th>Becomes here</th></tr>
+    {% for l in src.layers %}
+    <tr><td><input type="checkbox" name="lid" value="{{ l.id }}" {{ 'disabled' if l.slot == 'raster_target' else 'checked' }}></td>
+      <td><b>{{ l.name }}</b><br><span class="muted ap-small">{{ l.info.kind }} {{ l.info.geometry_type or l.info.geometry }}</span></td>
+      <td class="ap-small">{{ l.role }} / {{ l.slot }}{% if l.settings.value_attr %} (attribute {{ l.settings.value_attr }}){% endif %}</td>
+      <td class="ap-small">
+        {% if l.role == 'input' %}{{ l.slot }} (same container)
+        {% elif l.slot == 'geochem' %}Gold evidence samples, type
+          <select name="dt_{{ l.id }}">{% for dt in catalog.DATA_TYPES %}<option {{ 'selected' if dt == 'Stream sediment' }}>{{ dt }}</option>{% endfor %}</select>
+        {% elif l.slot == 'pits' %}Gold evidence samples: {{ pit_type }}
+        {% elif l.slot == 'zones' %}Known mineralised zones (check only)
+        {% else %}<span class="muted">not imported</span>{% endif %}</td></tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<p class="muted ap-small">This project has no layers.</p>{% endif %}
+  {% if src.runs %}
+  <div class="field"><label>Plausibility prior from a finished hard-rock run</label>
+    <select name="prior_run"><option value="">none (use the knowledge-driven hard-rock score from the geology)</option>
+      {% for r in src.runs %}<option value="{{ r.id }}">run {{ r.id }} ({{ r.created }}){% if r.summary.winner_label %}: {{ r.summary.winner_label }}, PR-AUC {{ r.summary.pr_auc|ap_num }}{% endif %}</option>{% endfor %}
+    </select></div>
+  {% endif %}
+  <label class="ap-small"><input type="checkbox" name="keep_cutoff"> Keep each layer's anomaly cutoff as the anomalous source threshold (otherwise the threshold comes from the data)</label>
+  <div class="ap-row"><button type="submit">{{ icon('download') }} Import the ticked layers</button></div>
+</form>
+{% endfor %}
+<p><a class="btn btn-secondary" href="{{ url_for('.data', pid=p.id) }}">Back to data</a></p>
+</div>
+{% endblock %}

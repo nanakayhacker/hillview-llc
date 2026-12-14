@@ -1,7 +1,8 @@
 """Flask blueprint: the module's pages and JSON endpoints.
 
-The same blueprint is mounted twice: as 'ap' at /alluvial-prospectivity (alluvial gold) and as 'hr' at
-/hardrock-prospectivity (hard-rock gold, medium and high terrain only). Every link is relative ('.index'), and the
+The same blueprint is mounted three times: as 'ap' at /alluvial-prospectivity (alluvial gold), as 'hr' at
+/hardrock-prospectivity (hard-rock gold, medium and high terrain only) and as 'st' at /source-pathway-trap
+(sink-to-source tracing of gold from samples back to source zones, sourcetrap/). Every link is relative ('.index'), and the
 store, job manager and catalogue are picked from the blueprint that serves the request, so the two modules share
 every page, fix and safeguard while keeping separate projects and runs."""
 from __future__ import annotations
@@ -23,8 +24,18 @@ bp = Blueprint('ap', __name__, template_folder='templates', static_folder='stati
                static_url_path='/ap-static')
 
 
-BLUEPRINT_MODE = {'ap': catalog.ALLUVIAL, 'hr': catalog.HARDROCK}
-EXTENSION_KEY = {catalog.ALLUVIAL: 'alluvial_prospectivity', catalog.HARDROCK: 'hardrock_prospectivity'}
+BLUEPRINT_MODE = {'ap': catalog.ALLUVIAL, 'hr': catalog.HARDROCK, 'st': catalog.SOURCETRAP}
+EXTENSION_KEY = {catalog.ALLUVIAL: 'alluvial_prospectivity', catalog.HARDROCK: 'hardrock_prospectivity',
+                 catalog.SOURCETRAP: 'source_pathway_trap'}
+
+
+def is_st():
+    return mode() == catalog.SOURCETRAP
+
+
+def _tpl(name):
+    """Source-Pathway-Trap has its own map, validation and guide pages; every other page is shared."""
+    return f'st/{name}' if is_st() else f'ap/{name}'
 
 
 def mode():
@@ -216,7 +227,7 @@ def params(pid):
                 raw[k] = request.form.get(k)
         try:
             p['params'] = C().coerce_params(raw, p['params']); p['preset'] = 'Custom'
-            if not p['params']['algorithms']:
+            if 'algorithms' in p['params'] and not p['params']['algorithms']:
                 raise ValueError('Choose at least one base algorithm.')
             S().save(p); flash('Parameters saved.', 'success')
         except ValueError as e:
@@ -255,7 +266,10 @@ def runs(pid):
 @bp.route('/p/<pid>/runs/<rid>')
 def run_page(pid, rid):
     p = _proj(pid); r = _run(pid, rid)
-    from .engine.pipeline import STAGES
+    if is_st():
+        from .sourcetrap.pipeline import STAGES
+    else:
+        from .engine.pipeline import STAGES
     return render_template('ap/run.html', p=p, r=r, stages=STAGES, page='runs')
 
 
@@ -310,7 +324,7 @@ def results_map(pid, rid):
     if r['status'] != 'done':
         flash('The map is available when the run has finished.', 'error'); return redirect(url_for('.run_page', pid=pid, rid=rid))
     res = _results(pid, rid)
-    return render_template('ap/map.html', p=p, r=r, res=res, page='map')
+    return render_template(_tpl('map.html'), p=p, r=r, res=res, page='map')
 
 
 @bp.route('/p/<pid>/runs/<rid>/web/<path:fn>')
@@ -340,6 +354,8 @@ def query(pid, rid):
     import rasterio
     from pyproj import Transformer
     w = S().rdir(pid, rid) / 'work'
+    if is_st():
+        return _st_query(w)
     if not (w / 'grid_index.npz').exists():
         abort(404)
     maps, cand, meta, pos = _query_arrays(str(w), (w / 'final_maps.npz').stat().st_mtime)
@@ -370,11 +386,17 @@ def validation(pid, rid):
     if r['status'] != 'done':
         flash('Validation is available when the run has finished.', 'error'); return redirect(url_for('.run_page', pid=pid, rid=rid))
     res = _results(pid, rid)
+    if is_st():
+        md = S().rdir(pid, rid) / 'outputs' / 'maps'
+        figs = sorted(f.name for f in md.glob('st_*.png')) if md.exists() else []
+        return render_template('st/validation.html', p=p, r=r, res=res, catalog=C(), page='validation', figs=figs)
     return render_template('ap/validation.html', p=p, r=r, res=res, catalog=C(), page='validation')
 
 
 @bp.route('/p/<pid>/runs/<rid>/xai')
 def xai_page(pid, rid):
+    if is_st():
+        abort(404)
     p = _proj(pid); r = _run(pid, rid)
     if r['status'] != 'done':
         flash('Explanations are available when the run has finished.', 'error'); return redirect(url_for('.run_page', pid=pid, rid=rid))
@@ -398,7 +420,7 @@ def downloads(pid, rid):
                     dict(name=f.name, rel=f.relative_to(od).as_posix(), size=f.stat().st_size))
     bundles = [dict(name=z.name, size=z.stat().st_size) for z in rd.glob('*.zip')]
     return render_template('ap/downloads.html', p=p, r=r, groups=groups, bundles=bundles, page='downloads',
-                           descriptions=_file_doc())
+                           descriptions=_file_doc(), st_doc=_st_doc if is_st() else None)
 
 
 @bp.route('/p/<pid>/runs/<rid>/file/<path:rel>')
@@ -435,6 +457,9 @@ def guide():
     groups = {}
     for spec in C().PARAMETERS:
         groups.setdefault(spec['group'], []).append(spec)
+    if is_st():
+        from .sourcetrap.report import REFERENCES
+        return render_template('st/guide.html', catalog=C(), groups=groups, page='guide', references=REFERENCES)
     from .engine.cv import METRICS
     from .engine.stack import feature_doc
     return render_template('ap/guide.html', catalog=C(), groups=groups, metrics=METRICS, page='guide',
@@ -458,8 +483,179 @@ def catalog_json():
     c = C()
     return jsonify(dict(module=c.MODULE_NAME, mode=c.mode, inputs=c.INPUT_SLOTS, targets=c.TARGET_SLOTS,
                         vector_formats=c.VECTOR_FORMATS, raster_formats=c.RASTER_FORMATS,
-                        parameters=c.PARAMETERS, presets=c.PRESETS, algorithms=c.ALGORITHMS,
-                        optimisers=c.OPTIMISERS))
+                        parameters=c.PARAMETERS, presets=c.PRESETS,
+                        algorithms=[] if is_st() else c.ALGORITHMS, optimisers=[] if is_st() else c.OPTIMISERS,
+                        data_types=getattr(c, 'DATA_TYPES', {})))
+
+
+# ------------------------------------------------------------------------------------------ Source-Pathway-Trap
+@lru_cache(maxsize=4)
+def _st_arrays(path, mtime):
+    w = Path(path)
+    maps = dict(np.load(w / 'st_maps.npz'))
+    meta = json.loads((w / 'results.json').read_text(encoding='utf-8'))
+    labels = dict(ST_QUERY_LABELS)
+    for i, L in enumerate(meta.get('layers', []), 1):
+        n = L['name']
+        labels.update({f'L{i}_concentration': f'{n}: unmixed source concentration', f'L{i}_p_above': f'{n}: P(above threshold)',
+                       f'L{i}_p95': f'{n}: 95th percentile of the source concentration',
+                       f'L{i}_resolution': f'{n}: resolution', f'L{i}_recovery': f'{n}: recovery test'})
+    return maps, meta['grid'], labels
+
+
+ST_QUERY_LABELS = {'source_likelihood': 'Source likelihood', 'source_probability': 'P(source unit above threshold)',
+                   'prior': 'Geological plausibility prior', 'placer_potential': 'Placer potential',
+                   'trap_efficiency': 'Trap efficiency', 'placer_supply': 'Routed gold supply (relative)',
+                   'zones': 'Source zone', 'dispersion': 'Predicted dispersion train'}
+
+
+def _st_query(w):
+    """Click query of a Source-Pathway-Trap run: every map value at a WGS84 location."""
+    from pyproj import Transformer
+    if not (w / 'st_maps.npz').exists():
+        abort(404)
+    maps, g, labels = _st_arrays(str(w), (w / 'st_maps.npz').stat().st_mtime)
+    try:
+        lat, lon = float(request.args['lat']), float(request.args['lon'])
+    except (KeyError, ValueError):
+        abort(400)
+    x, y = Transformer.from_crs(4326, g['epsg'], always_xy=True).transform(lon, lat)
+    col, row = int((x - g['x0']) // g['cell']), int((g['y1'] - y) // g['cell'])
+    out = dict(x=round(x, 1), y=round(y, 1), row=row, col=col, inside=False)
+    if 0 <= row < g['H'] and 0 <= col < g['W']:
+        i = row * g['W'] + col
+        vals = {}
+        for k, v in maps.items():
+            v = np.asarray(v).ravel()
+            if v.size == g['H'] * g['W'] and np.isfinite(v[i]):
+                vals[k] = float(v[i])
+        out.update(inside=bool(vals), cell_id=int(i), outputs=vals, labels={k: labels.get(k, k) for k in labels if k in vals})
+    return jsonify(out)
+
+
+# data types a geochemistry layer of an alluvial / hard-rock project can be, and what pit results are
+IMPORT_SLOT = {'input': {}, 'target': {'geochem': 'samples', 'pits': 'samples', 'zones': 'zones'}}
+PIT_TYPE = 'Alluvial placer grade (pits, auger, drill)'
+
+
+def _import_sources():
+    """Projects of the alluvial and hard-rock modules whose layers can be copied into this one."""
+    out = []
+    for m, label in ((catalog.ALLUVIAL, 'Alluvial Prospectivity Mapping'), (catalog.HARDROCK, 'Hard Rock Prospectivity Mapping')):
+        ext = current_app.extensions.get(EXTENSION_KEY[m])
+        if not ext:
+            continue
+        st = ext['store']
+        for pr in st.list_projects():
+            try:
+                full = st.get(pr['id'])
+            except KeyError:
+                continue
+            runs = []
+            if m == catalog.HARDROCK:
+                for r in st.runs(pr['id']):
+                    f = st.rdir(pr['id'], r['id']) / 'outputs' / 'rasters' / 'prospectivity.tif'
+                    if r.get('status') == 'done' and f.exists():
+                        runs.append(dict(id=r['id'], created=r.get('created'), summary=r.get('summary') or {}))
+            out.append(dict(mode=m, module=label, id=pr['id'], name=full['name'], layers=full['layers'], runs=runs))
+    return out
+
+
+def _copy_layer(src_store, src_pid, layer, dst_proj, role, slot, settings):
+    import copy
+    import shutil
+    lid, d = S().new_layer_dir(dst_proj['id'])
+    shutil.rmtree(d)
+    shutil.copytree(src_store.pdir(src_pid) / 'layers' / layer['id'], d)
+    new = copy.deepcopy(layer)
+    old_prefix = Path('layers') / layer['id']
+    rel = Path(layer['path'])
+    try:
+        rel = Path('layers') / lid / rel.relative_to(old_prefix)
+    except ValueError:
+        rel = Path('layers') / lid / rel.name
+    new.update(id=lid, role=role, slot=slot, path=rel.as_posix(), settings=settings,
+               imported_from=f'{src_store.mode}:{src_pid}:{layer["id"]}')
+    dst_proj['layers'].append(new)
+    return new
+
+
+@bp.route('/p/<pid>/import', methods=['GET', 'POST'])
+def import_layers(pid):
+    """Copy the layers of an alluvial or hard-rock project (the data are the same) into a Source-Pathway-Trap
+    project; geochemistry becomes sample layers of the type the user picks, pit results become placer-grade samples,
+    and the prospectivity raster of a finished hard-rock run can become the plausibility prior."""
+    if not is_st():
+        abort(404)
+    p = _proj(pid)
+    sources = _import_sources()
+    if request.method == 'GET':
+        return render_template('st/import.html', p=p, sources=sources, catalog=C(), page='data', pit_type=PIT_TYPE)
+    key = request.form.get('source', '')
+    src = next((x for x in sources if f'{x["mode"]}:{x["id"]}' == key), None)
+    if not src:
+        flash('Choose a project to import from.', 'error'); return redirect(url_for('.import_layers', pid=pid))
+    src_store = current_app.extensions[EXTENSION_KEY[src['mode']]]['store']
+    picked = set(request.form.getlist('lid'))
+    st_inputs = {s['key']: s for s in C().INPUT_SLOTS}
+    have_single = {(l['role'], l['slot']) for l in p['layers']}
+    done, skipped = [], []
+    for l in src['layers']:
+        if l['id'] not in picked:
+            continue
+        if l['role'] == 'input':
+            slot = l['slot'] if l['slot'] in st_inputs else None
+            if slot is None:
+                skipped.append(f'{l["name"]} (no matching container)'); continue
+            if not st_inputs[slot].get('multi') and ('input', slot) in have_single:
+                skipped.append(f'{l["name"]} ({st_inputs[slot]["label"]} already has a layer)'); continue
+            spec = st_inputs[slot]
+            sett = {a['key']: l['settings'].get(a['key'], a.get('default', '')) for a in spec.get('attributes', [])}
+            _copy_layer(src_store, src['id'], l, p, 'input', slot, sett); have_single.add(('input', slot))
+            done.append(l['name'])
+        else:
+            slot = IMPORT_SLOT['target'].get(l['slot'])
+            if slot is None:
+                skipped.append(f'{l["name"]} (a target raster has no sample values to trace)'); continue
+            if slot == 'samples':
+                dt = PIT_TYPE if l['slot'] == 'pits' else request.form.get(f'dt_{l["id"]}', 'Stream sediment')
+                if dt not in C().DATA_TYPES:
+                    dt = 'Stream sediment'
+                sett = dict(value_attr=l['settings'].get('value_attr', ''), data_type=dt, detection_limit=0.0,
+                            cutoff=float(l['settings'].get('cutoff') or 0) if request.form.get('keep_cutoff') else 0.0,
+                            flatness_attr='')
+            else:
+                sett = dict(value_attr=l['settings'].get('value_attr', ''), filter_value=l['settings'].get('filter_value', ''))
+            _copy_layer(src_store, src['id'], l, p, 'target', slot, sett)
+            done.append(f'{l["name"]} -> {"samples (" + sett["data_type"] + ")" if slot == "samples" else "known zones"}')
+    rid = request.form.get('prior_run')
+    if rid and src['mode'] == catalog.HARDROCK and any(r['id'] == rid for r in src['runs']):
+        if ('input', 'prior') in have_single:
+            skipped.append('hard-rock prospectivity (the favourability raster container already has a layer)')
+        else:
+            import shutil
+            f = src_store.rdir(src['id'], rid) / 'outputs' / 'rasters' / 'prospectivity.tif'
+            lid, d = S().new_layer_dir(pid)
+            (d / 'upload').mkdir()
+            dst = d / 'upload' / 'prospectivity.tif'
+            shutil.copy2(f, dst)
+            info = ingest.inspect_raster(dst)
+            lay = dict(id=lid, role='input', slot='prior', name=f'Hard-rock prospectivity ({src["name"]}, run {rid})',
+                       filename='prospectivity.tif', path=dst.relative_to(S().pdir(pid)).as_posix(), info=info, settings={},
+                       imported_from=f'hardrock:{src["id"]}:run:{rid}')
+            try:
+                ingest.write_preview(lay, dst, d)
+            except Exception as e:  # noqa: BLE001 -- a preview is a convenience
+                lay['preview_error'] = str(e)
+            p['layers'].append(lay); done.append(lay['name'] + ' -> plausibility prior')
+    S().save(p)
+    if done:
+        flash('Imported: ' + '; '.join(done) + '.', 'success')
+    if skipped:
+        flash('Not imported: ' + '; '.join(skipped) + '.', 'error')
+    if not done and not skipped:
+        flash('Nothing was selected.', 'error')
+    return redirect(url_for('.data', pid=pid))
 
 
 _FILE_DOC = {
@@ -530,8 +726,42 @@ _FILE_DOC = {
     'xai_grade_effects.csv': 'How each layer moves the predicted grade along its range (mean SHAP per value bin or class)',
     'hardrock_prospectivity_xai_explanation.docx': 'Explainable-AI report (Word): how each layer drives the prediction',
     'alluvial_prospectivity_xai_explanation.docx': 'Explainable-AI report (Word): how each layer drives the prediction',
+    # Source-Pathway-Trap Gold Tracing
+    'source_tracing.tif': 'All tracing bands: source likelihood, P(source above threshold), plausibility prior, zones, placer potential, trap efficiency, routed supply, dispersion train',
+    'source_likelihood.tif': 'Source likelihood (0-1): P(source unit above threshold) x plausibility prior',
+    'placer_potential.tif': 'Placer potential (0-1): routed gold supply from the source zones x trap efficiency, on valley floors',
+    'geomorphology.tif': 'Geomorphic indices of the pathway: slope, SPI, STI, TWI, stream power, ksn, chi, slope break, energy loss, height above drainage, valley width, contributing area',
+    'source_pathway_trap.gpkg': 'Every vector layer in one GeoPackage',
+    'source_zones.shp': 'Source zones: connected cells of highest source likelihood, with area, probability and prior',
+    'source_to_trap_paths.shp': 'Flow path from each source zone downstream, with the predicted concentration and the best trap on it',
+    'followup_sites.shp': 'Where to sample next and why (drainage: sites that halve the search area; soil: least-resolved blocks)',
+    'structure_intersections.shp': 'Structure-structure and structure-contact intersection points',
+    'source_zones.csv': 'Source zones table with coordinates', 'source_to_trap_paths.csv': 'Source-to-trap paths: length, anomalous length, concentration at 0/1/2/5 km, best trap',
+    'followup_sites.csv': 'Follow-up sample sites with their reason', 'model_variants.csv': 'Every transport / erosion variant and the two baselines: held-out error, paired test, decision',
+    'smoothing_curves.csv': 'Held-out error against the smoothing strength of every variant (how the smoothing was chosen)',
+    'validation_known_occurrences.csv': 'Known occurrences against the prior, the samples-only probability and the combined likelihood (AUC, capture)',
+    'placer_consistency.csv': 'Placer potential against the concentrate / placer-grade values (a consistency check, not independent)',
+    'source_pathway_trap.json': 'The whole run result in one file',
+    'source_pathway_trap_report.pdf': 'Run report (PDF)', 'source_pathway_trap_report.docx': 'Run report (Word)',
+    'st_maps.png': 'Prior, source probability, source likelihood with zones, placer potential with paths',
+    'st_cv.png': 'Held-out predictions and model variants against inverse-distance and median baselines',
+    'st_hawkes.png': 'Conformity with the Hawkes (1976) productivity increments',
+    'st_resolution.png': 'Model resolution and point-spread recovery tests',
+    'st_geomorphology.png': 'ksn, chi, slope breaks and wetness of the pathway',
 }
 
 
 def _file_doc():
     return _FILE_DOC
+
+
+def _st_doc(name):
+    """Per-layer Source-Pathway-Trap files are named after the sample layer."""
+    for pre, text in (('units_', 'Source units of one sample layer: unmixed concentration, P5/P50/P95, P(above threshold), resolution, recovery'),
+                      ('samples_', 'Samples of one layer: observed, fitted, held-out prediction and error, inverse-distance prediction, unit'),
+                      ('source_units_', 'Source units (sub-catchments or soil blocks) of one sample layer with their unmixed values')):
+        if name.startswith(pre):
+            return text
+    if name.endswith('_unmixing.tif'):
+        return 'Unmixing of one sample layer: source concentration, P(above threshold), 95th percentile, resolution, recovery'
+    return None

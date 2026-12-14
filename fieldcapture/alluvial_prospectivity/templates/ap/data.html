@@ -16,10 +16,18 @@
       {% for s in catalog.INPUT_SLOTS %}{% set role = 'input' %}{% set layers = by_slot.get(('input', s.key), []) %}{% include "ap/_slot.html" %}{% endfor %}
     </section>
     <section class="card ap-container ap-target" id="targets">
+      {% if ap_mode == 'sourcetrap' %}
+      <h2>{{ icon('target') }} Gold evidence container <span class="muted ap-small">the samples whose gold is traced back to its source</span></h2>
+      <p class="muted ap-small">Every sample layer keeps its full numeric values (no cutoff is needed to model). Pick its <b>type of data</b>:
+        it sets the pathway &mdash; drainage (stream sediment, concentrate, placer grade: unmixed over sub-catchments),
+        downslope (soil: upslope footprint) or in place (rock chips). Several layers are modelled separately and then combined.
+        Known occurrences and zones are never used to fit: they are the independent check.</p>
+      {% else %}
       <h2>{{ icon('target') }} Target data container <span class="muted ap-small">the known truth the models learn from</span></h2>
       <p class="muted ap-small">Points become positive cells where the attribute is at or above the cutoff; with
         "true negatives" ticked, points below it become negative cells. Several target layers are combined: a cell is
         positive if any layer marks it positive.</p>
+      {% endif %}
       {% for s in catalog.TARGET_SLOTS %}{% set role = 'target' %}{% set layers = by_slot.get(('target', s.key), []) %}{% include "ap/_slot.html" %}{% endfor %}
     </section>
   </div>
@@ -30,12 +38,18 @@
       {% if check.epsg %}<p class="ap-small">Modelling CRS: <b>EPSG:{{ check.epsg }}</b></p>{% endif %}
       {% if check.errors %}<ul class="ap-err">{% for e in check.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
       {% if check.warnings %}<ul class="ap-warn">{% for w in check.warnings %}<li>{{ w }}</li>{% endfor %}</ul>{% endif %}
+      {% if ap_mode == 'sourcetrap' %}
+      <p class="ap-small">Preset: <b>{{ p.preset or 'Custom' }}</b> &middot; cell {{ p.params.cell }} m &middot; bootstrap {{ p.params.bootstrap }}
+        &middot; variants {{ 'tested' if p.params.test_variants else 'off' }}</p>
+      {% else %}
       <p class="ap-small">Preset: <b>{{ p.preset or 'Custom' }}</b> &middot; {{ p.params.algorithms|length }} algorithms &middot;
         {{ p.params.optimisers|length }} optimisers &middot; budget {{ p.params.budget }}</p>
+      {% endif %}
       <div class="ap-row">
         <a class="btn btn-small btn-secondary" href="{{ url_for('.params', pid=p.id) }}">Parameters</a>
         <form method="post" action="{{ url_for('.run_start', pid=p.id) }}"><button class="btn-small" type="submit" {{ 'disabled' if not check.ready }}>{{ icon('flask') }} Run model</button></form>
       </div>
+      {% if ap_mode == 'sourcetrap' %}<p class="ap-small"><a class="btn btn-small btn-secondary" href="{{ url_for('.import_layers', pid=p.id) }}">{{ icon('download') }} Import layers from an alluvial or hard-rock project</a></p>{% endif %}
       {% if runs %}<p class="ap-small">Last run: <a href="{{ url_for('.run_page', pid=p.id, rid=runs[0].id) }}">{{ runs[0].id }}</a> ({{ runs[0].status }})</p>{% endif %}
     </div>
     <div class="card">

@@ -9,7 +9,7 @@
   <form method="post" class="ap-presets">
     {% for name, pr in catalog.PRESETS.items() %}
     <label class="ap-preset {{ 'on' if p.preset == name }}"><input type="radio" name="preset" value="{{ name }}" {{ 'checked' if p.preset == name }}>
-      <b>{{ name }}</b><span class="muted ap-small">{{ pr.help }}<br>budget {{ pr.budget }}, population {{ pr.population }}, repeats {{ pr.repeats }}, inner folds {{ pr.inner_folds }}</span></label>
+      <b>{{ name }}</b><span class="muted ap-small">{{ pr.help }}{% if ap_mode == 'sourcetrap' %}<br>bootstrap {{ pr.bootstrap }}, recovery tests {{ pr.recovery_tests }}{% else %}<br>budget {{ pr.budget }}, population {{ pr.population }}, repeats {{ pr.repeats }}, inner folds {{ pr.inner_folds }}{% endif %}</span></label>
     {% endfor %}
     <div class="ap-row"><button class="btn-small" name="apply_preset" value="1">Apply preset</button>
       <button class="btn-small btn-secondary" name="reset" value="1" onclick="return confirm('Reset every parameter to its default?')">Reset all to defaults</button></div>

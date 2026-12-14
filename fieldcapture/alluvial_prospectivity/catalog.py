@@ -313,7 +313,7 @@ def parse_number_list(text: str) -> list[float]:
 # terrain domain (only medium and high terrain is modelled; valley floors belong to the alluvial module).
 # ====================================================================================================
 ALLUVIAL, HARDROCK = 'alluvial', 'hardrock'
-MODES = (ALLUVIAL, HARDROCK)
+MODES = (ALLUVIAL, HARDROCK, 'sourcetrap')
 HR_MODULE_NAME = 'Hard Rock Gold Prospectivity Mapping'
 HR_MODULE_SLUG = 'hardrock_prospectivity'
 
@@ -403,6 +403,8 @@ HR_PARAMETERS = [
 
 
 def parameters(mode: str = ALLUVIAL) -> list[dict]:
+    if mode == 'sourcetrap':
+        return ST_PARAMETERS
     if mode != HARDROCK:
         return PARAMETERS
     out = []
@@ -431,6 +433,9 @@ class _View:
         self.PRESETS, self.ALGORITHMS, self.OPTIMISERS = PRESETS, ALGORITHMS, OPTIMISERS
         self.VECTOR_FORMATS, self.RASTER_FORMATS = VECTOR_FORMATS, RASTER_FORMATS
         self.POLYGON, self.LINE, self.POINT, self.RASTER = POLYGON, LINE, POINT, RASTER
+        self.DATA_TYPES = {}
+        if self.mode == 'sourcetrap':
+            _st_view(self)
 
     def default_params(self):
         return default_params(self.mode)
@@ -446,3 +451,183 @@ def view(mode: str = ALLUVIAL) -> _View:
     if mode not in _VIEWS:
         _VIEWS[mode] = _View(mode)
     return _VIEWS[mode]
+
+
+# ====================================================================================================
+# Source -> Pathway -> Trap gold tracing (sink-to-source).  The same input layers as the two prospectivity
+# modules (a project of either can be imported), with point evidence of gold enrichment instead of targets.
+# ====================================================================================================
+SOURCETRAP = 'sourcetrap'
+MODES = (ALLUVIAL, HARDROCK, SOURCETRAP)
+ST_MODULE_NAME = 'Source-Pathway-Trap Gold Tracing'
+ST_MODULE_SLUG = 'source_pathway_trap'
+
+# How each kind of point evidence reached the place it was sampled (its pathway), which fixes the forward model:
+#   drainage  the value is a mixture of everything eroded upstream of the sample (sample-delimited sub-catchments)
+#   slope     the value is a mixture of the sample site and the ground upslope of it along the flow path (soil creep,
+#             wash and colluvium), within a transport length tested against the data
+#   insitu    the value describes the ground where it was taken
+# particulate: gold carried as grains (placer, heavy-mineral concentrates) drops out along the way, so a
+# downstream loss length and the local trap efficiency are tested as well.
+DATA_TYPES = {
+    'Stream sediment': dict(transport='drainage', particulate=False,
+                            note='Fine active-channel sediment (e.g. -80 mesh, BLEG): a mixture of every sub-catchment upstream.'),
+    'Heavy-mineral / pan concentrate': dict(transport='drainage', particulate=True,
+                                            note='Gold grains or grade in concentrates: mixed upstream and lost to traps along the way.'),
+    'Alluvial placer grade (pits, auger, drill)': dict(transport='drainage', particulate=True,
+                                                       note='Placer grade: supply from upstream sources times the local trap.'),
+    'Soil': dict(transport='slope', particulate=False,
+                 note='Residual or colluvial soil: the site itself plus the ground upslope along the flow path.'),
+    'Rock chip / outcrop': dict(transport='insitu', particulate=False, note='In place: the source is where it was taken.'),
+    'Other: transported by streams': dict(transport='drainage', particulate=False,
+                                          note='Any quantitative point evidence of gold carried by the drainage.'),
+    'Other: transported downslope': dict(transport='slope', particulate=False,
+                                         note='Any quantitative point evidence of gold carried downslope.'),
+    'Other: in place': dict(transport='insitu', particulate=False, note='Any quantitative point evidence of gold in place.'),
+}
+
+_ST_INPUT = {
+    'boundary': dict(derives='The area of interest. The grid extends beyond it (catchment buffer) so the catchments of '
+                             'the samples are complete; every result is reported inside and outside it.',
+                     fallback='The geology outline, else the extent of the samples, is used.'),
+    'geology': dict(required=False,
+                    derives='Lithological contacts, contact density and lithological diversity, structure-contact '
+                            'crossings: the hard-rock plausibility prior that places a source inside a catchment.',
+                    fallback='The prior then uses structures and terrain only (or a supplied prior raster).'),
+    'contours': dict(derives='DEM -> depression filling -> D8 flow, flow distance, sub-catchments of every sample, '
+                             'stream power, channel steepness (ksn), chi, slope breaks, valley floors.'),
+    'dem': dict(derives='As contours. Use a DEM that covers the whole catchment of every sample.'),
+    'streams': dict(derives='Burnt into the DEM so the flow follows the mapped drainage; drainage samples are snapped '
+                            'to it.'),
+    'spi': dict(derives='Not needed (stream power is derived from the DEM); kept for compatibility with imported projects.'),
+    'sti': dict(derives='Not needed (sediment transport is derived from the DEM); kept for compatibility with imported projects.'),
+    'structures': dict(derives='Structural proximity, density and intersections in the hard-rock plausibility prior.'),
+    'extra': dict(derives='Not used by this module (kept for compatibility with imported projects).'),
+}
+ST_PRIOR_SLOT = dict(key='prior', label='Source favourability raster (optional)', kind='raster', geometry=RASTER,
+                     required=False, attributes=[],
+                     derives='Used as the geological plausibility prior instead of the knowledge-driven hard-rock score, '
+                             'e.g. the prospectivity raster of a Hard Rock Gold Prospectivity run (higher = more favourable). '
+                             'Importing a hard-rock project with a finished run fills this slot.',
+                     fallback='The knowledge-driven hard-rock score (structures, contacts, complexity, terrain) is used.')
+
+ST_TARGET_SLOTS = [
+    dict(key='samples', label='Gold evidence samples (points)', kind='vector', geometry=POINT, required=True, multi=True,
+         attributes=[dict(key='value_attr', label='Value attribute (e.g. Au_ppb)', type='field', required=True),
+                     dict(key='data_type', label='Type of data (how the gold reached the sample)', type='choice',
+                          required=True, choices=list(DATA_TYPES), default='Stream sediment'),
+                     dict(key='detection_limit', label='Lower detection limit (values below it become half of it; 0 = none)',
+                          type='number', required=False, default=0.0),
+                     dict(key='cutoff', label='Anomalous source threshold (0 = from the data, exploratory boxplot fence)',
+                          type='number', required=False, default=0.0),
+                     dict(key='flatness_attr', label='Gold grain flatness index (optional, concentrates / placer)',
+                          type='field', required=False)],
+         derives='The observations the model explains. Each layer is unmixed on its own (its data type fixes the '
+                 'pathway), then the layers are combined. Duplicates in one cell are averaged geometrically.',
+         fallback='At least one sample layer is required.'),
+    dict(key='occurrences', label='Known primary gold occurrences / workings / reefs (points, optional)', kind='vector',
+         geometry=POINT, required=False, multi=True, attributes=[],
+         derives='Never used to fit: an independent check of whether the inferred source zones and the plausibility '
+                 'prior find known hard-rock gold.', fallback='The source zones are then checked only against the samples.'),
+    dict(key='zones', label='Known mineralised zones (polygons, optional)', kind='vector', geometry=POLYGON,
+         required=False, multi=True, attributes=[dict(key='value_attr', label='Filter attribute (optional)', type='field', required=False),
+                                                  dict(key='filter_value', label='Keep features where attribute equals', type='text', required=False)],
+         derives='As known occurrences: an independent check only.', fallback='Optional.'),
+]
+
+ST_PARAMETERS = [
+    dict(key='epsg', group='Grid and CRS', label='Projected CRS (EPSG code, metres)', type='int', default=0,
+         help='0 = take it from the layers.'),
+    dict(key='cell', group='Grid and CRS', label='Cell size (m)', type='float', default=25.0, min=2, max=500),
+    dict(key='fill', group='Grid and CRS', label='Blank-cell fill value', type='float', default=9999.0),
+    dict(key='catchment_buffer_m', group='Grid and CRS', label='Catchment buffer around the area of interest (m)',
+         type='float', default=2000.0, min=0,
+         help='The grid reaches this far beyond the boundary and the samples (within the terrain layer) so the catchment of '
+              'every drainage sample is complete. Samples whose catchment reaches the edge of the terrain are flagged.'),
+    dict(key='stream_burn_m', group='Terrain and drainage', label='Stream burning depth (m)', type='float', default=2.0, min=0),
+    dict(key='stream_threshold_ha', group='Terrain and drainage', label='Channel threshold (contributing area, ha)',
+         type='float', default=10.0, min=0.1),
+    dict(key='snap_m', group='Terrain and drainage', label='Snap drainage samples to the channel within (m)', type='float',
+         default=75.0, min=0,
+         help='A stream-sediment, concentrate or placer sample that is not on a derived channel is moved to the nearest '
+              'channel cell within this distance (ties go to the larger catchment), so it drains the catchment it was '
+              'taken from. Samples already on a channel stay where they are.'),
+    dict(key='theta_ref', group='Terrain and drainage', label='Reference concavity for ksn and chi', type='float',
+         default=0.45, min=0.1, max=1.0,
+         help='Normalised channel steepness ksn = S x A^theta (Wobus et al. 2006); published central values are about '
+              '0.42-0.5.'),
+    dict(key='ksn_smooth_m', group='Terrain and drainage', label='Channel smoothing length for slope and ksn (m)',
+         type='float', default=300.0, min=0),
+    dict(key='valley_hand_m', group='Terrain and drainage', label='Valley-floor height above drainage (m)', type='float',
+         default=3.0, min=0),
+    dict(key='valley_radius_m', group='Terrain and drainage', label='Radius for valley-floor width (m)', type='float',
+         default=150.0, min=10),
+    dict(key='test_variants', group='Unmixing model', label='Test transport and erosion variants against the data',
+         type='bool', default=True,
+         help='The conservative-mixing model with uniform erosion (Hawkes 1976; Lipp et al. 2021) is the default. '
+              'Grain loss along the way (particulate gold), erosion weighted by slope, trap efficiency at the sample '
+              'and soil transport lengths are adopted only when they predict held-out samples significantly better.'),
+    dict(key='transport_km', group='Unmixing model', label='Grain-loss lengths tested for particulate gold (km)', type='text',
+         default='1,3,10'),
+    dict(key='soil_transport_m', group='Unmixing model', label='Downslope transport lengths tested for soil (m)',
+         type='text', default='50,100,200,400'),
+    dict(key='adopt_alpha', group='Unmixing model', label='Significance level for adopting a variant', type='float',
+         default=0.05, min=0.001, max=0.5),
+    dict(key='adopt_gain', group='Unmixing model', label='Smallest error reduction for adopting a variant', type='float',
+         default=0.05, min=0, max=0.9, help='0.05 = the median held-out error must fall by at least 5%.'),
+    dict(key='cv_folds', group='Unmixing model', label='Cross-validation folds (0 = leave-one-out up to 60 samples, else 10)',
+         type='int', default=0, min=0, max=50),
+    dict(key='max_units', group='Unmixing model', label='Largest number of soil source blocks', type='int', default=1200,
+         min=50, max=4000, help='Soil and in-place data are unmixed on blocks of cells; the block size is chosen to stay under this.'),
+    dict(key='bootstrap', group='Uncertainty', label='Bootstrap inversions', type='int', default=100, min=10, max=1000,
+         help='The samples are perturbed by the held-out error and unmixed again: the spread gives the 5-95% range and '
+              'the probability that each source unit exceeds the anomalous threshold.'),
+    dict(key='recovery_tests', group='Uncertainty', label='Point-spread recovery tests (source units)', type='int',
+         default=150, min=0, max=2000,
+         help='A synthetic source is placed in a unit, the samples it would produce are computed with the model and the '
+              'measured noise, and the inversion is asked to find it again: the hit rate shows which units the sampling '
+              'can resolve.'),
+    dict(key='prior_use', group='Geological plausibility', label='Use the hard-rock plausibility to place sources',
+         type='choice', default='auto', choices=['auto', 'on', 'off'],
+         help='auto: on, unless the known occurrences (at least 3) show it makes the source-likelihood map worse. The '
+              'samples decide which catchment holds a source; the plausibility decides where in it.'),
+    dict(key='complexity_radius_m', group='Geological plausibility', label='Radius for structural density, contact density and diversity (m)',
+         type='float', default=500.0, min=50),
+    dict(key='regional_window_m', group='Geological plausibility', label='Regional topographic position window (m)',
+         type='float', default=1000.0, min=100),
+    dict(key='structure_scale_m', group='Geological plausibility', label='Structure proximity scale (m)', type='float',
+         default=250.0, min=10),
+    dict(key='structure_bands', group='Geological plausibility', label='Structure distance bands (m)', type='text',
+         default='50,100,250,500,1000'),
+    dict(key='terrain_low_pct', group='Geological plausibility', label='Low-terrain limit (terrain-index percentile)',
+         type='float', default=33.0, min=0, max=90),
+    dict(key='terrain_high_pct', group='Geological plausibility', label='High-terrain limit (terrain-index percentile)',
+         type='float', default=67.0, min=5, max=99),
+    dict(key='gold_transport_km', group='Pathway and trap', label='Placer supply decay length (km)', type='float',
+         default=3.0, min=0.1,
+         help='Gold supplied by an inferred source is routed downstream and attenuated as exp(-distance / length) to '
+              'give the placer supply, unless the data chose a grain-loss length. Checked against placer samples when '
+              'there are any.'),
+    dict(key='zone_share', group='Pathway and trap', label='Source zones: share of the sampled area (%)', type='float',
+         default=5.0, min=0.5, max=30),
+    dict(key='followup_zones', group='Follow-up sampling', label='Source zones to plan follow-up for', type='int',
+         default=10, min=1, max=50),
+    dict(key='followup_sites', group='Follow-up sampling', label='New sites per zone', type='int', default=2, min=1, max=6),
+    dict(key='write_report', group='Outputs', label='Write PDF and Word reports', type='bool', default=True),
+    dict(key='seed', group='Execution', label='Random seed', type='int', default=2026),
+]
+
+ST_PRESETS = {
+    'Quick': dict(bootstrap=30, recovery_tests=40, help='A first look in a minute or two.'),
+    'Standard': dict(bootstrap=100, recovery_tests=150, help='Sound uncertainty and resolution for most surveys.'),
+    'Thorough': dict(bootstrap=400, recovery_tests=600, help='Tighter uncertainty bands and a full resolution test.'),
+}
+
+
+def _st_view(v):
+    v.MODULE_NAME, v.MODULE_SLUG = ST_MODULE_NAME, ST_MODULE_SLUG
+    v.INPUT_SLOTS = _merged(INPUT_SLOTS, _ST_INPUT) + [ST_PRIOR_SLOT]
+    v.TARGET_SLOTS = ST_TARGET_SLOTS
+    v.PARAMETERS = ST_PARAMETERS
+    v.PRESETS = ST_PRESETS
+    v.DATA_TYPES = DATA_TYPES

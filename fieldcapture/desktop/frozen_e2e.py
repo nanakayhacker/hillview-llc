@@ -268,12 +268,70 @@ def check_hardrock(c: Client, synthetic: Path):
                                                                      if k != 'targets'}))
 
 
+def check_sourcetrap(c: Client, synthetic: Path):
+    """Source-Pathway-Trap Gold Tracing in the frozen app: stream sediments (drainage unmixing) and soils (downslope
+    model) on a catchment with a planted source; the run, its pages, the click query and the bundle."""
+    ST = '/source-pathway-trap'
+    home = c.req('/')[2].decode('utf-8', 'replace')
+    assert ST + '/' in home, 'Source-Pathway-Trap menu entry missing'
+    for page in ('/', '/guide'):
+        code, _, body = c.req(ST + page)
+        assert code == 200 and b'Source-Pathway-Trap' in body, page
+    code, loc, _ = c.req(ST + '/projects', data=dict(name='Tracing check'))
+    pid = loc.split('/p/')[1].split('/')[0]
+    for role, slot, f in [('input', 'boundary', 'boundary.geojson'), ('input', 'geology', 'geology.gpkg'),
+                          ('input', 'dem', 'dem.tif'), ('input', 'structures', 'faults.gpkg'),
+                          ('target', 'samples', 'stream_sediments.gpkg'), ('target', 'samples', 'soils.gpkg'),
+                          ('target', 'occurrences', 'occurrences.gpkg')]:
+        code, _, _ = c.req(f'{ST}/p/{pid}/upload/{role}/{slot}', files={'file': synthetic / f})
+        assert code in (200, 302), (f, code)
+    data = c.req(f'{ST}/p/{pid}/data')[2].decode('utf-8', 'replace')
+    lids = re.findall(r'/p/' + pid + r'/layer/([0-9a-f]+)/settings', data)
+    assert len(lids) >= 2, lids
+    # every sample layer's data type is chosen on the data page: the first is stream sediment, the second soil
+    for lid, dt in zip(lids[-2:], ('Stream sediment', 'Soil')):
+        c.req(f'{ST}/p/{pid}/layer/{lid}/settings', data=dict(value_attr='Au_ppb', data_type=dt, detection_limit='0',
+                                                               cutoff='0', flatness_attr=''))
+    assert c.json(f'{ST}/p/{pid}/check.json')['ready']
+    c.req(f'{ST}/p/{pid}/params', data=dict(preset='Quick', apply_preset='1'))
+    code, loc, _ = c.req(f'{ST}/p/{pid}/run', data={})
+    assert '/runs/' in loc, f'source-trap run was not started: {loc}'
+    rid = loc.rstrip('/').split('/runs/')[1]
+    t0 = time.time(); s = {}
+    while time.time() - t0 < 1800:
+        s = c.json(f'{ST}/p/{pid}/runs/{rid}/status')
+        if s['status'] not in ('queued', 'running'):
+            break
+        time.sleep(5)
+    print(f'source-trap run {rid}: {s["status"]} after {time.time() - t0:.0f} s')
+    print('\n'.join(s.get('log', [])[-25:]))
+    assert s['status'] == 'done', s.get('error')
+    res = c.json(f'{ST}/p/{pid}/runs/{rid}/results.json')
+    assert res['module'] == 'sourcetrap' and res['zones'] and len(res['layers']) == 2
+    assert {L['transport'] for L in res['layers']} == {'drainage', 'slope'}
+    for page in ('map', 'validation', 'downloads'):
+        assert c.req(f'{ST}/p/{pid}/runs/{rid}/{page}')[0] == 200, page
+    dl = c.req(f'{ST}/p/{pid}/runs/{rid}/downloads')[2].decode('utf-8', 'replace')
+    bundle = re.search(r'/bundle/([^"\']+\.zip)', dl)
+    assert bundle, 'no bundle link on the source-trap downloads page'
+    z = c.req(f'{ST}/p/{pid}/runs/{rid}/bundle/{bundle.group(1)}', timeout=300)[2]
+    names = zipfile.ZipFile(__import__('io').BytesIO(z)).namelist()
+    for need in ('rasters/source_tracing.tif', 'vectors/source_zones.shp', 'vectors/source_to_trap_paths.shp',
+                 'vectors/followup_sites.shp', 'tables/model_variants.csv', 'maps/st_cv.png',
+                 'report/source_pathway_trap_report.pdf', 'report/source_pathway_trap_report.docx'):
+        assert need in names, need
+    print('source-trap run OK:', json.dumps([dict(layer=L['name'], model=L['chosen'], rmse=round(L['cv']['rmse_log10'], 3),
+                                                   idw=round(L['idw']['rmse_log10'], 3)) for L in res['layers']]))
+
+
 def main():
     app_dir = Path(sys.argv[1]).resolve()
     from tests.ap_synthetic import make, make_hardrock
     work = Path(tempfile.mkdtemp(prefix='fc-e2e-'))
     synthetic = make(work / 'synthetic')
     synthetic_hr = make_hardrock(work / 'synthetic_hardrock')
+    from tests.st_synthetic import make as make_st
+    synthetic_st = make_st(work / 'synthetic_sourcetrap')['folder']
     deep_parent = _deep_dir(Path(os.environ.get('RUNNER_TEMP', work)) / 'deep')
     deep_parent.mkdir(parents=True, exist_ok=True)
     deep = deep_parent / 'FieldCapture'
@@ -287,6 +345,7 @@ def main():
         try:
             check(Client(port), synthetic)
             check_hardrock(Client(port), synthetic_hr)
+            check_sourcetrap(Client(port), synthetic_st)
         except BaseException:
             print('--- app output ---\n' + ''.join(lines[-200:]))
             raise

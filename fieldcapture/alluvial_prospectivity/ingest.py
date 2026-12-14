@@ -250,7 +250,10 @@ def check_project(proj: dict) -> dict:
             errors.append(f'Input "{s["label"]}" ({s["kind"]} {s["geometry"]}) is required.')
     if not has('input', 'contours') and not has('input', 'dem'):
         errors.append('Terrain is required: upload either topographic contours (vector lines) or a DEM (raster).')
-    if not any(l['role'] == 'target' for l in L):
+    if mode == 'sourcetrap':
+        if not has('target', 'samples'):
+            errors.append('At least one gold evidence sample layer (points with a gold value) is required.')
+    elif not any(l['role'] == 'target' for l in L):
         errors.append('At least one target layer is required (pits, geochemistry, known zones or a target raster).')
     for l in L:
         spec = slot_spec(l['role'], l['slot'], mode)
@@ -275,15 +278,25 @@ def check_project(proj: dict) -> dict:
     if len(epsgs) > 1:
         warnings.append(f'Layers use different CRSs ({", ".join("EPSG:%s" % e for e in sorted(epsgs))}); '
                         f'all are reprojected to EPSG:{target} for modelling.')
-    if not has('input', 'spi') and L:
+    if mode != 'sourcetrap' and not has('input', 'spi') and L:
         warnings.append('No SPI raster: stream power will be derived from the DEM.')
-    if not has('input', 'sti') and L:
+    if mode != 'sourcetrap' and not has('input', 'sti') and L:
         warnings.append('No STI raster: sediment transport will be derived from the DEM.')
     if not has('input', 'streams') and L:
         warnings.append('No stream layer: streams will be derived from flow accumulation.')
     if mode == 'hardrock' and not has('input', 'structures') and L:
         warnings.append('No faults / lineaments layer: structures are the main control on hard-rock gold, so the model '
                         'will rely on lithology, contacts and terrain only.')
+    if mode == 'sourcetrap' and L:
+        if not has('input', 'geology') and not has('input', 'prior'):
+            warnings.append('No geology and no favourability raster: the plausibility prior is neutral, so the source '
+                            'zones rest on the samples and terrain alone.')
+        if not has('input', 'structures'):
+            warnings.append('No faults / lineaments layer: the plausibility prior uses lithology, contacts and terrain only.')
+        n_occ = len(has('target', 'occurrences'))
+        if not n_occ and not has('target', 'zones'):
+            warnings.append('No known occurrences or zones: the source zones cannot be checked against known gold.')
     if not has('input', 'boundary') and L:
-        warnings.append('No boundary layer: the geology outline is used as the property boundary.')
+        warnings.append('No boundary layer: the geology outline is used as the property boundary.' if mode != 'sourcetrap' else
+                        'No boundary layer: the geology outline, else the extent of the samples, is the area of interest.')
     return dict(ready=not errors, errors=errors, warnings=warnings, epsg=target)

@@ -1,0 +1,236 @@
+"""Grid, terrain, drainage and geomorphic indices for source-to-trap tracing, and the hard-rock plausibility prior.
+
+Indices (all on one grid, D8 flow from high to low over a depression-filled DEM):
+  flow distance to the outlet      D(i) = D(receiver) + step; the distance between two cells on one flow path
+                                   is the difference of their D
+  SPI                              a x tan(beta), a = specific catchment area (Moore et al. 1991)
+  STI                              (a/22.13)^0.6 x (sin(beta)/0.0896)^1.3 (Moore & Burch 1986)
+  TWI                              ln(a / tan(beta))
+  unit stream power proxy          omega = A^0.5 x S: discharge ~ A and channel width ~ A^0.5, so the power per unit
+                                   bed area ~ A S / A^0.5 (the usual hydraulic-geometry scaling)
+  channel steepness                ksn = S x A^theta with a reference concavity theta (Wobus et al. 2006)
+  chi                              integral of (A0/A)^theta along the channel from the outlet (A0 = 1 km2)
+  slope break / knickpoint         log ratio of the smoothed channel slope upstream to here: positive where the
+                                   gradient falls (energy loss, a placer trap), negative where it steepens
+  valley-floor width               share of valley-floor cells (height above drainage < h) within a radius
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from ..engine.hydro import FlowNet, priority_flood
+from ..engine.stack import (Grid, StackError, _rank, _read_vector, _write_tif, _hardrock_features, terrain_classes)
+
+MAX_CELLS = 4_000_000
+A0 = 1e6
+
+
+class Terrain:
+    """Everything the tracing needs about the ground, as flat arrays of length H*W (row-major) plus the grid."""
+
+
+def _extent(layers, pdir, epsg, params, sample_xy, log):
+    import shapely
+    from pathlib import Path
+    P = lambda l: Path(pdir) / l['path']
+    inp = lambda s: [l for l in layers if l['role'] == 'input' and l['slot'] == s]
+    if inp('boundary'):
+        aoi = shapely.make_valid(_read_vector(P(inp('boundary')[0]), epsg).union_all()); src = 'boundary layer'
+    elif inp('geology'):
+        aoi = shapely.make_valid(_read_vector(P(inp('geology')[0]), epsg).union_all()); src = 'geology outline'
+    elif len(sample_xy):
+        aoi = shapely.MultiPoint(sample_xy).envelope; src = 'extent of the samples'
+    else:
+        raise StackError('Need a boundary, a geology layer or samples to define the area.')
+    ext = aoi.union(shapely.MultiPoint(sample_xy).envelope) if len(sample_xy) else aoi
+    ext = ext.buffer(float(params['catchment_buffer_m'])).envelope
+    # the terrain layer limits the grid: flow cannot be routed where there is no elevation
+    if inp('dem'):
+        import rasterio
+        from rasterio.warp import transform_bounds
+        with rasterio.open(P(inp('dem')[0])) as s:
+            tb = transform_bounds(s.crs, f'EPSG:{epsg}', *s.bounds)
+        terr = shapely.box(*tb)
+    else:
+        terr = shapely.box(*_read_vector(P(inp('contours')[0]), epsg).total_bounds)
+    clipped = ext.intersection(terr)
+    if clipped.is_empty:
+        raise StackError('The terrain layer does not overlap the area of interest.')
+    return aoi, clipped, src
+
+
+def build(layers, params, epsg, pdir, work, sample_xy, log=print) -> Terrain:
+    import shapely
+    from pathlib import Path
+    from scipy import ndimage
+    from scipy.interpolate import griddata
+    P = lambda l: Path(pdir) / l['path']
+    inp = lambda s: [l for l in layers if l['role'] == 'input' and l['slot'] == s]
+    cell = float(params['cell'])
+    notes, sources = [], {}
+    aoi, ext, sources['aoi'] = _extent(layers, pdir, epsg, params, sample_xy, log)
+    minx, miny, maxx, maxy = ext.bounds
+    x0, y1 = np.floor(minx / cell) * cell, np.ceil(maxy / cell) * cell
+    W, H = int(np.ceil((maxx - x0) / cell)), int(np.ceil((y1 - miny) / cell))
+    if W * H > MAX_CELLS:
+        raise StackError(f'The grid would have {W * H:,} cells ({W} x {H}); increase the cell size (about '
+                         f'{cell * np.sqrt(W * H / MAX_CELLS):.0f} m keeps it under {MAX_CELLS:,}) or reduce the catchment buffer.')
+    grid = Grid(float(x0), float(y1), W, H, cell, int(epsg))
+    XX, YY = grid.centres()
+    aoi_m = grid.rasterize([(aoi, 1)], fill=0, dtype='uint8').astype(bool)
+    log(f'Grid {W} x {H} cells of {cell:g} m ({W * H * cell * cell / 1e6:,.1f} km2, catchment buffer '
+        f'{float(params["catchment_buffer_m"]):g} m); area of interest from the {sources["aoi"]}.')
+
+    # ------------------------------------------------------------------ terrain
+    if inp('dem'):
+        dem = grid.resample(P(inp('dem')[0]), 'bilinear'); sources['dem'] = 'DEM raster'
+    else:
+        cl = inp('contours')[0]; cont = _read_vector(P(cl), epsg); ea = cl['settings']['elev_attr']
+        cont = cont[np.isfinite(cont[ea].astype(float))]
+        xy = shapely.get_coordinates(cont.geometry.values)
+        z = np.repeat(cont[ea].astype(float).values, shapely.get_num_coordinates(cont.geometry.values))
+        if len(xy) > 600_000:
+            k = int(np.ceil(len(xy) / 600_000)); xy, z = xy[::k], z[::k]
+        dem = griddata(xy, z, (XX, YY), method='linear')
+        sources['dem'] = f'contours ({len(xy):,} vertices)'
+    blank = ~np.isfinite(dem)
+    if blank.all():
+        raise StackError('The terrain layer does not cover the grid.')
+    if blank.any():
+        _, (ri, ci) = ndimage.distance_transform_edt(blank, return_indices=True)
+        dem = dem[ri, ci]
+    domain = ~blank
+    if blank.mean() > 0.02:
+        notes.append(f'{100 * blank.mean():.1f}% of the grid has no elevation (filled from the nearest cell); flow there is '
+                     f'approximate and catchments reaching it are flagged.')
+
+    if inp('streams'):
+        st = _read_vector(P(inp('streams')[0]), epsg)
+        mapped = grid.rasterize([(g, 1) for g in st.geometry], fill=0, all_touched=True, dtype='uint8').astype(bool)
+        filled = priority_flood(dem - float(params['stream_burn_m']) * mapped)
+        sources['streams'] = f'stream layer burnt {float(params["stream_burn_m"]):g} m'
+    else:
+        mapped = None; filled = priority_flood(dem)
+    fn = FlowNet(filled, cell)
+    n = H * W
+    facc = fn.accumulate(np.ones((H, W))).ravel()
+    A = facc * cell * cell
+    stream = A / 1e4 >= float(params['stream_threshold_ha'])
+    if mapped is not None:
+        stream |= mapped.ravel()
+    sources.setdefault('streams', f'contributing area >= {float(params["stream_threshold_ha"]):g} ha')
+    recv, step = fn.recv, fn.step
+    # flow distance to the outlet (receivers before donors)
+    D = np.zeros(n)
+    for lv in reversed(fn.levels):
+        r = recv[lv]; ok = r >= 0
+        D[lv[ok]] = D[r[ok]] + step[lv[ok]]
+    edge = np.zeros((H, W), bool); edge[0, :] = edge[-1, :] = edge[:, 0] = edge[:, -1] = True
+    edge = edge.ravel() | ~domain.ravel()
+
+    gy, gx = np.gradient(dem, cell)
+    beta = np.arctan(np.hypot(gx, gy)).ravel()
+    tanb, sinb = np.maximum(np.tan(beta), 1e-4), np.maximum(np.sin(beta), 1e-4)
+    a_spec = A / cell
+    spi = a_spec * tanb
+    sti = (a_spec / 22.13) ** 0.6 * (sinb / 0.0896) ** 1.3
+    twi = np.log(a_spec / tanb)
+    fz = filled.ravel()
+    S = np.where(recv >= 0, (fz - fz[np.maximum(recv, 0)]) / np.where(step > 0, step, cell), tanb)
+    S = np.maximum(S, 1e-4)
+    md = fn.main_donor(facc.reshape(H, W))
+    # smooth the channel slope along the flow path (receiver and main donor), about ksn_smooth_m long
+    it = int(round(float(params['ksn_smooth_m']) / cell / 2))
+    Ss = S.copy()
+    for _ in range(max(0, it)):
+        up = np.where(md >= 0, Ss[np.maximum(md, 0)], Ss); dn = np.where(recv >= 0, Ss[np.maximum(recv, 0)], Ss)
+        Ss = (Ss + up + dn) / 3.0
+    th = float(params['theta_ref'])
+    ksn = Ss * A ** th
+    omega = A ** 0.5 * Ss
+    # chi: integrate (A0/A)^theta upstream from the outlets
+    chi = np.zeros(n); dchi = (A0 / A) ** th * step
+    for lv in reversed(fn.levels):
+        r = recv[lv]; ok = r >= 0
+        chi[lv[ok]] = chi[r[ok]] + dchi[lv[ok]]
+    # slope break: log of the smoothed slope upstream (main donor) over the slope here; > 0 = gradient falls
+    sbreak = np.where(md >= 0, np.log(Ss[np.maximum(md, 0)] / Ss), 0.0)
+    eloss = np.where(md >= 0, np.log(omega[np.maximum(md, 0)] / np.maximum(omega, 1e-9)), 0.0)
+    hand = fn.height_above(dem, stream.reshape(H, W)).ravel()
+    vf = (hand < float(params['valley_hand_m'])) | stream
+    rad = max(1, int(round(float(params['valley_radius_m']) / cell)))
+    vwidth = ndimage.uniform_filter(vf.reshape(H, W).astype(float), 2 * rad + 1).ravel()
+    log(f'Drainage: {len(fn.levels)} flow levels, {int(stream.sum()):,} channel cells ({sources["streams"]}); '
+        f'ksn with theta = {th:g}, chi with A0 = 1 km2.')
+
+    T = Terrain()
+    T.grid, T.H, T.W, T.n, T.cell = grid, H, W, n, cell
+    T.dem, T.filled, T.fn, T.recv, T.step, T.md = dem.ravel(), fz, fn, recv, step, md
+    T.A, T.D, T.stream, T.edge, T.domain, T.aoi = A, D, stream, edge, domain.ravel(), aoi_m.ravel()
+    T.slope_deg = np.degrees(beta); T.sinb = sinb
+    T.idx = dict(slope=np.degrees(beta), log_spi=np.log10(spi + 1e-5), log_sti=np.log1p(sti), twi=twi,
+                 log_omega=np.log10(omega + 1e-9), ksn=np.where(stream, ksn, np.nan), chi=np.where(stream, chi, np.nan),
+                 slope_break=np.where(stream, sbreak, np.nan), energy_loss=np.where(stream, eloss, np.nan),
+                 hand=hand, valley_width=vwidth, log_area=np.log10(A))
+    T.valley = vf
+    T.sources, T.notes = sources, notes
+    T.aoi_geom = aoi
+
+    # ------------------------------------------------------------------ geology and the plausibility prior
+    T.prior, T.prior_source, T.prior_known = _prior(layers, params, epsg, pdir, work, grid, dem, hand.reshape(H, W),
+                                                    stream.reshape(H, W), domain, notes, log, P, inp)
+    names = list(T.idx)
+    _write_tif(work / 'geomorph.tif', grid, [np.where(np.isfinite(T.idx[k]), T.idx[k], -9999).reshape(H, W) for k in names],
+               names, -9999)
+    return T
+
+
+def _prior(layers, params, epsg, pdir, work, grid, dem, hand, stream, domain, notes, log, P, inp):
+    """The geological plausibility prior (0-1, percentile): a supplied favourability raster, else the knowledge-driven
+    hard-rock score of the Hard Rock module (structures, contacts, complexity, terrain)."""
+    from scipy import ndimage
+    H, W, cell = grid.H, grid.W, grid.cell
+    if inp('prior'):
+        a = grid.resample(P(inp('prior')[0]), 'average')
+        ok = np.isfinite(a) & domain
+        if ok.sum() > 100:
+            pr = np.full((H, W), 0.5); pr[ok] = _rank(a, ok)[ok]
+            log(f'Plausibility prior: the supplied favourability raster covers {100 * ok.mean():.0f}% of the grid '
+                f'(elsewhere neutral, 0.5).')
+            return pr.ravel(), 'favourability raster (' + inp('prior')[0]['name'] + ')', ok.ravel()
+        notes.append('The favourability raster barely covers the grid: the knowledge-driven score is used instead.')
+    geo_l = inp('geology')[0] if inp('geology') else None
+    geol = np.zeros((H, W), np.int32); gcode = {}; contact_any = np.zeros((H, W), bool); contact_lines = []; dist_contact = None
+    if geo_l:
+        geo = _read_vector(P(geo_l), epsg); lith = geo_l['settings']['lith_attr']
+        geo = geo[geo[lith].notna()].copy(); geo[lith] = geo[lith].astype(str)
+        groups = list(geo.dissolve(lith).area.sort_values(ascending=False).index)
+        gcode = {g: i + 1 for i, g in enumerate(groups)}
+        order = geo.area.sort_values(ascending=False).index
+        geol = grid.rasterize([(geo.geometry[i], gcode[geo[lith][i]]) for i in order], fill=0, dtype='int32')
+        diss = geo.dissolve(lith)
+        for i, a in enumerate(groups):
+            for b in groups[i + 1:]:
+                ln = diss.loc[a].geometry.boundary.intersection(diss.loc[b].geometry.buffer(max(1.0, cell / 20)))
+                if not ln.is_empty and ln.length > 0:
+                    contact_any |= grid.rasterize([(ln, 1)], fill=0, all_touched=True, dtype='uint8').astype(bool)
+                    contact_lines.append(dict(contact=f'{a} | {b}', geometry=ln))
+        if contact_lines:
+            dist_contact = ndimage.distance_transform_edt(~contact_any) * cell
+            import geopandas as gpd
+            gpd.GeoDataFrame([{'CONTACT': c['contact']} for c in contact_lines], geometry=[c['geometry'] for c in contact_lines],
+                             crs=epsg).to_file(work / 'contacts.gpkg')
+    st = _read_vector(P(inp('structures')[0]), epsg) if inp('structures') else None
+    tclass, ti = terrain_classes(dem, hand, stream, domain, params)
+    feat, ev, evl = {}, {}, {}
+    info = _hardrock_features(feat, ev, evl, grid, domain, params, dem, ti, tclass, stream, geol, gcode, contact_any,
+                              dist_contact, contact_lines, st, np.zeros((H, W)), np.zeros((H, W)), work, epsg, notes, log)
+    score = feat['hardrock_score']
+    known = domain & ((geol > 0) if gcode else np.ones((H, W), bool))
+    pr = np.full((H, W), 0.5); pr[known] = _rank(score, known)[known]
+    parts = (['structures'] if st is not None else []) + (['contacts and lithological complexity'] if gcode else []) + ['terrain']
+    log(f'Plausibility prior: knowledge-driven hard-rock score from {", ".join(parts)} ({info.get("score_components")} '
+        f'components); {100 * known.mean():.0f}% of the grid has geology (elsewhere neutral, 0.5).')
+    T_geol = geol
+    np.save(work / 'geology_code.npy', T_geol)
+    return pr.ravel(), 'knowledge-driven hard-rock score (' + ', '.join(parts) + ')', known.ravel()

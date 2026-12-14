@@ -1,0 +1,45 @@
+{% extends ap_base %}
+{% block title %}{{ p.name }}: source tracing map{% endblock %}
+{% block content %}
+{% include "ap/_head.html" %}
+<link rel="stylesheet" href="{{ ap_vendor('leaflet/leaflet.css') }}">
+<div class="ap-wide">
+<h1>{{ icon('map', size=28) }} Source, pathway and trap map
+  <span class="muted ap-small">{{ res.zones|length }} source zone(s) &middot; {{ res.followup|length }} next sample(s) &middot;
+    prior: {{ res.prior.source }}</span></h1>
+<div class="ap-mapwrap">
+  <div id="ap-map" class="ap-map"
+       data-web="{{ url_for('.web_file', pid=p.id, rid=r.id, fn='') }}"
+       data-query="{{ url_for('.query', pid=p.id, rid=r.id) }}"></div>
+  <aside class="ap-mappanel">
+    <div class="ap-panelsec"><h4>Layers</h4><div id="ap-layerlist"></div></div>
+    <div class="ap-panelsec"><h4>Legend</h4><div id="ap-legend"></div></div>
+    <div class="ap-panelsec"><h4>Cell query</h4><div id="ap-query" class="ap-small muted">Click the map to read every tracing value at a cell.</div></div>
+  </aside>
+</div>
+<div class="card table-wrap">
+  <h3>{{ icon('target') }} Source zones <span class="muted ap-small">click a row to zoom; "known" counts known occurrences inside</span></h3>
+  <table id="st-zones" class="ap-compact"><thead><tr><th>Zone</th><th>Area ha</th><th>Mean likelihood</th><th>Max P</th><th>Mean prior</th><th>From layer</th><th>Known</th></tr></thead><tbody></tbody></table>
+</div>
+{% if res.paths %}
+<div class="card table-wrap">
+  <h3>{{ icon('compass') }} Source-to-trap paths <span class="muted ap-small">predicted concentration downstream of each zone ({{ res.dispersion_layer or 'no drainage layer' }}) and the best trap on the path</span></h3>
+  <table class="ap-compact"><tr><th>Zone</th><th>Path m</th><th>Anomalous for m</th><th>At source</th><th>At 1 km</th><th>At 2 km</th><th>At 5 km</th><th>Best trap</th><th>Trap at m</th><th>Trap E</th><th>Trap N</th></tr>
+  {% for t in res.paths %}<tr><td>{{ t.ZONE }}</td><td>{{ t.LEN_M|ap_num(0) }}</td><td>{{ t.ANOM_M|ap_num(0) }}</td><td>{{ t.C_0|ap_num }}</td><td>{{ t.C_1KM|ap_num }}</td>
+    <td>{{ t.C_2KM|ap_num }}</td><td>{{ t.C_5KM|ap_num }}</td><td>{{ t.TRAP_MAX|ap_num(2) }}</td><td>{{ t.TRAP_M|ap_num(0) }}</td><td>{{ t.TRAP_X|ap_num(0) }}</td><td>{{ t.TRAP_Y|ap_num(0) }}</td></tr>{% endfor %}
+  </table>
+</div>
+{% endif %}
+<div class="card table-wrap">
+  <h3>{{ icon('pit-new') }} Where to sample next</h3>
+  {% if res.followup %}
+  <table class="ap-compact"><tr><th>Site</th><th>Zone</th><th>Kind</th><th>Easting</th><th>Northing</th><th>Share</th><th>Why</th></tr>
+  {% for s in res.followup %}<tr><td><b>{{ s.SITE }}</b></td><td>{{ s.ZONE }}</td><td>{{ s.KIND }}</td><td>{{ s.X|ap_num(0) }}</td><td>{{ s.Y|ap_num(0) }}</td><td>{{ s.SHARE|ap_num(2) }}</td><td class="ap-small">{{ s.WHY }}</td></tr>{% endfor %}
+  </table>
+  <p class="muted ap-small">Add their results to the sample layer and run again: the next run reports how the zones changed.</p>
+  {% else %}<p class="muted">No follow-up site: there is no source zone, or no part of a zone is unresolved enough to need one.</p>{% endif %}
+</div>
+</div>
+<script src="{{ ap_vendor('leaflet/leaflet.js') }}"></script>
+<script src="{{ url_for('.static', filename='ap-map.js') }}?v={{ ap_version }}"></script>
+{% endblock %}

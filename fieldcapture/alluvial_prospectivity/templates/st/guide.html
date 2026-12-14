@@ -1,0 +1,93 @@
+{% extends ap_base %}
+{% block title %}{{ ap_module }}: guide{% endblock %}
+{% block content %}
+{% set p = None %}{% set r = None %}
+{% include "ap/_head.html" %}
+<div class="ap-wide">
+<h1>{{ icon('layers', size=28) }} Source-Pathway-Trap: method, layers, parameters and outputs</h1>
+<nav class="ap-toc"><a href="#workflow">Method</a><a href="#types">Data types</a><a href="#inputs">Input layers</a><a href="#targets">Sample layers</a>
+  <a href="#params">Parameters</a><a href="#checks">Checks</a><a href="#limits">Limitations</a><a href="#refs">References</a>
+  <a href="{{ url_for('.selftest_page') }}">Check installation</a></nav>
+
+<div class="card" id="workflow"><h2>Method</h2>
+<ol class="ap-flow">
+  <li><b>Terrain and drainage.</b> The DEM (or contours) is depression-filled, mapped streams are burnt in and flow is routed (D8).
+    From it: contributing area, flow distance, channels, slope, stream power (SPI), sediment transport (STI), wetness (TWI), normalised
+    channel steepness k<sub>sn</sub> = S&middot;A<sup>&theta;</sup> (Wobus et al. 2006), &chi; (Perron &amp; Royden 2013), slope breaks, energy
+    loss, height above drainage and valley-floor width. The grid reaches beyond the area of interest (catchment buffer) so every
+    sample's catchment is complete; catchments cut by the edge of the terrain are flagged.</li>
+  <li><b>Samples.</b> Each layer's <i>data type</i> fixes its pathway. Values below detection become half the limit; drainage samples off a
+    channel move to the nearest channel cell (within the snap distance); samples sharing a cell are averaged geometrically.</li>
+  <li><b>Forward model (sink &larr; source).</b> Drainage: conservative mixing, the concentration at a sample is the erosion-weighted mean of
+    the source concentrations of the sub-catchments upstream,
+    o<sub>j</sub> = &Sigma;<sub>k</sub> W<sub>k</sub> c<sub>k</sub> / &Sigma;<sub>k</sub> W<sub>k</sub>; the Hawkes (1976) relation
+    M<sub>sample</sub>A<sub>sample</sub> = A<sub>source</sub>(M<sub>source</sub> &minus; M<sub>bg</sub>) + A<sub>sample</sub>M<sub>bg</sub>
+    is its one-anomaly case (Lipp et al. 2021; Barnes &amp; Lipp 2024). Variants: erosion weighted by slope (sediment delivery,
+    Shahrestani &amp; Mokhtari 2017), and for particulate gold a grain-loss length that removes gold, not sediment, along the path
+    (traps), optionally scaled by grain flatness (Townley et al. 2003; Youngson &amp; Craw 1999). Soil: the site plus the ground
+    upslope along the flow path, weighted by exp(&minus;distance / L); L = 0 is residual soil. Rock chips: in place.</li>
+  <li><b>Inversion.</b> A bounded least-squares problem in the source values relative to the geometric median, with smoothness between
+    neighbouring units and a weak pull to the median; the smoothing is chosen by held-out error. Leave-one-out (up to 60 samples) or
+    10-fold cross-validation (random for drainage, spatial tiles for soils and rock) gives every sample a prediction from a model that
+    did not see it, compared with inverse-distance interpolation and the median.</li>
+  <li><b>Variants against the data.</b> Each transport and erosion variant replaces the default only when held-out errors prove it better
+    (paired one-sided Wilcoxon, p below the adoption level, and an RMSE gain above the adoption gain).</li>
+  <li><b>Uncertainty.</b> A bootstrap re-solves the model with multiplicative noise of the measured held-out spread: P(source unit above
+    the anomalous threshold), P5/P50/P95. The resolution matrix shows which units the samples pin down; a recovery test plants a source
+    in a unit and checks whether the inversion finds it again.</li>
+  <li><b>Plausibility.</b> The samples choose the catchment; a hard-rock score (structures, structure-contact crossings, contacts,
+    lithological complexity, terrain) or a supplied favourability raster places the source inside it:
+    source likelihood = P(source above threshold) &times; prior<sup>&gamma;</sup>. With three or more known occurrences in the sampled
+    ground the prior is kept only if it does not lower their AUC by more than 0.02.</li>
+  <li><b>Source zones, pathway and traps.</b> Zones are the connected cells of highest source likelihood. From each zone the flow path is
+    traced downstream with the predicted dispersion train; trap efficiency on valley floors combines energy loss (fall in stream
+    power), slope break and valley widening; placer potential = routed supply from the source zones &times; trap efficiency.</li>
+  <li><b>Next samples.</b> Drainage: the channel site that splits the posterior source mass of a zone's sub-catchment in half (then the
+    next); soil: the least-resolved unsampled blocks with high probability. Add the results and run again.</li>
+</ol></div>
+
+<div class="card" id="types"><h2>Data types</h2>
+<table class="ap-compact"><tr><th>Type</th><th>Pathway</th><th>Particulate (traps act on it)</th><th>Meaning</th></tr>
+{% for k, d in catalog.DATA_TYPES.items() %}<tr><td><b>{{ k }}</b></td><td>{{ d.transport }}</td><td>{{ 'yes' if d.particulate else 'no' }}</td><td class="ap-small">{{ d.note }}</td></tr>{% endfor %}
+</table></div>
+
+<div class="card" id="inputs"><h2>Input layers</h2>
+<table class="ap-compact">{% for s in catalog.INPUT_SLOTS %}<tr><td><b>{{ s.label }}</b>{% if s.required %} *{% endif %}<br><span class="muted ap-small">{{ s.kind }} {{ s.geometry }}</span></td><td class="ap-small">{{ s.derives }}<br><span class="muted">If absent: {{ s.fallback }}</span></td></tr>{% endfor %}
+</table></div>
+<div class="card" id="targets"><h2>Sample and check layers</h2>
+<table class="ap-compact">{% for s in catalog.TARGET_SLOTS %}<tr><td><b>{{ s.label }}</b></td><td class="ap-small">{{ s.derives }}
+  {% if s.attributes %}<br>{% for a in s.attributes %}<code>{{ a.label }}</code>{{ ', ' if not loop.last }}{% endfor %}{% endif %}</td></tr>{% endfor %}
+</table></div>
+
+<div class="card" id="params"><h2>Parameters</h2>
+{% for g, specs in groups.items() %}<h4>{{ g }}</h4><table class="ap-compact">
+  {% for s in specs %}<tr><td><b>{{ s.label }}</b><br><span class="muted ap-small">default {{ s.default }}</span></td><td class="ap-small">{{ s.help or '' }}</td></tr>{% endfor %}</table>{% endfor %}
+</div>
+
+<div class="card" id="checks"><h2>How to read the checks</h2>
+<ul class="ap-small">
+  <li><b>Held-out RMSE (log10)</b>: 0.1 is about a factor of 1.26, 0.3 a factor of 2. Compare it with inverse-distance interpolation:
+    equal accuracy is normal (both reproduce the sample pattern); the unmixing adds <i>which ground supplied the gold</i>, which
+    interpolation cannot.</li>
+  <li><b>Resolution</b> near 1: the unit is pinned by its own samples; near 0: its value comes from smoothing (sample its outlet).</li>
+  <li><b>Recovery</b>: share of planted sources found in the right unit (or a neighbour) under the measured noise.</li>
+  <li><b>Hawkes conformity</b>: rank correlation between the model-free productivity each drainage sample adds (Hawkes increments) and
+    the productivity the unmixing gives its sub-catchment.</li>
+  <li><b>Known occurrences</b> (three or more inside the sampled ground): AUC of the prior, the samples alone and the combination.</li>
+</ul></div>
+
+<div class="card" id="limits"><h2>Limitations</h2>
+<ul class="ap-small">
+  <li>Mixing assumes the sampled fraction represents the eroding ground, a steady erosion pattern and that gold is neither added nor
+    removed between source and sample unless a grain-loss length is adopted. The nugget effect of gold makes single values noisy.</li>
+  <li>A sub-catchment can be resolved only if a sample sits at its outlet; low-resolution units are estimated by smoothing.</li>
+  <li>Source values are kept at or above half the lowest sample, so a held-out prediction cannot collapse to zero; background
+    below that floor is held at it. Anomalous sources are not affected.</li>
+  <li>The soil transport model is a simple downslope mixing along the D8 flow path, tested against the data, not a published
+    calibration. Glacial, aeolian or deeply weathered transported cover is not modelled.</li>
+  <li>The placer supply decay length is a setting unless the data adopted a grain-loss length; placer potential is a ranking, not a grade.</li>
+</ul></div>
+
+<div class="card" id="refs"><h2>References</h2><ul class="ap-small">{% for x in references %}<li>{{ x }}</li>{% endfor %}</ul></div>
+</div>
+{% endblock %}
