@@ -11,7 +11,7 @@
   var list = document.getElementById('ap-layerlist'), legend = document.getElementById('ap-legend');
   var layers = {}, meta = {}, order = [], ST = false;
   // shown when the map opens: prospectivity classes and targets, or (Source-Pathway-Trap) source likelihood, zones and next samples
-  var ON = ['prospect_class', 'priority_targets', 'training_cells', 'source_likelihood', 'source_zones', 'followup_sites', 'source_to_trap_paths'];
+  var ON = ['hybrid_class', 'hybrid_blocks', 'prospect_class', 'priority_targets', 'training_cells', 'source_likelihood', 'source_zones', 'followup_sites', 'source_to_trap_paths'];
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function fmt(v, n) { return (v == null || isNaN(v)) ? '-' : (+v).toFixed(n == null ? 3 : n); }
 
@@ -47,7 +47,7 @@
     man.rasters.forEach(function (r) { (groups[r.group] = groups[r.group] || []).push(['raster', r]); });
     man.vectors.forEach(function (v) { (groups[v.group] = groups[v.group] || []).push(['vector', v]); });
     ST = man.mode === 'sourcetrap';
-    var bounds = null, gnames = ST ? ['Result', 'Follow-up', 'Samples', 'Pathway and trap', 'Unmixing', 'Uncertainty', 'Plausibility', 'Geomorphology']
+    var bounds = null, gnames = ST ? ['Hybrid', 'Result', 'Follow-up', 'Samples', 'Pathway and trap', 'Unmixing', 'Uncertainty', 'Plausibility', 'Geomorphology']
                                    : ['Result', 'Uncertainty', 'Knowledge-driven', 'Validation', 'Inputs', 'Input layers'];
     Object.keys(groups).forEach(function (g) { if (gnames.indexOf(g) < 0) gnames.push(g); });
     var vecLoads = [];
@@ -55,6 +55,7 @@
       if (!groups[g]) return; group(g);
       groups[g].forEach(function (it) {
         var t = it[0], m = it[1], on = ON.indexOf(m.key) >= 0 || /^samples_/.test(m.key);
+        if (m.key === 'source_likelihood' && groups.Hybrid) on = false;   // the hybrid map is shown first when it exists
         if (t === 'raster') {
           layers[m.key] = L.imageOverlay(WEB + m.url, m.bounds, { opacity: 0.8, interactive: false });
           meta[m.key] = Object.assign({ type: 'raster' }, m); order.push(m.key);

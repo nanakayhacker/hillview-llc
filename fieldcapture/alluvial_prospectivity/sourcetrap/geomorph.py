@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from .. import catalog
 from ..engine.hydro import FlowNet, priority_flood
 from ..engine.stack import (Grid, StackError, _rank, _read_vector, _write_tif, _hardrock_features, terrain_classes)
 
@@ -181,7 +182,7 @@ def build(layers, params, epsg, pdir, work, sample_xy, log=print) -> Terrain:
     T.aoi_geom = aoi
 
     # ------------------------------------------------------------------ geology and the plausibility prior
-    T.prior, T.prior_source, T.prior_known = _prior(layers, params, epsg, pdir, work, grid, dem, hand.reshape(H, W),
+    T.prior, T.prior_source, T.prior_known, T.evidence = _prior(layers, params, epsg, pdir, work, grid, dem, hand.reshape(H, W),
                                                     stream.reshape(H, W), domain, notes, log, P, inp)
     names = list(T.idx)
     _write_tif(work / 'geomorph.tif', grid, [np.where(np.isfinite(T.idx[k]), T.idx[k], -9999).reshape(H, W) for k in names],
@@ -194,15 +195,15 @@ def _prior(layers, params, epsg, pdir, work, grid, dem, hand, stream, domain, no
     hard-rock score of the Hard Rock module (structures, contacts, complexity, terrain)."""
     from scipy import ndimage
     H, W, cell = grid.H, grid.W, grid.cell
+    raster = None
     if inp('prior'):
         a = grid.resample(P(inp('prior')[0]), 'average')
         ok = np.isfinite(a) & domain
         if ok.sum() > 100:
             pr = np.full((H, W), 0.5); pr[ok] = _rank(a, ok)[ok]
-            log(f'Plausibility prior: the supplied favourability raster covers {100 * ok.mean():.0f}% of the grid '
-                f'(elsewhere neutral, 0.5).')
-            return pr.ravel(), 'favourability raster (' + inp('prior')[0]['name'] + ')', ok.ravel()
-        notes.append('The favourability raster barely covers the grid: the knowledge-driven score is used instead.')
+            raster = (pr.ravel(), 'favourability raster (' + inp('prior')[0]['name'] + ')', ok.ravel())
+        else:
+            notes.append('The favourability raster barely covers the grid: the knowledge-driven score is used instead.')
     geo_l = inp('geology')[0] if inp('geology') else None
     geol = np.zeros((H, W), np.int32); gcode = {}; contact_any = np.zeros((H, W), bool); contact_lines = []; dist_contact = None
     if geo_l:
@@ -230,6 +231,12 @@ def _prior(layers, params, epsg, pdir, work, grid, dem, hand, stream, domain, no
     info = _hardrock_features(feat, ev, evl, grid, domain, params, dem, ti, tclass, stream, geol, gcode, contact_any,
                               dist_contact, contact_lines, st, np.zeros((H, W)), np.zeros((H, W)), work, epsg, notes, log)
     score = feat['hardrock_score']
+    evidence = classed_evidence(feat, ev, evl, geol, gcode, domain, params)
+    del feat
+    if raster is not None:
+        log(f'Plausibility prior: the supplied favourability raster covers {100 * raster[2].mean():.0f}% of the grid '
+            f'(elsewhere neutral, 0.5).')
+        return raster + (evidence,)
     known = domain & ((geol > 0) if gcode else np.ones((H, W), bool))
     pr = np.full((H, W), 0.5); pr[known] = _rank(score, known)[known]
     parts = (['structures'] if st is not None else []) + (['contacts and lithological complexity'] if gcode else []) + ['terrain']
@@ -237,4 +244,73 @@ def _prior(layers, params, epsg, pdir, work, grid, dem, hand, stream, domain, no
         f'components); {100 * known.mean():.0f}% of the grid has geology (elsewhere neutral, 0.5).')
     T_geol = geol
     np.save(work / 'geology_code.npy', T_geol)
-    return pr.ravel(), 'knowledge-driven hard-rock score (' + ', '.join(parts) + ')', known.ravel()
+    return pr.ravel(), 'knowledge-driven hard-rock score (' + ', '.join(parts) + ')', known.ravel(), evidence
+
+
+def _quantile_classes(a, domain, k, unit='m', nd=0):
+    """Classes of a continuous evidence map at its quantiles over the domain (ties merged), with readable labels."""
+    v = a[domain & np.isfinite(a)]
+    if v.size < 50:
+        return None, None
+    rng = np.random.default_rng(0)
+    if v.size > 200_000:
+        v = rng.choice(v, 200_000, replace=False)
+    br = np.unique(np.quantile(v, np.linspace(0, 1, k + 1)[1:-1]))
+    if not len(br):
+        return None, None
+    codes = np.digitize(np.where(np.isfinite(a), a, np.nanmedian(v)), br).astype(np.int16)
+    f = (lambda x: f'{x:,.{nd}f}{(" " + unit) if unit else ""}')
+    labels = [f'< {f(br[0])}'] + [f'{f(a_)} - {f(b_)}' for a_, b_ in zip(br[:-1], br[1:])] + [f'>= {f(br[-1])}']
+    return codes, labels
+
+
+def classed_evidence(feat, ev, evl, geol, gcode, domain, params, max_lith=11):
+    """The geological evidence of the hybrid model as classed maps (flat int16 codes, 0..K-1, and class labels):
+    lithology, distances to structures, contacts and structure-contact crossings (metres), structural density,
+    lithological diversity and the terrain index. Only layers with at least two classes over the domain are kept."""
+    out = []
+    dm = domain
+
+    def add(name, key, codes, labels, kind, note, missing=None):
+        if codes is None:
+            return
+        c = codes.ravel().astype(np.int16)
+        u = np.unique(c[dm.ravel()])
+        if len(u[u != missing] if missing is not None else u) < 2:
+            return
+        out.append(dict(name=name, key=key, codes=c, labels=labels, kind=kind, note=note, missing=missing))
+
+    if gcode:
+        inv = {v: k for k, v in gcode.items()}
+        order = sorted(gcode.values())                    # codes are ranked by area (1 = largest)
+        keep = order[:max_lith]
+        lut = np.zeros(int(geol.max()) + 1, np.int16)     # 0 unmapped, 1..max_lith units, last: the other units
+        for i, c in enumerate(keep, 1):
+            lut[c] = i
+        other = len(keep) + 1
+        lut[[c for c in order[max_lith:]]] = other
+        labels = ['unmapped'] + [str(inv[c]) for c in keep] + (['other units'] if len(order) > max_lith else [])
+        add('Lithology', 'lithology', lut[geol], labels, 'categorical', 'mapped geological units (largest first); '
+            'unmapped ground is neutral (weight 0)', missing=0)
+    bands = catalog.parse_number_list(params.get('structure_bands', '50,100,250,500,1000'))
+    if 'structure_band' in ev:
+        add('Distance to structures', 'dist_structure', ev['structure_band'], evl['structure_band'], 'distance',
+            'distance bands from the faults / lineaments')
+    if 'dist_contact' in feat:
+        add('Distance to lithological contacts', 'dist_contact', np.digitize(feat['dist_contact'], bands).astype(np.int16),
+            [f'<={bands[0]:g} m'] + [f'{a:g}-{b:g} m' for a, b in zip(bands[:-1], bands[1:])] + [f'>{bands[-1]:g} m'],
+            'distance', 'distance bands from the mapped contacts')
+    if 'dist_struct_contact' in feat:
+        c, l = _quantile_classes(feat['dist_struct_contact'], dm, 5)
+        add('Distance to structure-contact crossings', 'dist_struct_contact', c, l, 'distance', 'quintiles of the distance')
+    if 'structure_density' in feat:
+        c, l = _quantile_classes(feat['structure_density'], dm, 4, 'km/km2', 2)
+        add('Structural density', 'structure_density', c, l, 'continuous', 'quartiles (km of structure per km2)')
+    if 'lith_diversity' in feat:
+        d = np.clip(np.round(feat['lith_diversity']), 1, 4).astype(np.int16) - 1
+        add('Lithological diversity', 'lith_diversity', d, ['1 unit', '2 units', '3 units', '4 or more units'], 'continuous',
+            'number of units within the complexity radius')
+    if 'rel_relief' in feat:
+        c, l = _quantile_classes(feat['rel_relief'], dm, 5, '', 0)
+        add('Terrain index (relief above drainage)', 'terrain_index', c, l, 'continuous', 'quintiles of the terrain index (0-100)')
+    return out

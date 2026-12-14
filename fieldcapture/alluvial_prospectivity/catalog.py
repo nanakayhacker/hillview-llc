@@ -613,14 +613,50 @@ ST_PARAMETERS = [
     dict(key='followup_zones', group='Follow-up sampling', label='Source zones to plan follow-up for', type='int',
          default=10, min=1, max=50),
     dict(key='followup_sites', group='Follow-up sampling', label='New sites per zone', type='int', default=2, min=1, max=6),
+    dict(key='hybrid', group='Hybrid model', label='Hybrid: weights of evidence + evidential belief + metaheuristics',
+         type='bool', default=True,
+         help='Learns from the ground the samples see how the gold relates to the geology (weights of evidence and '
+              'Dempster-Shafer belief functions, trained on the unmixing\'s probabilities), combines it with the unmixing '
+              'and the plausibility, and lets metaheuristic optimisers tune the weights, the reliability of every '
+              'evidence layer and the block size on held-out samples (nested spatial-block cross-validation).'),
+    dict(key='hybrid_optimisers', group='Hybrid model', label='Optimisers that compete', type='text',
+         default='DE,PSO,GA,Wildcat,DogMating',
+         help='DE differential evolution, PSO particle swarm, GA genetic algorithm, Wildcat, DogMating. The one with the '
+              'best cross-validated correlation is used, fold by fold and for the final map.'),
+    dict(key='hybrid_objective', group='Hybrid model', label='What the optimiser maximises on held-out samples',
+         type='choice', default='blend', choices=['blend', 'anomaly', 'spearman'],
+         help='spearman: rank correlation with every measured value (rewards explaining the background too); anomaly: '
+              'rank-biserial correlation with the anomalous samples (above the threshold), the ones that point to a '
+              'source; blend (default): the mean of the two.'),
+    dict(key='hybrid_budget', group='Hybrid model', label='Evaluations per optimiser run', type='int', default=120,
+         min=20, max=3000),
+    dict(key='hybrid_folds', group='Hybrid model', label='Spatial-block folds (outer cross-validation)', type='int',
+         default=5, min=3, max=10),
+    dict(key='hybrid_blocks', group='Hybrid model', label='Block counts the optimiser may choose (n x n blocks)', type='text',
+         default='auto',
+         help='auto = 1, 2, 3, 4 or 6 blocks a side. Each block learns its own evidence weights, pulled to the whole '
+              'area\'s where it has few samples. 1 = one model for the whole area. The optimiser picks the count.'),
+    dict(key='hybrid_min_block_samples', group='Hybrid model', label='Samples a block needs to count as informed',
+         type='int', default=12, min=3, max=200,
+         help='A split into n x n blocks is offered only if at least two blocks hold this many samples.'),
+    dict(key='hybrid_minutes', group='Hybrid model', label='Time limit for the optimisation (minutes)', type='float',
+         default=10.0, min=0.5, max=240),
+    dict(key='hybrid_tile_m', group='Hybrid model', label='Shapefile tile size (m, 0 = automatic)', type='float',
+         default=0.0, min=0,
+         help='The hybrid map is also written as square polygon tiles (shapefile). Automatic: the cell size, or a '
+              'multiple of it that keeps the file under the tile limit.'),
+    dict(key='hybrid_max_tiles', group='Hybrid model', label='Largest number of shapefile tiles (automatic size)',
+         type='int', default=60000, min=1000, max=500000),
     dict(key='write_report', group='Outputs', label='Write PDF and Word reports', type='bool', default=True),
     dict(key='seed', group='Execution', label='Random seed', type='int', default=2026),
 ]
 
 ST_PRESETS = {
-    'Quick': dict(bootstrap=30, recovery_tests=40, help='A first look in a minute or two.'),
-    'Standard': dict(bootstrap=100, recovery_tests=150, help='Sound uncertainty and resolution for most surveys.'),
-    'Thorough': dict(bootstrap=400, recovery_tests=600, help='Tighter uncertainty bands and a full resolution test.'),
+    'Quick': dict(bootstrap=30, recovery_tests=40, hybrid_budget=50, hybrid_minutes=3, help='A first look in a few minutes.'),
+    'Standard': dict(bootstrap=100, recovery_tests=150, hybrid_budget=120, hybrid_minutes=10,
+                     help='Sound uncertainty and resolution for most surveys.'),
+    'Thorough': dict(bootstrap=400, recovery_tests=600, hybrid_budget=400, hybrid_minutes=45,
+                     help='Tighter uncertainty bands, a full resolution test and a longer optimiser search.'),
 }
 
 

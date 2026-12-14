@@ -12,10 +12,11 @@ from ..engine.stack import StackError, _rank, _read_vector
 from . import followup, geomorph, inverse, network, pathway, samples
 
 STAGES = [('read', 'Read the gold evidence samples', 2),
-          ('terrain', 'Grid, drainage, geomorphic indices and plausibility prior', 14),
-          ('unmix', 'Unmixing: forward models, variants and cross-validation', 40),
-          ('uncert', 'Uncertainty: bootstrap, resolution and recovery tests', 22),
-          ('trace', 'Source zones, pathways, placer traps and follow-up sites', 10),
+          ('terrain', 'Grid, drainage, geomorphic indices and plausibility prior', 12),
+          ('unmix', 'Unmixing: forward models, variants and cross-validation', 30),
+          ('uncert', 'Uncertainty: bootstrap, resolution and recovery tests', 16),
+          ('trace', 'Source zones, pathways, placer traps and follow-up sites', 8),
+          ('hybrid', 'Hybrid: weights of evidence, belief functions, metaheuristics, block analysis', 20),
           ('outputs', 'GIS outputs, figures and reports', 12)]
 STAGES_LABEL = [(k, l) for k, l, _ in STAGES]
 
@@ -377,6 +378,25 @@ def run(rdir, layers, params, epsg, pdir, name, progress=lambda *a, **k: None, l
     iteration = _previous(rdir, run_id, Ss, zones)
     finish('trace', t0)
 
+    # ---------------------------------------------------------------- hybrid
+    t0 = time.time(); stage('hybrid')(0, 'Hybrid model')
+    hyb_maps, hyb = None, None
+    if params.get('hybrid', True):
+        from . import hybrid
+        from ..engine.optimizers import Cancelled
+        try:
+            hyb_maps, hyb = hybrid.run(T, LR, params, occ, seed, log, cancel, stage('hybrid'))
+        except Cancelled:
+            raise
+        except Exception as e:                     # the hybrid never takes the tracing results down with it
+            import traceback
+            hyb = dict(skipped=f'Failed: {type(e).__name__}: {e}')
+            log('Hybrid failed: ' + traceback.format_exc(limit=4))
+        if hyb_maps is None:
+            log(f'Hybrid: {hyb["skipped"]}')
+            T.notes.append(f'Hybrid model: {hyb["skipped"]}')
+    finish('hybrid', t0)
+
     # ---------------------------------------------------------------- results and outputs
     t0 = time.time(); stage('outputs')(0, 'Writing outputs')
     res = dict(module='sourcetrap', name=name, run_id=run_id, params=params, epsg=epsg,
@@ -384,13 +404,15 @@ def run(rdir, layers, params, epsg, pdir, name, progress=lambda *a, **k: None, l
                                                                                     known_pct=float(100 * T.prior_known.mean())),
                layers=[_layer_summary(R) for R in LR], validation=ev, n_occurrence_cells=int(len(occ)),
                zones=zones, paths=paths, followup=sites, placer_check=placer_check, dispersion_layer=dlayer,
-               iteration=iteration, area=dict(grid_km2=T.n * T.cell ** 2 / 1e6, constrained_km2=float(constrained.sum()) * T.cell ** 2 / 1e6,
+               iteration=iteration, hybrid=hyb, area=dict(grid_km2=T.n * T.cell ** 2 / 1e6, constrained_km2=float(constrained.sum()) * T.cell ** 2 / 1e6,
                                               constrained_pct=float(100 * constrained[T.domain].mean())))
     maps = dict(source_likelihood=SL, source_probability=np.where(constrained, P, np.nan), prior=prior,
                 placer_potential=np.where(vmask, potential, np.nan), trap_efficiency=np.where(vmask, trap, np.nan),
                 placer_supply=np.where(T.domain, supply, np.nan), zones=zl.astype(float))
     if disp is not None:
         maps['dispersion'] = np.where(T.stream, disp, np.nan)
+    if hyb_maps:
+        maps.update(hyb_maps)
     for i, R in enumerate(LR, 1):
         maps[f'L{i}_concentration'] = R['cell_c']; maps[f'L{i}_p_above'] = R['cell_pex']
         maps[f'L{i}_p95'] = R['cell_p95']; maps[f'L{i}_resolution'] = R['cell_res']; maps[f'L{i}_recovery'] = R['cell_rec']

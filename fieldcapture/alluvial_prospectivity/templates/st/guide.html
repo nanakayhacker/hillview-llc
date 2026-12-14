@@ -5,7 +5,7 @@
 {% include "ap/_head.html" %}
 <div class="ap-wide">
 <h1>{{ icon('layers', size=28) }} Source-Pathway-Trap: method, layers, parameters and outputs</h1>
-<nav class="ap-toc"><a href="#workflow">Method</a><a href="#types">Data types</a><a href="#inputs">Input layers</a><a href="#targets">Sample layers</a>
+<nav class="ap-toc"><a href="#workflow">Method</a><a href="#hybrid">Hybrid model</a><a href="#types">Data types</a><a href="#inputs">Input layers</a><a href="#targets">Sample layers</a>
   <a href="#params">Parameters</a><a href="#checks">Checks</a><a href="#limits">Limitations</a><a href="#refs">References</a>
   <a href="{{ url_for('.selftest_page') }}">Check installation</a></nav>
 
@@ -45,6 +45,81 @@
   <li><b>Next samples.</b> Drainage: the channel site that splits the posterior source mass of a zone's sub-catchment in half (then the
     next); soil: the least-resolved unsampled blocks with high probability. Add the results and run again.</li>
 </ol></div>
+
+<div class="card" id="hybrid"><h2>Hybrid model: weights of evidence, belief functions and metaheuristics</h2>
+<p class="ap-small"><b>Why.</b> The unmixing says which ground the samples point to, but only where a sample sees the ground. The geology is mapped
+  everywhere. The hybrid learns from the sampled ground how the gold relates to the geology, carries that relation to the ground no
+  sample sees, and combines it with the unmixing and the knowledge-driven plausibility. Every choice is scored on samples the model
+  has not seen.</p>
+<h3>Inputs</h3>
+<ul class="ap-small">
+  <li><b>Gold evidence samples</b> of every layer and the forward model the unmixing chose for them (drainage: the catchment;
+    soil: the ground around and upslope).</li>
+  <li><b>Classed evidence maps</b> built from the geology and structure layers: lithology (largest units), distance bands to
+    structures and to lithological contacts, distance to structure-contact crossings (quintiles), structural density (quartiles),
+    lithological diversity (1-4+ units) and the terrain index (quintiles). Layers that do not vary are left out.</li>
+  <li><b>The plausibility prior</b> (the knowledge-driven hard-rock score, or your favourability raster).</li>
+</ul>
+<h3>Mechanism and formulas</h3>
+<ol class="ap-small">
+  <li><b>Soft training labels.</b> For each set of training samples the unmixing is solved again and every source unit gets
+    p = &Phi;((ln c &minus; ln threshold) / &sigma;), the probability that it is above the anomalous threshold (&sigma; = the held-out
+    noise). Layers combine by noisy-OR, t = 1 &minus; &prod;(1 &minus; p). Only ground a training sample sees is used to train.</li>
+  <li><b>Weights of evidence</b> (Bonham-Carter et al. 1989): for each class k of an evidence layer,
+    W<sub>k</sub> = ln[P(class k | source) / P(class k | not source)], counted with the soft labels; posterior
+    logit = logit(base rate) + &Sigma; &alpha;<sub>L</sub> W<sub>L,k</sub>. The reliability &alpha;<sub>L</sub> (0-1) tempers layers that
+    repeat each other (conditional dependence); the ratio of predicted to observed soft count checks it (0.85-1.15 is fine).</li>
+  <li><b>Evidential belief functions</b> (Dempster-Shafer; Carranza &amp; Hale 2003): Bel<sub>k</sub> = W<sub>kD</sub> / &Sigma;W<sub>jD</sub>,
+    Dis<sub>k</sub> = W<sub>k&not;D</sub> / &Sigma;W<sub>j&not;D</sub>, Unc = 1 &minus; Bel &minus; Dis, Pls = Bel + Unc, with
+    W<sub>kD</sub> = P(k|D)/P(k|&not;D) and W<sub>k&not;D</sub> = (1 &minus; P(k|D))/(1 &minus; P(k|&not;D)). Each layer is discounted by its
+    reliability and the layers are combined by Dempster's rule: Bel = (B<sub>1</sub>B<sub>2</sub> + B<sub>1</sub>U<sub>2</sub> + B<sub>2</sub>U<sub>1</sub>)/&beta;,
+    Dis = (D<sub>1</sub>D<sub>2</sub> + D<sub>1</sub>U<sub>2</sub> + D<sub>2</sub>U<sub>1</sub>)/&beta;, Unc = U<sub>1</sub>U<sub>2</sub>/&beta;, &beta; = 1 &minus; B<sub>1</sub>D<sub>2</sub> &minus; D<sub>1</sub>B<sub>2</sub>.</li>
+  <li><b>Sub-blocks.</b> The grid is cut into n &times; n squares. Each block learns its own class weights, pulled towards the whole
+    area's by 10 pseudo-units (a Dirichlet prior): a block with few samples keeps the regional relation, a block with many learns
+    its own geological setting. n (1 = one model) is chosen by the optimiser; a split is offered only if at least two blocks hold
+    the minimum number of samples.</li>
+  <li><b>Combination.</b> score = w<sub>W</sub>&middot;rank(WofE) + w<sub>B</sub>&middot;rank(Bel) + w<sub>K</sub>&middot;plausibility + w<sub>P</sub>&middot;rank(P),
+    weights &ge; 0 summing to 1. A sample is predicted through its forward model (the weighted mean of the score upstream or around it).</li>
+  <li><b>Metaheuristic optimisation with nested spatial-block cross-validation.</b> Genes: the 4 weights, one reliability per layer and
+    the block count. Objective: agreement of held-out predictions with the measured values: Spearman &rho; over all samples,
+    the rank-biserial correlation with the anomalous samples, or (default) their mean. Samples are grouped into folds by square
+    tiles, so neighbours are held out together. In every outer fold all optimisers (differential evolution, particle swarm, genetic
+    algorithm, wildcat, dog-mating) compete on the inner folds; the best is used to predict the held-out fold. The final map uses
+    the optimiser that wins the cross-validation on all folds.</li>
+  <li><b>Honest comparison.</b> The same folds score the unmixing alone, the plausibility alone, weights of evidence alone, belief alone,
+    an equal-weight hybrid and inverse-distance weighting. A paired bootstrap gives a 95% interval for the difference; the hybrid is
+    called better only if the interval excludes zero.</li>
+  <li><b>Per-block analysis.</b> In each block with at least 8 samples of a layer the held-out predictions are correlated with the
+    gold (high &rho; &ge; 0.5, moderate 0.3-0.5, weak, inverse &le; &minus;0.3). For moderate and high blocks the engine goes further:
+    correlation and partial correlation of the gold with each candidate factor (the upstream favourability of each evidence layer, the
+    plausibility, the unmixing probability), the eigenvalues and loadings of their rank-correlation matrix (eigenvalues of a
+    correlation matrix are never negative; components above 1, Kaiser's rule, carry shared variation; the one the gold loads on most
+    is the <i>associative factor</i>), and a drop-one test (the correlation again with each factor switched off).</li>
+</ol>
+<h3>How to read it</h3>
+<ul class="ap-small">
+  <li><b>Hybrid classes</b> rank ground by area (top 2%, 2-5%, 5-10%, 10-25%, rest). They are not probabilities of a deposit.</li>
+  <li><b>High belief, low uncertainty</b>: the evidence agrees that the ground is favourable. <b>High uncertainty</b>: the evidence says
+    little either way; sampling there is informative.</li>
+  <li><b>Held-out score</b> near 0: the model ranks samples no better than chance; above 0.3 a useful ranking; above 0.5 a strong one.
+    Compare it with inverse distance: if nearby samples predict as well, the hybrid's value is where there are no samples.</li>
+  <li><b>Associative factors</b> are what goes with the gold in a block and what the prediction relies on. They are candidate controls,
+    not proven causes: confirm them with the geological mechanism and new samples.</li>
+  <li><b>Block edges</b> can show steps where neighbouring blocks learnt different weights.</li>
+</ul>
+<h3>Outputs</h3>
+<ul class="ap-small">
+  <li><code>hybrid_prospectivity.tif</code> (9 bands), <code>hybrid_score.tif</code>, <code>hybrid_class.tif</code>: GeoTIFFs carrying the run's projected CRS.</li>
+  <li><code>hybrid_tiles.shp</code> (+ .shx .dbf .prj .cpg): the map as square polygon tiles (cell size, or a multiple of it to stay under the tile limit).</li>
+  <li><code>hybrid_blocks.shp</code>: the analysis blocks with their correlation, associative factor and interpretation.</li>
+  <li>Maps in projected coordinates (easting / northing, CRS name, north arrow, scale bar, legend) and the CSV tables of every number.</li>
+</ul>
+<p class="muted ap-small">On a synthetic test with two geological settings and five planted sources (lode sources at fault-contact crossings
+  in the west, fault-shale crossings in the east, rock-dependent background), the planted sources, which no model saw, were ranked
+  with AUC 0.975 by the hybrid (90% of source cells in the top 10% of the area) against 0.92 (73%) for the plausibility prior and
+  0.90 (65%) for the unmixing probability; on held-out samples it scored 0.69 against 0.42 for the unmixing alone and 0.46 for inverse
+  distance (the difference with inverse distance, +0.22, has a 95% interval from &minus;0.01 to +0.45, so it is not claimed). Results on real data depend on the data; read the checks of each run.</p>
+</div>
 
 <div class="card" id="types"><h2>Data types</h2>
 <table class="ap-compact"><tr><th>Type</th><th>Pathway</th><th>Particulate (traps act on it)</th><th>Meaning</th></tr>
@@ -86,6 +161,9 @@
   <li>The soil transport model is a simple downslope mixing along the D8 flow path, tested against the data, not a published
     calibration. Glacial, aeolian or deeply weathered transported cover is not modelled.</li>
   <li>The placer supply decay length is a setting unless the data adopted a grain-loss length; placer potential is a ranking, not a grade.</li>
+  <li>Hybrid: the soft labels use a normal approximation (held-out noise) instead of the bootstrap; the smoothing and the anomalous
+    threshold are set once from all samples (a small optimism in the cross-validation). Weights of evidence assumes conditional
+    independence, which the reliabilities only temper. With few anomalous samples the comparison intervals are wide.</li>
 </ul></div>
 
 <div class="card" id="refs"><h2>References</h2><ul class="ap-small">{% for x in references %}<li>{{ x }}</li>{% endfor %}</ul></div>

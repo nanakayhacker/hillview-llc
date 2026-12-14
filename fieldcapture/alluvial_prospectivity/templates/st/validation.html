@@ -7,6 +7,74 @@
 <p class="muted">How each sample layer was modelled, how well the model predicts samples it was not fitted to, how certain and how
   well resolved the sources are, and whether known gold agrees. Every number here is measured on this run's data.</p>
 
+{% set h = res.hybrid %}
+{% if h and h.cv %}
+<div class="card" id="hybrid">
+  <h3>{{ icon('flask') }} Hybrid model <span class="muted ap-small">unmixing + weights of evidence + evidential belief + plausibility, tuned by metaheuristics
+    on held-out samples &middot; <a href="{{ url_for('.guide', pid=p.id) }}#hybrid">how it works</a></span></h3>
+  {% set c = h.compare.data %}
+  <div class="ap-kpis">
+    <div><span>Hybrid, held-out score</span><b>{{ h.cv.hybrid.pooled|ap_num(2) }}</b><em>{{ h.objective_label }}</em></div>
+    <div><span>Unmixing alone</span><b>{{ h.cv.data.pooled|ap_num(2) }}</b><em>{% if c %}difference {{ '%+.2f'|format(c.diff) }} (95% {{ '%+.2f'|format(c.lo) }} to {{ '%+.2f'|format(c.hi) }}){% endif %}</em></div>
+    <div><span>Inverse distance</span><b>{{ h.cv.idw.pooled|ap_num(2) }}</b><em>neighbouring samples, no geology</em></div>
+    <div><span>Verdict</span><b style="font-size:1rem;line-height:1.3">{{ h.verdict }}</b><em>nothing is called better unless the interval excludes 0</em></div>
+    <div><span>Optimiser (final)</span><b>{{ h.final.optimiser }}</b><em>best inner cross-validated score of {{ h.optimisers|length }}</em></div>
+    <div><span>Blocks</span><b>{{ h.final.blocks }} x {{ h.final.blocks }}</b><em>{{ (h.final.block_side_m / 1000)|round(1) }} km squares, chosen by the optimiser</em></div>
+    {% if h.ci_ratio %}<div><span>Conditional independence</span><b>{{ h.ci_ratio|ap_num(2) }}</b><em>predicted / observed soft count (0.85-1.15 fine)</em></div>{% endif %}
+    {% if h.occurrences %}<div><span>Known occurrences</span><b>{{ h.occurrences.in_top10 }} / {{ h.occurrences.n }}</b><em>in the top 10% of the hybrid map (never used to train)</em></div>{% endif %}
+  </div>
+  <h4>What the results say</h4>
+  <ul class="ap-small">{% for t in h.interpretation %}<li>{{ t }}</li>{% endfor %}</ul>
+  <h4>Methods on the same held-out folds</h4>
+  <div class="table-wrap"><table class="ap-compact">
+    <tr><th>Method</th><th>Held-out score</th><th>Spearman (all samples)</th><th>Rank-biserial (anomalous)</th><th>Fold mean &plusmn; sd</th></tr>
+    {% for k, v in h.cv.items() %}<tr class="{{ 'ap-win' if k == 'hybrid' }}"><td>{{ v.label }}</td><td>{{ v.pooled|ap_num(3) }}</td><td>{{ v.spearman|ap_num(3) }}</td>
+      <td>{{ v.anomaly|ap_num(3) }}</td><td>{{ v.fold_mean|ap_num(3) }} &plusmn; {{ v.fold_sd|ap_num(3) }}</td></tr>{% endfor %}
+  </table></div>
+  <p class="muted ap-small">{{ h.fold_desc }}. The optimised hybrid chooses its optimiser, weights, layer reliabilities and block count inside each
+    training fold, so its score includes those choices (nested cross-validation). Anomalous samples:
+    {% for k, a in h.anomalous.items() %}{{ k }} {{ a.n }} of {{ a.of }} at or above {{ a.threshold|ap_num(4) }}{{ '; ' if not loop.last }}{% endfor %}.</p>
+  <h4>Outer folds</h4>
+  <div class="table-wrap"><table class="ap-compact">
+    <tr><th>Fold</th><th>Optimiser chosen</th><th>Blocks</th>{% for o in h.optimisers %}<th>{{ o }} (inner)</th>{% endfor %}<th>Hybrid (held out)</th><th>Unmixing alone</th><th>Inverse distance</th></tr>
+    {% for f in h.outer %}<tr><td>{{ f.fold }}</td><td>{{ f.optimiser }}</td><td>{{ f.blocks }} x {{ f.blocks }}</td>{% for o in h.optimisers %}<td>{{ f.inner[o]|ap_num(3) }}</td>{% endfor %}
+      <td>{{ f.outer.hybrid|ap_num(3) }}</td><td>{{ f.outer.data|ap_num(3) }}</td><td>{{ f.outer.idw|ap_num(3) }}</td></tr>{% endfor %}
+  </table></div>
+  <h4>Evidence layers</h4>
+  <div class="table-wrap"><table class="ap-compact">
+    <tr><th>Layer</th><th>Reliability</th><th>Contrast x reliability</th><th>Favourable classes</th><th>Unfavourable classes</th></tr>
+    {% for e in h.evidence %}<tr><td>{{ e.name }} <span class="muted">({{ e.note }})</span></td><td>{{ e.alpha|ap_num(2) }}</td><td>{{ e.contrast|ap_num(2) }}</td>
+      <td>{{ e.favourable|join(', ') or '-' }}</td><td>{{ e.unfavourable|join(', ') or '-' }}</td></tr>{% endfor %}
+  </table></div>
+  <p class="muted ap-small">Final weights: {% for k, v in h.final.weights.items() %}{{ {'wofe': 'weights of evidence', 'ebf': 'belief', 'prior': 'plausibility', 'data': 'unmixing'}[k] }} {{ v|ap_num(2) }}{{ ', ' if not loop.last }}{% endfor %}.
+    Training ground: {{ h.training.training_km2 }} km2 seen by the samples, {{ h.training.soft_deposit_units }} soft source units.</p>
+  {% set BA = h.blocks_analysis %}
+  <h4>Blocks <span class="muted ap-small">{{ BA.blocks }} x {{ BA.blocks }} blocks of {{ (BA.side_m / 1000)|round(1) }} km ({{ BA.note }})</span></h4>
+  <div class="table-wrap"><table class="ap-compact">
+    <tr><th>Block</th><th>Layer</th><th>Samples</th><th>rho (held out)</th><th>p</th><th>Strength</th><th>Unmixing alone</th><th>Inverse distance</th><th>Interpretation</th></tr>
+    {% for b in BA.rows %}<tr><td>{{ b.label }}</td><td>{{ b.layer }}</td><td>{{ b.n }}</td><td>{{ b.rho|ap_num(2) }}</td><td>{{ b.p|ap_num(3) }}</td><td>{{ b.strength }}</td>
+      <td>{{ b.rho_data|ap_num(2) }}</td><td>{{ b.rho_idw|ap_num(2) }}</td><td class="ap-small">{{ b.interpretation }}</td></tr>{% endfor %}
+  </table></div>
+  {% for b in BA.rows if b.factors and b.factors.eigen %}
+  <details class="ap-small"><summary><b>{{ b.label }} ({{ b.layer }})</b>: associative factors</summary>
+    <div class="table-wrap"><table class="ap-compact">
+      <tr><th>Factor</th><th>rho with gold</th><th>p</th><th>Partial rho</th><th>p</th><th>Drop-one fall in rho</th></tr>
+      {% for s_ in b.factors.simple %}{% set pa = (b.factors.partial or [])|selectattr('factor', 'equalto', s_.factor)|first %}
+      <tr><td>{{ s_.factor }}</td><td>{{ s_.rho|ap_num(2) }}</td><td>{{ s_.p|ap_num(3) }}</td><td>{{ pa.partial|ap_num(2) if pa else '-' }}</td><td>{{ pa.p|ap_num(3) if pa else '-' }}</td>
+        <td>{{ (b.drop_one or {}).get(s_.factor)|ap_num(2) }}</td></tr>{% endfor %}
+    </table></div>
+    <div class="table-wrap"><table class="ap-compact">
+      <tr><th>Component</th><th>Eigenvalue</th><th>Share</th><th>Kaiser (&gt;1)</th>{% for k in b.factors.eigen[0].loadings %}<th>{{ k }}</th>{% endfor %}</tr>
+      {% for e in b.factors.eigen %}<tr><td>{{ e.component }}</td><td>{{ e.eigenvalue|ap_num(2) }}</td><td>{{ (100 * e.share)|round|int }}%</td><td>{{ 'yes' if e.kaiser else '' }}</td>
+        {% for k, v in e.loadings.items() %}<td>{{ v|ap_num(2) }}</td>{% endfor %}</tr>{% endfor %}
+    </table></div>
+    <p class="muted">Loadings are correlations of each variable with the component. Associations, not proven causes.</p>
+  </details>{% endfor %}
+</div>
+{% elif h and h.skipped %}
+<div class="card" id="hybrid"><h3>{{ icon('flask') }} Hybrid model</h3><p class="ap-small muted">{{ h.skipped }}</p></div>
+{% endif %}
+
 {% for L in res.layers %}
 <div class="card">
   <h3>{{ icon('layers') }} {{ L.name }} <span class="muted ap-small">{{ L.data_type }} &middot; pathway: {{ L.transport }} &middot;

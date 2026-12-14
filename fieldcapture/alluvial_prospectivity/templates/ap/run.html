@@ -22,6 +22,10 @@
 <div class="card ap-summary">
   <h3>{{ icon('target') }} Result</h3>
   <div class="ap-kpis">
+    {% if s.hybrid and not s.hybrid.skipped %}<div><span>Hybrid (held-out score)</span><b>{{ s.hybrid.score|ap_num(2) }}</b>
+      <em>unmixing alone {{ s.hybrid.data|ap_num(2) }}, inverse distance {{ s.hybrid.idw|ap_num(2) }}; {{ s.hybrid.verdict }};
+        {{ s.hybrid.optimiser }}, {{ s.hybrid.blocks }} x {{ s.hybrid.blocks }} block(s)</em></div>
+    {% elif s.hybrid %}<div><span>Hybrid</span><b>-</b><em>{{ s.hybrid.skipped }}</em></div>{% endif %}
     <div><span>Source zones</span><b>{{ s.zones }}</b><em>most likely source ground</em></div>
     <div><span>Next samples proposed</span><b>{{ s.followup }}</b></div>
     <div><span>Plausibility prior</span><b style="font-size:1rem;line-height:1.3">{{ s.prior or '-' }}</b></div>

@@ -506,7 +506,11 @@ def _st_arrays(path, mtime):
 ST_QUERY_LABELS = {'source_likelihood': 'Source likelihood', 'source_probability': 'P(source unit above threshold)',
                    'prior': 'Geological plausibility prior', 'placer_potential': 'Placer potential',
                    'trap_efficiency': 'Trap efficiency', 'placer_supply': 'Routed gold supply (relative)',
-                   'zones': 'Source zone', 'dispersion': 'Predicted dispersion train'}
+                   'zones': 'Source zone', 'dispersion': 'Predicted dispersion train',
+                   'hybrid_score': 'Hybrid score (percentile)', 'hybrid_class': 'Hybrid class (5 very high ... 1 background)',
+                   'wofe_posterior': 'Weights-of-evidence posterior', 'ebf_belief': 'Belief (Bel)',
+                   'ebf_disbelief': 'Disbelief (Dis)', 'ebf_uncertainty': 'Uncertainty (Unc)', 'ebf_plausibility': 'Plausibility (Pls)',
+                   'hybrid_data_p': 'Unmixing soft label P', 'hybrid_block': 'Hybrid block id'}
 
 
 def _st_query(w):
@@ -748,6 +752,22 @@ _FILE_DOC = {
     'st_hawkes.png': 'Conformity with the Hawkes (1976) productivity increments',
     'st_resolution.png': 'Model resolution and point-spread recovery tests',
     'st_geomorphology.png': 'ksn, chi, slope breaks and wetness of the pathway',
+    'hybrid_prospectivity.tif': 'Hybrid model, 9 bands with the run CRS: score (percentile), class 1-5, WofE posterior, Bel, Dis, Unc, Pls, unmixing soft label, block id',
+    'hybrid_score.tif': 'Hybrid source prospectivity score (percentile 0-1) with the run CRS',
+    'hybrid_class.tif': 'Hybrid classes by area: 5 top 2%, 4 top 2-5%, 3 top 5-10%, 2 top 10-25%, 1 rest (colour table, run CRS)',
+    'hybrid_tiles.shp': 'Hybrid map as square polygon tiles (with .shx .dbf .prj .cpg): mean / max score, class, WofE, Bel, Dis, Unc, Pls, prior, unmixing P',
+    'hybrid_blocks.shp': 'Analysis blocks: held-out correlation, strength, associative factor and a one-line interpretation',
+    'hybrid_cv.csv': 'Every method scored on the same spatial-block folds (objective, Spearman, rank-biserial, per fold)',
+    'hybrid_folds.csv': 'Outer folds: optimiser chosen, block count, inner and outer scores',
+    'hybrid_evidence_weights.csv': 'Weights of evidence, belief and disbelief of every evidence class, and each layer reliability',
+    'hybrid_blocks.csv': 'Per-block held-out correlation and interpretation',
+    'hybrid_block_factors.csv': 'Per-block correlations, partial correlations, eigenvalues and loadings, drop-one tests',
+    'hybrid_convergence.csv': 'Best cross-validated score against evaluations for every optimiser (final model)',
+    'st_hybrid_map.png': 'Hybrid prospectivity classes in projected coordinates (CRS, north arrow, scale bar, legend)',
+    'st_hybrid_components.png': 'Hybrid score, WofE posterior, belief and uncertainty maps (projected coordinates)',
+    'st_hybrid_cv.png': 'Cross-validated comparison of methods and optimiser convergence',
+    'st_hybrid_blocks.png': 'Held-out correlation per block and eigenvalues of the factor analysis',
+    'st_hybrid_weights.png': 'Weights of evidence of every evidence class',
 }
 
 

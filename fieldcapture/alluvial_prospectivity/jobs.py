@@ -47,6 +47,13 @@ class JobManager:
                        rmse_idw=best['idw']['rmse_log10'] if best else None,
                        prior=(res.get('prior') or {}).get('source'), validation=res.get('validation'),
                        bundle=(res.get('outputs') or {}).get('bundle'), minutes=round((time.time() - t0) / 60, 1), epsg=epsg)
+        h = res.get('hybrid') or {}
+        if h.get('cv'):
+            summary['hybrid'] = dict(score=h['cv']['hybrid']['pooled'], data=h['cv']['data']['pooled'], idw=h['cv']['idw']['pooled'],
+                                     verdict=h.get('verdict'), optimiser=h['final']['optimiser'], blocks=h['final']['blocks'],
+                                     objective=h.get('objective'))
+        elif h.get('skipped'):
+            summary['hybrid'] = dict(skipped=h['skipped'])
         self.store.update_run(pid, rid, status='done', progress=1.0, stage='Finished', summary=summary,
                               finished=time.strftime('%Y-%m-%d %H:%M:%S'), stage_times=res.get('stage_times'))
         log(f'Finished in {summary["minutes"]} min: {summary["zones"]} source zone(s), {summary["followup"]} follow-up site(s).')

@@ -28,6 +28,21 @@ REFERENCES = [
     'Youngson, J.H., Craw, D. (1999). Variation in placer style, gold morphology, and gold particle behavior down '
     'gravel bed-load rivers: an example from the Shotover/Arrow-Kawarau-Clutha river system, Otago, New Zealand. '
     'Economic Geology 94, 615-634.',
+    'Bonham-Carter G.F., Agterberg F.P., Wright D.F. 1989. Weights of evidence modelling: a new approach to mapping mineral '
+    'potential. Geological Survey of Canada Paper 89-9, 171-183.',
+    'Bonham-Carter G.F. 1994. Geographic Information Systems for Geoscientists: Modelling with GIS. Pergamon.',
+    'Cheng Q., Agterberg F.P. 1999. Fuzzy weights of evidence method and its application in mineral potential mapping. '
+    'Natural Resources Research 8, 27-35.',
+    'Carranza E.J.M., Hale M. 2003. Evidential belief functions for data-driven geologically constrained mapping of gold '
+    'potential, Baguio district, Philippines. Ore Geology Reviews 22, 117-132.',
+    'Carranza E.J.M. 2009. Geochemical Anomaly and Mineral Prospectivity Mapping in GIS. Handbook of Exploration and '
+    'Environmental Geochemistry 11, Elsevier.',
+    'Shafer G. 1976. A Mathematical Theory of Evidence. Princeton University Press.',
+    'Roberts D.R. et al. 2017. Cross-validation strategies for data with temporal, spatial, hierarchical, or phylogenetic '
+    'structure. Ecography 40, 913-929.',
+    'Storn R., Price K. 1997. Differential evolution: a simple and efficient heuristic for global optimization over continuous '
+    'spaces. Journal of Global Optimization 11, 341-359.',
+    'Kennedy J., Eberhart R. 1995. Particle swarm optimization. Proceedings of ICNN 95, 1942-1948.',
 ]
 
 
@@ -178,7 +193,8 @@ def blocks(res, LR, figs, T):
         B += [('h2', 'Compared with the previous run'),
               ('p', f'Samples {it["samples_before"]} -> {it["samples_now"]}; source zones {it["zones_before"]} -> {it["zones_now"]}; '
                     f'total zone area {it["zone_area_before_ha"]} ha -> {it["zone_area_now_ha"]} ha (previous run {it["previous_run"]}).')]
-    B += [('h1', '8  Limitations'),
+    B += _hybrid(res, figs, M)
+    B += [('h1', '9  Limitations'),
           ('bullets', ['Mixing assumes the sampled fraction represents the eroding ground, a steady erosion pattern and that '
                        'gold is neither added nor removed between source and sample except where a grain-loss length is '
                        'adopted. Gold\'s particle (nugget) effect makes single values noisy: the held-out error measures it.',
@@ -192,8 +208,80 @@ def blocks(res, LR, figs, T):
                        'to zero; a unit whose true value is below that floor (background well below every sample) is held '
                        'at it. This does not affect anomalous sources.',
                        'The placer supply decay length is a setting unless the data adopted a grain-loss length; placer '
-                       'potential is a ranking, not a grade.']),
+                       'potential is a ranking, not a grade.',
+                       'Hybrid: the soft labels use a normal approximation with the held-out noise instead of the bootstrap; '
+                       'the smoothing and the anomalous threshold are set once from all samples, a small optimism in its '
+                       'cross-validation. Weights of evidence assumes conditional independence, which the reliabilities '
+                       'only temper. With few anomalous samples the comparison intervals are wide. Block edges can show '
+                       'steps where neighbouring blocks learnt different weights.']),
           ('h1', 'References'), ('bullets', REFERENCES)]
+    return B
+
+
+def _hybrid(res, figs, M):
+    h = res.get('hybrid') or {}
+    B = [('h1', '8  Hybrid model: weights of evidence, belief functions and metaheuristics')]
+    if not h.get('cv'):
+        return B + [('p', h.get('skipped') or 'The hybrid model was switched off for this run.')]
+    f = h['final']
+    B += [('p', 'The unmixing says which ground the samples point to, but only where a sample sees the ground. The hybrid learns '
+                'from that ground how the gold relates to the geology and carries the relation to the ground no sample sees. '
+                'Weights of evidence and Dempster-Shafer belief functions are trained on the unmixing\'s probabilities (soft '
+                'labels), combined with the unmixing and the plausibility, and tuned by metaheuristic optimisers on samples '
+                'held out in spatial blocks.'),
+          ('bullets', [
+              'Soft labels: p = Phi((ln c - ln threshold) / sigma) for every source unit, from an unmixing of the training samples; '
+              'layers combined by noisy-OR.',
+              'Weights of evidence: W = ln[P(class | source) / P(class | not source)]; posterior logit = logit(base rate) + '
+              'sum of reliability x W (Bonham-Carter et al. 1989).',
+              'Belief functions: Bel = W_D / sum W_D, Dis = W_notD / sum W_notD, Unc = 1 - Bel - Dis, combined by Dempster\'s '
+              'rule after discounting each layer by its reliability (Carranza & Hale 2003; Shafer 1976).',
+              'Score = w_W rank(WofE) + w_B rank(Bel) + w_K plausibility + w_P rank(P); a sample is predicted through its '
+              'forward model.',
+              f'Optimisers {", ".join(h["optimisers"])} compete ({h["budget"]} evaluations each) to maximise the {h["objective_label"]} '
+              f'of held-out samples; genes: the four weights, one reliability per evidence layer and the n x n block count. '
+              f'Nested cross-validation: {h["fold_desc"]}.'])]
+    B += [('h2', 'How well it predicts held-out samples'),
+          ('table', ['Method', 'Held-out score', 'Spearman', 'Rank-biserial (anomalous)', 'Fold mean', 'Fold sd'],
+           [[v['label'], _f(v['pooled'], 3), _f(v['spearman'], 3), _f(v['anomaly'], 3), _f(v['fold_mean'], 3), _f(v['fold_sd'], 3)]
+            for v in h['cv'].values()]),
+          ('bullets', h['interpretation'])]
+    B += [('h2', 'Outer folds'),
+          ('table', ['Fold', 'Optimiser chosen', 'Blocks'] + [f'{o} inner' for o in h['optimisers']] + ['Hybrid held out', 'Unmixing alone', 'Inverse distance'],
+           [[str(r['fold']), r['optimiser'], f'{r["blocks"]} x {r["blocks"]}'] + [_f(r['inner'].get(o), 3) for o in h['optimisers']]
+            + [_f(r['outer'].get('hybrid'), 3), _f(r['outer'].get('data'), 3), _f(r['outer'].get('idw'), 3)] for r in h['outer']])]
+    B += [('h2', 'Evidence layers'),
+          ('table', ['Layer', 'Reliability', 'Contrast x reliability', 'Favourable', 'Unfavourable'],
+           [[e['name'], _f(e['alpha'], 2), _f(e['contrast'], 2), ', '.join(e['favourable']) or '-', ', '.join(e['unfavourable']) or '-']
+            for e in h['evidence']]),
+          ('p', 'Final weights: ' + ', '.join(f'{k} {v:.2f}' for k, v in f['weights'].items())
+                + f'; {f["blocks"]} x {f["blocks"]} blocks of {f["block_side_m"] / 1000:.1f} km.')]
+    for k in ('st_hybrid_map.png', 'st_hybrid_components.png', 'st_hybrid_cv.png', 'st_hybrid_weights.png'):
+        if k in figs:
+            B += [('img', M(k), figs[k])]
+    BA = h['blocks_analysis']
+    B += [('h2', f'Blocks ({BA["blocks"]} x {BA["blocks"]}, {BA["side_m"] / 1000:.1f} km; {BA["note"]})'),
+          ('table', ['Block', 'Layer', 'Samples', 'rho', 'p', 'Strength', 'Unmixing alone', 'Inverse distance'],
+           [[r['label'], r['layer'], str(r['n']), _f(r.get('rho'), 2), _f(r.get('p'), 3), r['strength'], _f(r.get('rho_data'), 2),
+             _f(r.get('rho_idw'), 2)] for r in BA['rows']]),
+          ('bullets', [r['interpretation'] for r in BA['rows'] if r.get('interpretation')])]
+    for r in BA['rows']:
+        fa = r.get('factors') or {}
+        if not fa.get('simple'):
+            continue
+        part = {d['factor']: d for d in fa.get('partial', [])}
+        B += [('h2', f'{r["label"]} ({r["layer"]}): associative factors'),
+              ('table', ['Factor', 'rho with gold', 'p', 'Partial rho', 'p', 'Drop-one fall'],
+               [[d['factor'], _f(d['rho'], 2), _f(d['p'], 3), _f(part.get(d['factor'], {}).get('partial'), 2),
+                 _f(part.get(d['factor'], {}).get('p'), 3), _f((r.get('drop_one') or {}).get(d['factor']), 2)] for d in fa['simple']]),
+              ('table', ['Component', 'Eigenvalue', 'Share', 'Kaiser'] + ['Gold loading'],
+               [[str(e['component']), _f(e['eigenvalue'], 2), f'{100 * e["share"]:.0f}%', 'yes' if e['kaiser'] else '',
+                 _f(e['loadings'].get('gold (measured)'), 2)] for e in fa.get('eigen', [])])]
+    if 'st_hybrid_blocks.png' in figs:
+        B += [('img', M('st_hybrid_blocks.png'), figs['st_hybrid_blocks.png'])]
+    B += [('p', 'Associative factors are what goes with the gold in a block and what the prediction relies on. Correlation is '
+                'not causation: treat them as candidate controls to be confirmed by the geological mechanism and new samples. '
+                'Hybrid classes rank ground by area and are not probabilities of a deposit.')]
     return B
 
 
@@ -216,6 +304,14 @@ def _glance(res, LR):
     out.append(f'{len(z)} source zone(s)' + (f'; the first: {z[0]["AREA_HA"]} ha at E {z[0]["CENT_X"]:.0f}, N {z[0]["CENT_Y"]:.0f} '
                                               f'(mean likelihood {z[0]["MEAN_SL"]:.2f}).' if z else '.'))
     out.append(f'{len(res["followup"])} follow-up sample site(s) proposed.')
+    h = res.get('hybrid') or {}
+    if h.get('cv'):
+        out.append(f'Hybrid model (weights of evidence + belief functions + metaheuristics): held-out score '
+                   f'{h["cv"]["hybrid"]["pooled"]:.2f} against {h["cv"]["data"]["pooled"]:.2f} for the unmixing alone and '
+                   f'{h["cv"]["idw"]["pooled"]:.2f} for inverse distance ({h["verdict"]}); {h["final"]["optimiser"]} chosen, '
+                   f'{h["final"]["blocks"]} x {h["final"]["blocks"]} block(s).')
+    elif h.get('skipped'):
+        out.append(f'Hybrid model: {h["skipped"]}')
     v = res.get('validation') or {}
     if v.get('combined'):
         out.append(f'Known occurrences: source likelihood ROC-AUC {v["combined"]["auc"]:.2f} (prior alone '

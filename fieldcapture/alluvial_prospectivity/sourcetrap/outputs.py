@@ -148,6 +148,17 @@ def write_all(rdir, T, LR, maps, res, path_geoms, log=print, progress=lambda *a,
         _csv(Tb / 'validation_known_occurrences.csv', val)
     if res['placer_check']:                   # needs a concentrate / placer-grade layer
         _csv(Tb / 'placer_consistency.csv', res['placer_check'])
+    hfigs = {}
+    if res.get('hybrid') and 'hybrid_score' in maps:
+        progress(0.35, 'Hybrid outputs')
+        from . import hybrid_out
+        try:
+            hv, hfigs = hybrid_out.write((R_, V, Tb, M), T, maps, res, LR, log)
+            for k, g in hv.items():
+                g.to_file(gpkg, layer=k, driver='GPKG'); vec[k] = g
+        except Exception as e:
+            import traceback
+            log(f'Hybrid outputs incomplete: {type(e).__name__}: {e}\n' + traceback.format_exc(limit=3))
     (out / 'tables' / 'source_pathway_trap.json').write_text(json.dumps(res, indent=1, default=_j), encoding='utf-8')
     progress(0.45, 'Figures')
 
@@ -157,6 +168,7 @@ def write_all(rdir, T, LR, maps, res, path_geoms, log=print, progress=lambda *a,
         figs = figures(M, T, LR, maps, res, vec)
     except Exception as e:                            # a figure never blocks the run
         log(f'Figures incomplete: {type(e).__name__}: {e}')
+    figs.update(hfigs)
     progress(0.65, 'Web map layers')
     web_layers(web, T, LR, maps, res, vec)
     progress(0.8, 'Reports')
@@ -379,6 +391,17 @@ def web_layers(web, T, LR, maps, res, vec):
               float(np.nanpercentile(v[ok], 2)) if ok.any() else None, float(np.nanpercentile(v[ok], 99)) if ok.any() else None,
               'value', 'Pathway and trap')
     add_r('prior', 'Geological plausibility prior', maps['prior'], 'YlOrBr', 0, 1, 'percentile', 'Plausibility')
+    if 'hybrid_score' in maps:
+        from .hybrid import CLASSES
+        from .hybrid_out import CLASS_COLOURS
+        add_r('hybrid_class', 'Hybrid prospectivity class', maps['hybrid_class'], None, None, None, 'class', 'Hybrid',
+              cat={c: CLASS_COLOURS[c] for _, c, _ in CLASSES}, names={c: lab for _, c, lab in CLASSES})
+        add_r('hybrid_score', 'Hybrid score (percentile)', maps['hybrid_score'], 'inferno_r', 0, 1, 'percentile', 'Hybrid')
+        add_r('wofe_posterior', 'Weights-of-evidence posterior', maps['wofe_posterior'], 'magma_r', 0,
+              float(np.nanpercentile(maps['wofe_posterior'], 99.5)), 'probability', 'Hybrid')
+        add_r('ebf_belief', 'Evidential belief (Bel)', maps['ebf_belief'], 'YlOrRd', 0,
+              float(np.nanpercentile(maps['ebf_belief'], 99.5)), 'mass', 'Hybrid')
+        add_r('ebf_uncertainty', 'Evidential uncertainty (Unc)', maps['ebf_uncertainty'], 'Greys', 0, 1, 'mass', 'Hybrid')
     for i, R in enumerate(LR, 1):
         n = R['S']['name']
         v = maps[f'L{i}_concentration']; ok = np.isfinite(v)
@@ -401,7 +424,10 @@ def web_layers(web, T, LR, maps, res, vec):
               'followup_sites': (dict(color='#1a9850', weight=1, radius=6), 'Follow-up', 'Next samples (follow-up sites)',
                                  ['SITE', 'KIND', 'SHARE', 'AREA_HA', 'WHY']),
               'contacts': (dict(color='#7a0177', weight=1.5), 'Plausibility', 'Lithological contacts', []),
-              'structure_intersections': (dict(color='#e31a1c', weight=1, radius=3), 'Plausibility', 'Structure intersections', ['KIND'])}
+              'structure_intersections': (dict(color='#e31a1c', weight=1, radius=3), 'Plausibility', 'Structure intersections', ['KIND']),
+              'hybrid_blocks': (dict(color='#08306b', weight=1.5, fillOpacity=0, dashArray='4 3'), 'Hybrid',
+                                'Hybrid analysis blocks (held-out correlation)',
+                                ['LABEL', 'LAYER', 'N', 'RHO', 'P', 'STRENGTH', 'RHO_DATA', 'RHO_IDW', 'FACTOR', 'TEXT'])}
     for k, g in vec.items():
         if k.startswith('samples_'):
             st, grp, title, pop = dict(color='#000', weight=1, radius=4), 'Samples', 'Samples: ' + k[8:], \

@@ -318,8 +318,19 @@ def check_sourcetrap(c: Client, synthetic: Path):
     names = zipfile.ZipFile(__import__('io').BytesIO(z)).namelist()
     for need in ('rasters/source_tracing.tif', 'vectors/source_zones.shp', 'vectors/source_to_trap_paths.shp',
                  'vectors/followup_sites.shp', 'tables/model_variants.csv', 'maps/st_cv.png',
-                 'report/source_pathway_trap_report.pdf', 'report/source_pathway_trap_report.docx'):
+                 'report/source_pathway_trap_report.pdf', 'report/source_pathway_trap_report.docx',
+                 'rasters/hybrid_prospectivity.tif', 'rasters/hybrid_class.tif', 'maps/st_hybrid_map.png',
+                 'vectors/hybrid_tiles.shp', 'vectors/hybrid_tiles.shx', 'vectors/hybrid_tiles.dbf',
+                 'vectors/hybrid_tiles.prj', 'vectors/hybrid_tiles.cpg', 'vectors/hybrid_blocks.shp', 'tables/hybrid_cv.csv'):
         assert need in names, need
+    zf = zipfile.ZipFile(__import__('io').BytesIO(z))
+    prj = zf.read([n for n in names if n.endswith('hybrid_tiles.prj')][0]).decode('ascii', 'replace')
+    assert 'UTM' in prj and '20N' in prj, prj[:120]
+    h = res.get('hybrid') or {}
+    assert h.get('cv'), f'hybrid model missing: {h.get("skipped")}'
+    print('hybrid OK:', json.dumps(dict(score=h['cv']['hybrid']['pooled'], unmixing=h['cv']['data']['pooled'],
+                                        idw=h['cv']['idw']['pooled'], verdict=h['verdict'], optimiser=h['final']['optimiser'],
+                                        blocks=h['final']['blocks'])))
     print('source-trap run OK:', json.dumps([dict(layer=L['name'], model=L['chosen'], rmse=round(L['cv']['rmse_log10'], 3),
                                                    idw=round(L['idw']['rmse_log10'], 3)) for L in res['layers']]))
 

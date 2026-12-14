@@ -6,7 +6,12 @@
 <div class="ap-wide">
 <h1>{{ icon('map', size=28) }} Source, pathway and trap map
   <span class="muted ap-small">{{ res.zones|length }} source zone(s) &middot; {{ res.followup|length }} next sample(s) &middot;
-    prior: {{ res.prior.source }}</span></h1>
+    prior: {{ res.prior.source }}{% if res.hybrid and res.hybrid.cv %} &middot; hybrid held-out score {{ res.hybrid.cv.hybrid.pooled|ap_num(2) }}
+    (unmixing alone {{ res.hybrid.cv.data.pooled|ap_num(2) }}){% endif %}</span></h1>
+{% if res.hybrid and res.hybrid.cv %}<p class="ap-small muted">The <b>Hybrid</b> layers (on by default) combine the unmixing, weights of evidence,
+  belief functions and the plausibility, tuned by {{ res.hybrid.final.optimiser }} on held-out samples
+  ({{ res.hybrid.final.blocks }} x {{ res.hybrid.final.blocks }} block{{ 's' if res.hybrid.final.blocks > 1 }}). The classes rank ground by area
+  (top 2%, 2-5%, 5-10%, 10-25%); they are not probabilities. <a href="{{ url_for('.validation', pid=p.id, rid=r.id) }}#hybrid">How well it predicts</a>.</p>{% endif %}
 <div class="ap-mapwrap">
   <div id="ap-map" class="ap-map"
        data-web="{{ url_for('.web_file', pid=p.id, rid=r.id, fn='') }}"
