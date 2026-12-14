@@ -86,9 +86,13 @@ def build(layers, params, epsg, pdir, work, sample_xy, log=print) -> Terrain:
         dem = grid.resample(P(inp('dem')[0]), 'bilinear'); sources['dem'] = 'DEM raster'
     else:
         cl = inp('contours')[0]; cont = _read_vector(P(cl), epsg); ea = cl['settings']['elev_attr']
-        cont = cont[np.isfinite(cont[ea].astype(float))]
+        from ..engine.values import no_numbers_message, parse_values
+        zc, _, zinfo = parse_values(cont[ea].values)
+        if not np.isfinite(zc).any():
+            raise StackError(no_numbers_message(cl['name'], ea, zinfo))
+        cont = cont.assign(_z=zc)[np.isfinite(zc)]
         xy = shapely.get_coordinates(cont.geometry.values)
-        z = np.repeat(cont[ea].astype(float).values, shapely.get_num_coordinates(cont.geometry.values))
+        z = np.repeat(cont['_z'].values, shapely.get_num_coordinates(cont.geometry.values))
         if len(xy) > 600_000:
             k = int(np.ceil(len(xy) / 600_000)); xy, z = xy[::k], z[::k]
         dem = griddata(xy, z, (XX, YY), method='linear')

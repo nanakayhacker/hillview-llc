@@ -263,6 +263,11 @@ def check_project(proj: dict) -> dict:
                 errors.append(f'{l["name"]}: set "{a["label"]}".')
             if a['type'] == 'field' and v and v not in l['info'].get('fields', []):
                 errors.append(f'{l["name"]}: attribute {v!r} is not in the layer.')
+            elif (a['type'] == 'field' and v and a['key'] in ('value_attr', 'elev_attr') and l['slot'] != 'zones'
+                  and l['info'].get('numeric_fields') is not None and v not in l['info']['numeric_fields']):
+                warnings.append(f'{l["name"]}: attribute {v!r} is stored as text. Entries such as "<0.005" are read as '
+                                f'censored results; entries that are not numbers (e.g. "NS", "Au") are skipped and '
+                                f'counted in the run log.')
         if l['slot'] == 'extra' and l['settings'].get('treatment') == 'categorical' and l['info']['kind'] == 'vector' \
                 and not l['settings'].get('value_attr'):
             errors.append(f'{l["name"]}: categorical polygons need an attribute.')

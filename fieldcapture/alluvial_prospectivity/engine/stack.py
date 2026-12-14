@@ -315,9 +315,15 @@ def build_stack(layers: list[dict], params: dict, epsg: int, pdir: Path, work: P
         dem = grid.resample(P(inp('dem')[0]), 'bilinear'); sources['dem'] = 'DEM raster'
     else:
         cl = inp('contours')[0]; cont = _read_vector(P(cl), epsg); ea = cl['settings']['elev_attr']
-        cont = cont[np.isfinite(cont[ea].astype(float))]
+        from .values import no_numbers_message, parse_values
+        zc, _, zinfo = parse_values(cont[ea].values)
+        if not np.isfinite(zc).any():
+            raise StackError(no_numbers_message(cl['name'], ea, zinfo))
+        if zinfo['text']:
+            notes.append(f'Contours: {zinfo["text"]} lines without a numeric elevation skipped (e.g. {zinfo["examples"][:3]}).')
+        cont = cont.assign(_z=zc)[np.isfinite(zc)]
         xy = shapely.get_coordinates(cont.geometry.values)
-        z = np.repeat(cont[ea].astype(float).values, shapely.get_num_coordinates(cont.geometry.values))
+        z = np.repeat(cont['_z'].values, shapely.get_num_coordinates(cont.geometry.values))
         if len(xy) > 600_000:                                       # thin very dense contour sets
             k = int(np.ceil(len(xy) / 600_000)); xy, z = xy[::k], z[::k]
             notes.append(f'Contour vertices thinned 1 in {k} for interpolation.')
@@ -523,6 +529,12 @@ def build_stack(layers: list[dict], params: dict, epsg: int, pdir: Path, work: P
 
     # ---------------------------------------------------------------- target layer
     tgt, tsrc, tinfo, grade = build_target(layers, grid, prop_full, pdir, epsg, fill)
+    for t in tinfo:
+        if t.get('not_numeric') or t.get('censored'):
+            msg = (f'{t["layer"]}: {t.get("censored", 0)} "<DL" results set to half the detection limit; '
+                   f'{t.get("not_numeric", 0)} entries of "{t.get("attribute")}" are not numbers and were skipped'
+                   + (f' (e.g. {", ".join(repr(e) for e in t.get("not_numeric_examples", [])[:3])})' if t.get('not_numeric') else '') + '.')
+            log(msg); notes.append(msg)
     if hr:
         tgt, tsrc, grade, projection = project_targets(tgt, tsrc, grade, prop, prop_full, dem, grid,
                                                        float(params['low_target_projection_m']), fill)
@@ -568,7 +580,15 @@ def build_target(layers, grid: Grid, prop, pdir, epsg, fill):
         if l['slot'] in ('pits', 'geochem'):
             g = _read_vector(path, epsg)
             g = g[g.geometry.geom_type == 'Point'] if (g.geometry.geom_type == 'Point').all() else g.explode(index_parts=False)
-            att = s['value_attr']; v = g[att].astype(float).values
+            att = s['value_attr']
+            if att not in g.columns:
+                raise StackError(f'{l["name"]}: attribute "{att}" is not in the layer; choose the value column on the Data page.')
+            from .values import no_numbers_message, parse_values
+            v, cens, vinfo = parse_values(g[att].values)
+            if not np.isfinite(v).any():
+                num_cols = [c for c in g.columns if c != 'geometry' and np.isfinite(parse_values(g[c].values[:200])[0]).mean() > .8]
+                raise StackError(no_numbers_message(l['name'], att, vinfo, num_cols))
+            v = np.where(cens, v / 2.0, v)                                # "<DL": half the detection limit
             ok = np.isfinite(v)
             xy = np.round(np.column_stack([g.geometry.x.values, g.geometry.y.values]), 1)
             _, first = np.unique(xy, axis=0, return_index=True)            # duplicates share a cell: max is kept
@@ -588,7 +608,8 @@ def build_target(layers, grid: Grid, prop, pdir, epsg, fill):
                              used=int(len(v)), duplicate_locations=int(dup.sum()),
                              positive_cells=int(len({(a, b) for a, b in zip(r[p], c[p])})),
                              positive_points=int(p.sum()), negative_points=int((~p).sum()) if s.get('below_is_negative') else 0,
-                             outside_property=int((~inside).sum() + (~inside2).sum())))
+                             outside_property=int((~inside).sum() + (~inside2).sum()),
+                             censored=int(cens.sum()), not_numeric=vinfo['text'], not_numeric_examples=vinfo['examples']))
         elif l['slot'] == 'zones':
             g = _read_vector(path, epsg)
             if s.get('value_attr') and s.get('filter_value'):

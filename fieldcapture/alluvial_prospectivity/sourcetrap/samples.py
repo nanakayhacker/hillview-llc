@@ -21,18 +21,14 @@ def read_points(layers, pdir, epsg):
         s = l['settings']; att = s.get('value_attr')
         if not att or att not in g.columns:
             raise StackError(f'{l["name"]}: choose the value attribute.')
-        v = np.asarray(g[att].apply(_num), float)
-        fl = np.asarray(g[s['flatness_attr']].apply(_num), float) if s.get('flatness_attr') in g.columns else np.full(len(g), np.nan)
-        out.append(dict(layer=l, x=g.geometry.x.values, y=g.geometry.y.values, v=v, flat=fl))
+        from ..engine.values import no_numbers_message, parse_values
+        v, cens, vinfo = parse_values(g[att].values)
+        if not np.isfinite(v).any():
+            raise StackError(no_numbers_message(l['name'], att, vinfo))
+        v = np.where(cens, -v, v)                                          # censored: negative, as "<DL" convention below
+        fl = parse_values(g[s['flatness_attr']].values)[0] if s.get('flatness_attr') in g.columns else np.full(len(g), np.nan)
+        out.append(dict(layer=l, x=g.geometry.x.values, y=g.geometry.y.values, v=v, flat=fl, text=vinfo))
     return out
-
-
-def _num(x):
-    try:
-        f = float(str(x).strip().replace('<', '-').replace(',', '.'))
-        return f
-    except (TypeError, ValueError):
-        return np.nan
 
 
 def prepare(raw, T, params, log=print):
@@ -49,7 +45,8 @@ def prepare(raw, T, params, log=print):
     if spec is None:
         raise StackError(f'{l["name"]}: unknown data type {dt!r}.')
     x, y, v, fl = raw['x'], raw['y'], raw['v'].copy(), raw['flat']
-    rep = dict(layer=l['name'], data_type=dt, transport=spec['transport'], particulate=spec['particulate'], records=int(len(v)))
+    rep = dict(layer=l['name'], data_type=dt, transport=spec['transport'], particulate=spec['particulate'], records=int(len(v)),
+               not_numeric=int((raw.get('text') or {}).get('text', 0)), not_numeric_examples=(raw.get('text') or {}).get('examples', []))
     dl = float(s.get('detection_limit') or 0)
     rep['dl_source'] = 'given'
     cens = (v < 0) | (v == 0) | ((dl > 0) & (v < dl))
