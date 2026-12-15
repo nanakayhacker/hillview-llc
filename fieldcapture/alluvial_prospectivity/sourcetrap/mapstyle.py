@@ -93,11 +93,14 @@ def class_map(T, cls, v, cols, names, title, *, fmt=None, pre='', points=None, o
         pc = cls[np.asarray(points[0], np.int64)]
     cell_km2 = T.cell ** 2 / 1e6
     hand = []
+    n_ok = int(np.isfinite(cls).sum())
     for k in range(1, n + 1):
         sel = cls == k
         if not sel.any():
             continue
         lab = names[k - 1]
+        if lab.startswith('Rest (') and n_ok:      # the true share (ties can leave the upper classes nearly empty)
+            lab = f'Rest ({100 * sel.sum() / n_ok:.0f}%)'
         if vv is not None and np.isfinite(vv[sel]).any():
             lab += f': {pre}' + _range(float(np.nanmin(vv[sel])), float(np.nanmax(vv[sel])), fmt or f2)
         lab += f' ({sel.sum() * cell_km2:.2f} km2'
