@@ -277,7 +277,8 @@ def test_aggregator_gis_files_carry_the_crs_and_the_confidence(agg_run):
         w, h = b.maxx - b.minx, b.maxy - b.miny
         assert np.allclose(w, h, rtol=1e-9, atol=1e-6), name
         assert np.allclose(g.area, w * h, rtol=1e-9), name           # axis-aligned squares, not clipped polygons
-    for f in ('st_agg_map.png', 'st_agg_confidence.png', 'st_agg_probability.png', 'st_agg_analytics.png'):
+    for f in ('st_agg_map.png', 'st_agg_confidence.png', 'st_agg_probability.png', 'st_agg_belief.png', 'st_agg_uncertainty.png',
+              'st_agg_probability_calibration.png', 'st_agg_analytics.png'):
         assert (out / 'maps' / f).stat().st_size > 20_000, f
     for f in ('agg_limits_search.csv', 'agg_evidence.csv', 'agg_halo_buffers.csv', 'agg_zones.csv', 'hybrid_subzones.csv'):
         assert (out / 'tables' / f).exists(), f

@@ -29,7 +29,8 @@
       <tr><td>Spatial blocks</td><td>{{ da.block_rule.block_m|int }} m: {{ da.block_rule.why }}</td></tr>
       <tr><td>Outer folds x repeats</td><td>{{ da.block_rule.outer_folds }} x {{ res.params.repeats }} (stratified, grouped by block)</td></tr>
       <tr><td>Inner tuning</td><td>{{ res.params.inner_folds }} spatial folds inside each outer training set; budget {{ res.params.budget }} evaluations, population {{ res.params.population }}, parsimony {{ res.params.parsimony }}</td></tr>
-      <tr><td>Candidates</td><td>{{ res.leaderboard|length }} ({{ res.params.optimisers|length }} tuned searches, {{ res.params.algorithms|length if res.params.baselines else 0 }} untuned baselines, WofE, one-class autoencoder, ensembles)</td></tr>
+      {% if res.params.tuning == 'race' %}<tr><td>Fair race</td><td>{{ res.params.race_trials }} Optuna trials per algorithm, then {{ res.params.optimisers|length }} evolutionary refinements of the {{ res.params.race_finalists }} finalists ({{ res.params.refine_budget }} evaluations each, warm-started); one-standard-error rule in both stages</td></tr>{% endif %}
+      <tr><td>Candidates</td><td>{{ res.leaderboard|length }} ({% if res.params.tuning == 'race' %}{{ res.params.algorithms|length }} tuned algorithms, {% endif %}{{ res.params.optimisers|length }} tuned searches, {{ res.params.algorithms|length if res.params.baselines else 0 }} untuned baselines, WofE, one-class autoencoder, ensembles)</td></tr>
       <tr><td>Sentinel test</td><td>{{ 'passed' if dg.sentinel.passed else 'FAILED' }}: fill {{ dg.sentinel.fill }} vs {{ dg.sentinel.alternative_fill }}, identical mask {{ dg.sentinel.same_valid_mask }}, max difference {{ dg.sentinel.max_abs_difference }}</td></tr>
     </table>
     <div>
@@ -46,15 +47,34 @@
   <div id="ch-board" class="ap-chart-tall"></div>
   <div id="ch-folds" class="ap-chart"></div>
   <div class="table-wrap"><table class="ap-compact" id="ap-board">
-    <tr><th>#</th><th>Candidate</th><th>PR-AUC</th><th>ROC-AUC</th><th>C@5%</th><th>C@10%</th><th>C@20%</th><th>Inner</th><th>Train PR-AUC</th><th>Gap</th><th>Inputs</th><th>Algorithms chosen</th><th>Mean rank</th></tr>
+    <tr><th>#</th><th>Candidate</th><th>PR-AUC</th><th>ROC-AUC</th><th>C@5%</th><th>C@10%</th><th>C@20%</th><th>Inner</th><th>Train PR-AUC</th><th>Gap</th><th>Fit</th><th>Inputs</th><th>Algorithms chosen</th><th>Mean rank</th></tr>
     {% for b in res.leaderboard %}
     <tr class="{{ 'ap-win' if b.cand == res.winner }}"><td>{{ b.rank }}</td><td>{{ b.label }}</td><td>{{ b['PR-AUC']|ap_num }} &plusmn; {{ b['PR-AUC sd']|ap_num(2) }}</td><td>{{ b['ROC-AUC']|ap_num }}</td>
       <td>{{ b['Capture@5%']|ap_num(2) }}</td><td>{{ b['Capture@10%']|ap_num(2) }}</td><td>{{ b['Capture@20%']|ap_num(2) }}</td><td>{{ b.inner|ap_num }}</td>
-      <td>{{ b['train PR-AUC']|ap_num }}</td><td>{{ b.gap|ap_num(2) }}</td><td>{{ b.mean_components|ap_num(1) }}</td><td class="ap-small">{{ b.algorithms|join(', ') }}</td>
+      <td>{{ b['train PR-AUC']|ap_num }}</td><td>{{ b.gap|ap_num(2) }}</td><td class="ap-small" title="{{ b.fit_why }}">{{ b.fit or '' }}</td><td>{{ b.mean_components|ap_num(1) }}</td><td class="ap-small">{{ b.algorithms|join(', ') }}</td>
       <td>{{ (res.stats.mean_rank or {}).get(b.cand)|ap_num(1) }}</td></tr>
     {% endfor %}
   </table></div>
 </div>
+
+{% set RC = dg.race %}{% if RC %}
+<div class="card" id="race">
+  <h3>Fair race: every algorithm tuned with the same effort</h3>
+  <p class="ap-small muted">Each algorithm had its own {{ RC.sampler }} study of {{ RC.trials }} trials on the same inner spatial folds
+    (median pruning after the first fold; the library defaults always tried). The least flexible setting within one standard error of the
+    best was kept. The {{ RC.finalists }} algorithms with the best lower bound (inner score minus its standard error) in each outer fold were then refined by
+    the evolutionary optimisers for {{ RC.refine_budget }} evaluations, starting from their tuned settings. Held-out scores are from the outer folds,
+    which no tuning saw.</p>
+  <div class="table-wrap"><table class="ap-compact">
+    <tr><th>Algorithm</th><th>Held-out PR-AUC</th><th>ROC-AUC</th><th>Rank</th><th>Inner (chosen / best)</th><th>Trials (pruned)</th><th>Settings within 1 SE</th><th>Seconds per study</th><th>Finalist in folds</th><th>Fit</th></tr>
+    {% for q in RC.rows %}<tr><td>{{ q.algo }}</td><td>{{ q.outer|ap_num }} &plusmn; {{ q.outer_sd|ap_num(2) }}</td><td>{{ q.roc|ap_num }}</td><td>{{ q.rank }}</td>
+      <td>{{ q.inner|ap_num }} / {{ q.best_inner|ap_num }}</td><td>{{ q.trials|ap_num(0) }} ({{ q.pruned|ap_num(0) }}){% if q.timed_out %} &middot; {{ q.timed_out }} capped{% endif %}</td>
+      <td>{{ q.within_1se|ap_num(1) }}</td><td>{{ q.seconds|ap_num(0) }}</td><td>{{ q.finalist_folds }}</td><td class="ap-small" title="{{ q.fit_why }}">{{ q.fit }}</td></tr>{% endfor %}
+  </table></div>
+  <p class="muted ap-small">Fit: <b>underfit</b> = the model does not fit its own training rows better than the best model predicts unseen ground;
+    <b>overfit</b> = held-out score clearly below the best while far below its training score, or the tuning was optimistic (inner score more than 0.10 above held-out).
+    Final finalists: {{ RC.final_finalists|join(', ') or '-' }}.</p>
+</div>{% endif %}
 
 <div class="card">
   <h3>Statistical comparison ({{ res.stats.metric }})</h3>

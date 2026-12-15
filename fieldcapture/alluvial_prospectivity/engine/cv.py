@@ -45,6 +45,7 @@ def metrics(y, s_test, pct_test):
 def make_fitness(d, space, folds, parsimony, seed):
     from sklearn.metrics import average_precision_score
     cache = {}
+    f_entries = {}                         # key -> (score, standard error over the inner folds, cfg)
 
     def f(g):
         cfg = space.decode(g); key = M.cfg_key(cfg)
@@ -58,7 +59,10 @@ def make_fitness(d, space, folds, parsimony, seed):
             except Exception:                                   # a numerically failed fit scores zero
                 aps.append(0.0)
         cache[key] = float(np.mean(aps)) - parsimony * cfg['ncomp'] if aps else -1.0
+        se = float(np.std(aps, ddof=1) / np.sqrt(len(aps))) if len(aps) > 1 else 0.0
+        f_entries[key] = (cache[key], se, cfg)
         return cache[key]
+    f.entries = f_entries
     return f
 
 
@@ -75,18 +79,26 @@ def inner_score(d, cfg, rows, inner_k, seed, parsimony=0.0):
     return float(np.mean(aps)) - parsimony * cfg.get('ncomp', 0) if aps else np.nan
 
 
-def tune(d, space, opt, rows, params, seed, cancel=None):
+def tune(d, space, opt, rows, params, seed, cancel=None, init=None, budget=None):
     import time
     folds = spatial_folds(d, rows, int(params['inner_folds']), seed)
     f = make_fitness(d, space, folds, float(params['parsimony']), seed)
     mins = float(params.get('search_minutes') or 0)
-    return optimise(opt, f, space.D, int(params['budget']), seed, pop=int(params['population']), cancel=cancel,
-                    deadline=time.time() + 60 * mins if mins > 0 else None)
+    obj = optimise(opt, f, space.D, int(budget or params['budget']), seed, pop=int(params['population']), cancel=cancel,
+                   deadline=time.time() + 60 * mins if mins > 0 else None, init=init)
+    obj.entries = list(f.entries.values())
+    return obj
+
+
+def is_race(params):
+    return str(params.get('tuning') or 'joint') == 'race'
 
 
 # ------------------------------------------------------------------------------------------ candidates
 def candidate_list(params, d):
     cands = [f'opt:{o}' for o in params['optimisers']]
+    if is_race(params):                      # every algorithm tuned with the same effort (engine/race.py)
+        cands = [f'tuned:{a}' for a in params['algorithms']] + cands
     if params['baselines']:
         cands += [f'base:{a}' for a in params['algorithms']]
     if d.ev:
@@ -98,6 +110,8 @@ def candidate_list(params, d):
 def label(c):
     if c.startswith('opt:'):
         return f'{c[4:]}-tuned search'
+    if c.startswith('tuned:'):
+        return f'{c[6:]} (tuned)'
     if c.startswith('base:'):
         return f'{c[5:]} (untuned)'
     return {'WofE': 'Weights of evidence', 'AE_oneclass': 'One-class autoencoder',
@@ -105,14 +119,30 @@ def label(c):
             'ens:all': 'Ensemble: all candidates'}.get(c, c)
 
 
-def run_candidate(d, space, cand, tr, params, seed, pred_cells, cancel=None, keep_model=False):
+def run_candidate(d, space, cand, tr, params, seed, pred_cells, cancel=None, keep_model=False, warm=None):
     """Train one candidate on labelled rows `tr` and score `pred_cells`.
     Returns dict(scores, cfg, inner, hist, trace); with keep_model also the fitted model and WofE tables (the
-    explainable-AI stage re-scores perturbed cells with exactly the model that drew the map)."""
+    explainable-AI stage re-scores perturbed cells with exactly the model that drew the map).
+    warm: in the fair race, the stage-1 configurations of the finalists ({algorithm: cfg}) the evolutionary
+    optimiser starts from."""
     inner_k = int(params['inner_folds'])
     kept = {}
-    if cand.startswith(('opt:', 'base:')):
-        if cand.startswith('opt:'):
+    if cand.startswith(('opt:', 'base:', 'tuned:')):
+        if cand.startswith('tuned:'):
+            from . import race
+            cfg, info, hist, trace = race.study_algorithm(d, space, cand[6:], tr, params, seed, cancel)
+            out = dict(cfg=cfg, inner=info['chosen_inner'], hist=hist, trace=trace, evals=info['trials'],
+                       timed_out=info['timed_out'], race=info)
+        elif cand.startswith('opt:') and warm:
+            from . import race
+            sp = M.Space(d, list(warm), space.use_ae, space.use_wofe)
+            obj = tune(d, sp, cand[4:], tr, params, seed, cancel, init=[sp.encode(c) for c in warm.values()],
+                       budget=int(params.get('refine_budget') or params['budget']))
+            pick = race.one_se_pick(obj.entries)
+            cfg = pick[2] if pick else sp.decode(obj.bestg)
+            out = dict(cfg=cfg, inner=pick[0] if pick else obj.best, hist=obj.hist, trace=obj.trace, evals=obj.n,
+                       timed_out=obj.timed_out, refined_from=list(warm), within_1se=pick[3] if pick else 1)
+        elif cand.startswith('opt:'):
             obj = tune(d, space, cand[4:], tr, params, seed, cancel)
             cfg = space.decode(obj.bestg)
             out = dict(cfg=cfg, inner=obj.best, hist=obj.hist, trace=obj.trace, evals=obj.n, timed_out=obj.timed_out)
@@ -146,18 +176,19 @@ def run_candidate(d, space, cand, tr, params, seed, pred_cells, cancel=None, kee
     return dict(scores=s, cfg=None, inner=inner, hist=[], trace=[], evals=0, **(kept if keep_model else {}))
 
 
-def outer_task(d, space, cand, rep, fold, tr, te, params, seed, cancel=None, map_dir=None):
+def outer_task(d, space, cand, rep, fold, tr, te, params, seed, cancel=None, map_dir=None, warm=None):
     allc = np.arange(len(d.cells))
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        r = run_candidate(d, space, cand, tr, params, seed, allc, cancel)
+        r = run_candidate(d, space, cand, tr, params, seed, allc, cancel, warm=warm)
     pct = pct_rank(r['scores'])
     if map_dir is not None:
         np.save(map_dir / f'{cand.replace(":", "_")}_r{rep}_f{fold}.npy', pct.astype(np.float32))
     m = metrics(d.y[te], r['scores'][d.lab[te]], pct[d.lab[te]])
     tr_m = metrics(d.y[tr], r['scores'][d.lab[tr]], pct[d.lab[tr]])           # resubstitution (for the gap)
     return dict(cand=cand, rep=rep, fold=fold, cfg=r['cfg'], inner=r['inner'], hist=r['hist'], trace=r['trace'],
-                evals=r['evals'], timed_out=r.get('timed_out', False), te=te, te_score=r['scores'][d.lab[te]], te_pct=pct[d.lab[te]], metrics=m,
+                evals=r['evals'], timed_out=r.get('timed_out', False), race=r.get('race'),
+                refined_from=r.get('refined_from'), te=te, te_score=r['scores'][d.lab[te]], te_pct=pct[d.lab[te]], metrics=m,
                 train_metrics=tr_m)
 
 

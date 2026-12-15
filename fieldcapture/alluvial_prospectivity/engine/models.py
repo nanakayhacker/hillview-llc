@@ -40,6 +40,31 @@ DEFAULT_H = {
 }
 
 
+# The genes each algorithm actually reads (`make_model`): the per-algorithm tuning searches only these, so a model
+# with two real hyper-parameters (SVM: C, gamma) is not tuned in a four-dimensional space of which two are inert.
+ACTIVE_GENES = {
+    'RandomForest': (0, 1, 2, 3), 'ExtraTrees': (0, 1, 2, 3), 'GradBoost': (0, 1, 2, 3), 'XGBoost': (0, 1, 2, 3),
+    'DecisionTree': (0, 1, 2, 3), 'AdaBoost': (0, 1, 2), 'SVM': (0, 1), 'LogReg': (0, 1), 'kNN': (0, 1, 2),
+    'NaiveBayes': (0,), 'MLP': (0, 1, 3), 'DNN': (0, 1, 2, 3), 'GMDH': (0, 1, 2, 3), 'CNN': (0, 1, 2, 3),
+}
+# How each gene moves the model's capacity (+1 more flexible, -1 more regularised, 0 neutral). Used by the
+# one-standard-error rule: among configurations whose inner score is within one standard error of the best, the
+# least flexible one is kept (Breiman et al. 1984; Hastie, Tibshirani & Friedman 2009, section 7.10).
+CAPACITY = {
+    'RandomForest': (0, 1, -1, .5), 'ExtraTrees': (0, 1, -1, .5), 'GradBoost': (1, 1, 1, 0), 'XGBoost': (1, 1, 1, 0),
+    'DecisionTree': (1, -1, 0, -1), 'AdaBoost': (1, 1, 1, 0), 'SVM': (1, 1, 0, 0), 'LogReg': (1, 0, 0, 0),
+    'kNN': (-1, 0, 0, 0), 'NaiveBayes': (-1, 0, 0, 0), 'MLP': (1, -1, 0, 0), 'DNN': (1, -1, 1, 0),
+    'GMDH': (1, 1, -1, 1), 'CNN': (1, 1, 0, -1),
+}
+
+
+def capacity(cfg):
+    """A monotone index of how flexible a configuration is (higher = more capacity to overfit): the signed sum of its
+    capacity genes plus a small term for the number of inputs."""
+    w = CAPACITY.get(cfg['algo'], (0, 0, 0, 0))
+    return float(sum(s * float(h) for s, h in zip(w, cfg['h']))) + 0.01 * float(cfg.get('ncomp', 0))
+
+
 def _balanced_weights(y):
     y = np.asarray(y); p = max(y.mean(), 1e-9)
     return np.where(y == 1, .5 / p, .5 / max(1 - p, 1e-9))
@@ -161,6 +186,18 @@ class Space:
     def baseline(self, algo):
         return dict(algo=algo, h=DEFAULT_H[algo], inp='raw', ae=0, wofe=False, mask=[True] * self.d.nfeat,
                     ncomp=self.d.nfeat)
+
+    def encode(self, cfg):
+        """The genome that decodes to `cfg` (the configuration's algorithm must be on offer): lets the evolutionary
+        optimisers start from configurations tuned elsewhere (warm start)."""
+        K = len(self.algos); g = np.full(self.D, .5)
+        g[0] = (self.algos.index(cfg['algo']) + .5) / K
+        g[1:5] = np.clip(np.asarray(cfg['h'], float), 0, 1 - 1e-6)
+        g[5] = (INPUT_SETS.index(cfg.get('inp', 'raw')) + .5) / 3
+        g[6] = (int(cfg.get('ae', 0)) + .5) / max(len(self.d.Z or []), 1)
+        g[7] = .75 if cfg.get('wofe') else .25
+        g[N_HEAD:] = np.where(np.asarray(cfg['mask'], bool), .75, .25)
+        return g
 
 
 def ncomp(d, cfg):

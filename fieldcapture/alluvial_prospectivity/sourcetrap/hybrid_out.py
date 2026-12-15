@@ -13,7 +13,8 @@ outputs/vectors   hybrid_tiles.shp  square tiles (cells aggregated so the file s
                                     depth, size, samples, mean / max score, share of high classes
 outputs/tables    hybrid_cv.csv, hybrid_folds.csv, hybrid_evidence_weights.csv, hybrid_blocks.csv,
                   hybrid_block_factors.csv, hybrid_convergence.csv
-outputs/maps      st_hybrid_map.png, st_hybrid_components.png, st_hybrid_cv.png, st_hybrid_blocks.png, st_hybrid_weights.png
+outputs/maps      st_hybrid_map.png, st_hybrid_wofe.png, st_hybrid_belief.png,
+                  st_hybrid_uncertainty.png, st_hybrid_cv.png, st_hybrid_blocks.png, st_hybrid_weights.png
 """
 from __future__ import annotations
 
@@ -311,7 +312,7 @@ def _figures(M, T, maps, res, LR):
     cmap = ListedColormap([CLASS_COLOURS[k] for k in (1, 2, 3, 4, 5)])
     ax.imshow(img(cl), extent=ext, cmap=cmap, norm=BoundaryNorm([.5, 1.5, 2.5, 3.5, 4.5, 5.5], 5), interpolation='nearest')
     ax.set_xlim(ext[0], ext[1]); ax.set_ylim(ext[2], ext[3])
-    leg = [Patch(color=CLASS_COLOURS[c], label=lab) for _, c, lab in CLASSES]
+    leg = [Patch(color=CLASS_COLOURS[c], label=f'{lab} ({np.sum(cl == c) * T.cell ** 2 / 1e6:.2f} km2)') for _, c, lab in CLASSES]
     samples(ax, leg); blocks(ax, leg)
     decorate(ax, T)
     ax.legend(handles=leg, loc='upper left', bbox_to_anchor=(1.01, 1), fontsize=7.5, title='Hybrid source prospectivity',
@@ -322,24 +323,30 @@ def _figures(M, T, maps, res, LR):
     save(fig, 'st_hybrid_map.png', 'Hybrid source prospectivity in five classes by area (top 2%, 2-5%, 5-10%, 10-25%, rest), in '
                                    f'the projected coordinates of the run ({crs_name(T.grid.epsg)}). The classes rank '
                                    'ground; they are not probabilities of a deposit.')
-    # 2 components
-    fig, axs = plt.subplots(2, 2, figsize=(12, 10.4 * T.H / T.W + 1.0))
-    for a, (k, t, cm, lo, hi) in zip(axs.ravel(), [('hybrid_score', 'a  Hybrid score (percentile)', 'inferno_r', 0, 1),
-                                                   ('wofe_posterior', 'b  Weights-of-evidence posterior', 'magma_r', None, None),
-                                                   ('ebf_belief', 'c  Belief (Bel), Dempster-Shafer', 'YlOrRd', 0, None),
-                                                   ('ebf_uncertainty', 'd  Uncertainty (Unc), Dempster-Shafer', 'Greys', 0, 1)]):
-        v = np.asarray(maps[k], float)
-        if hi is None and np.isfinite(v).any():
-            hi = float(np.nanpercentile(v, 99.5))
-        if lo is None and np.isfinite(v).any():
-            lo = float(np.nanpercentile(v, .5))
-        h = a.imshow(img(v), extent=ext, cmap=cm, vmin=lo, vmax=hi, interpolation='nearest')
-        a.set_title(t, fontsize=9, loc='left'); plt.colorbar(h, ax=a, fraction=.046, pad=.02)
-        decorate(a, T)
-    fig.tight_layout()
-    save(fig, 'st_hybrid_components.png', 'The parts of the hybrid: (a) final score, (b) weights-of-evidence posterior '
-                                          '(trained on the unmixing\'s soft labels), (c) belief and (d) uncertainty from the '
-                                          'evidential belief functions (high uncertainty: the evidence says little either way).')
+    # 2 components, each a map of its own in the class style of the aggregator (mapstyle)
+    from . import mapstyle as MS
+
+    def over(ax):
+        leg = []
+        samples(ax, leg); blocks(ax, leg)
+        return leg
+
+    for k, fname, title, cols, names, good, cap in (
+            ('wofe_posterior', 'st_hybrid_wofe.png', 'Weights-of-evidence POSTERIOR of source ground\ntrained on the unmixing\'s '
+             'soft labels (probability that a cell is source ground)', MS.HOT, MS.TOP_NAMES, True,
+             'Weights-of-evidence posterior (trained on the unmixing\'s soft labels) in classes by share of the ground.'),
+            ('ebf_belief', 'st_hybrid_belief.png', 'BELIEF that the ground is source ground (Dempster-Shafer, Bel)\nevidential '
+             'belief functions on the evidence classes, combined by Dempster\'s rule', MS.HOT, MS.TOP_NAMES, True,
+             'Belief (Bel) from the evidential belief functions, in classes by share of the ground.'),
+            ('ebf_uncertainty', 'st_hybrid_uncertainty.png', 'UNCERTAINTY of the evidence (Dempster-Shafer, Unc = 1 - Bel - Dis)'
+             '\nlow: the evidence is decisive either way; high: it says little', MS.COOL,
+             ['Most certain 1%', '1-5%', '5-10%', '10-25%', 'Rest (75%)'], False,
+             'Uncertainty (Unc) from the evidential belief functions, in classes by share of the ground (dark: the '
+             'evidence is most decisive; high uncertainty: the evidence says little either way).')):
+        v = np.asarray(maps.get(k, []), float)
+        if v.size != T.H * T.W or not np.isfinite(v).any():
+            continue
+        save(MS.class_map(T, MS.area_classes(v, good), v, cols, names, title, fmt=MS.g, overlay=over), fname, cap)
     # 3 cross-validation and convergence
     fig, (a, b) = plt.subplots(1, 2, figsize=(13, 4.8), gridspec_kw=dict(width_ratios=[1.2, 1]))
     ks = [k for k in ('hybrid', 'equal', 'data', 'wofe', 'ebf', 'prior', 'idw') if k in cv] + \

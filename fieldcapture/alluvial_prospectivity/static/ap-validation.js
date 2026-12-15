@@ -1,7 +1,7 @@
 // Validation dashboard: Plotly charts drawn from the run's results.json.
 (function () {
   var root = document.getElementById('ap-val'); if (!root || !window.Plotly) return;
-  var KIND = { opt: '#1f77b4', base: '#8c8c8c', ens: '#2ca02c', knowledge: '#9467bd' };
+  var KIND = { opt: '#1f77b4', tuned: '#17becf', base: '#8c8c8c', ens: '#2ca02c', knowledge: '#9467bd' };
   var PAL = ['#a50026', '#1f77b4', '#2ca02c', '#ff7f0e', '#9467bd', '#8c564b', '#e377c2', '#17becf', '#bcbd22', '#7f7f7f'];
   var cfg = { displaylogo: false, responsive: true, modeBarButtonsToRemove: ['lasso2d', 'select2d'] };
   function lay(o) {
@@ -64,7 +64,7 @@
     Plotly.newPlot('ch-gap', [
       { type: 'scatter', mode: 'markers', x: gb.map(function (b) { return b['PR-AUC']; }), y: gb.map(function (b) { return b['train PR-AUC']; }), text: gb.map(function (b) { return b.label.replace(' (untuned)', '').replace('-tuned search', '*'); }),
         textposition: 'top center', textfont: { size: 8 }, marker: { size: 9, color: gb.map(function (b) { return KIND[b.kind] || '#999'; }) }, name: 'train vs test', hovertemplate: '%{text}: test %{x:.3f}, train %{y:.3f}<extra></extra>' },
-      { type: 'scatter', mode: 'markers', x: gb.filter(function (b) { return b.kind === 'opt'; }).map(function (b) { return b['PR-AUC']; }), y: gb.filter(function (b) { return b.kind === 'opt'; }).map(function (b) { return b.inner; }),
+      { type: 'scatter', mode: 'markers', x: gb.filter(function (b) { return b.kind === 'opt' || b.kind === 'tuned'; }).map(function (b) { return b['PR-AUC']; }), y: gb.filter(function (b) { return b.kind === 'opt' || b.kind === 'tuned'; }).map(function (b) { return b.inner; }),
         marker: { symbol: 'diamond-open', size: 11, color: '#d62728' }, name: 'inner score (tuned)' },
       { x: [0, 1], y: [0, 1], mode: 'lines', line: { dash: 'dot', color: '#aaa' }, showlegend: false, hoverinfo: 'skip' }],
       lay({ xaxis: { title: 'Out-of-fold PR-AUC', gridcolor: '#eee' }, yaxis: { title: 'Training / inner PR-AUC', gridcolor: '#eee' } }), cfg);

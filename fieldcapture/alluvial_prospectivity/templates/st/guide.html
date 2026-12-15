@@ -117,7 +117,14 @@
   <li><code>hybrid_prospectivity.tif</code> (9 bands), <code>hybrid_score.tif</code>, <code>hybrid_class.tif</code>: GeoTIFFs carrying the run's projected CRS.</li>
   <li><code>hybrid_tiles.shp</code> (+ .shx .dbf .prj .cpg): the map as square polygon tiles (cell size, or a multiple of it to stay under the tile limit).</li>
   <li><code>hybrid_blocks.shp</code>: the analysis blocks with their correlation, associative factor and interpretation.</li>
-  <li>Maps in projected coordinates (easting / northing, CRS name, north arrow, scale bar, legend) and the CSV tables of every number.</li>
+  <li>Maps in projected coordinates (easting / northing, CRS name, north arrow, scale bar, legend) and the CSV tables of every number:
+    <code>st_hybrid_map.png</code>, <code>st_hybrid_wofe.png</code>, <code>st_hybrid_belief.png</code> and <code>st_hybrid_uncertainty.png</code>.</li>
+  <li><b>One map style for every map of the module</b>: one large panel per figure, a few crisp classes (top 1%, 1-5%, 5-10%,
+    10-25% of the ground, rest in light grey; or fixed classes for probabilities, resolution and recovery), the legend on the right with
+    each class's value range and area in km&sup2;, outlines and samples on top, north arrow, scale bar, CRS and grid. Tied values are
+    never split between classes. The base run writes <code>st_map_prior.png</code>, <code>st_map_source_probability.png</code>,
+    <code>st_map_source_likelihood.png</code>, <code>st_map_placer.png</code>, <code>st_resolution_L&lt;n&gt;.png</code>,
+    <code>st_recovery_L&lt;n&gt;.png</code> and <code>st_geo_ksn.png</code> / <code>chi</code> / <code>slope_break</code> / <code>twi</code>.</li>
 </ul>
 <p class="muted ap-small">On a synthetic test with two geological settings and five planted sources (lode sources at fault-contact crossings
   in the west, fault-shale crossings in the east, rock-dependent background), the planted sources, which no model saw, were ranked
@@ -175,7 +182,7 @@
 <ul class="ap-small">
   <li><code>aggregator.tif</code> (14 bands: H, S, class, confidence ranking, confidence class, posterior, Bel, Dis, Unc, Pls, distance to
     contact, multiplicity, halo, probability), <code>agg_class.tif</code> (colour table), <code>agg_confidence_rank.tif</code> (ranking,
-    percentile 0-1) and <code>agg_probability.tif</code> (calibrated probability per cell), each a separate map.</li>
+    percentile 0-1) and <code>agg_probability.tif</code> (calibrated probability per cell), each a separate map. Figures: <code>st_agg_confidence.png</code>, <code>st_agg_probability.png</code>, <code>st_agg_belief.png</code> and <code>st_agg_uncertainty.png</code>, one map each in the style of the aggregate map (classes by share of the ground, legend with each class's area and occurrences, haloes, contacts, north arrow and scale), and <code>st_agg_probability_calibration.png</code>.</li>
   <li><code>agg_tiles.shp</code>: every tile with H, S, class, confidence ranking and its class, probability (PROB mean, PROB_MAX), posterior, Bel, Dis, Unc, Pls, contact distance,
     multiplicity, halo flag and lithology. <code>agg_zones.shp</code>: connected concordant zones ranked by confidence, with area,
     occurrences, halo share, probability (PROB_MEAN, PROB_MAX, PROB_ANY = 1 - product of (1 - p), the chance of at least one occurrence) and centre. <code>agg_haloes.shp</code>: inferred primary haloes, junctions flagged.</li>

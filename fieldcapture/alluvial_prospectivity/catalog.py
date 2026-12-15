@@ -221,6 +221,21 @@ PARAMETERS = [
          default=10.0, min=0,
          help='A search that has not used its evaluations by then keeps the best configuration found so far and the '
               'run moves on. 0 = no limit.'),
+    dict(key='tuning', group='Models', label='How the algorithms compete', type='choice', default='joint',
+         choices=['race', 'joint'],
+         help='race = fair race: every algorithm gets the same number of Optuna (TPE) tuning trials on the same inner '
+              'folds, then the evolutionary optimisers refine the best few, warm-started from their tuned settings; both '
+              'stages keep the least flexible setting within one standard error of the best. joint = one genome search '
+              'in which the algorithm is a searched gene (the evaluations an algorithm gets depend on its first results).'),
+    dict(key='race_trials', group='Models', label='Fair race: tuning trials per algorithm', type='int', default=20,
+         min=4, max=500, help='The same for every algorithm. Trials below the median after the first inner fold are '
+                              'stopped early (pruned).'),
+    dict(key='race_finalists', group='Models', label='Fair race: finalists refined by the evolutionary optimisers',
+         type='int', default=3, min=1, max=14),
+    dict(key='refine_budget', group='Models', label='Fair race: evaluations per evolutionary refinement', type='int',
+         default=30, min=6, max=2000, help='Fewer than a cold search needs: the optimisers start from tuned settings.'),
+    dict(key='race_minutes', group='Models', label='Fair race: time limit per algorithm study (minutes)', type='float',
+         default=0.0, min=0, help='The same cap for every algorithm; 0 = no cap (the trial count bounds the work).'),
     # validation
     dict(key='outer_folds', group='Validation', label='Outer spatial folds (0 = automatic)', type='int', default=0, min=0, max=10),
     dict(key='repeats', group='Validation', label='Repeats of the outer cross-validation', type='int', default=1, min=1, max=10),
@@ -267,11 +282,11 @@ PARAMETERS = [
 ]
 
 PRESETS = {
-    'Quick': dict(budget=24, population=8, repeats=1, inner_folds=2, n_autoencoders=4, xai_minutes=3, xai_samples=100,
+    'Quick': dict(budget=24, population=8, repeats=1, inner_folds=2, n_autoencoders=4, race_trials=8, refine_budget=12, xai_minutes=3, xai_samples=100,
                   help='A few minutes: checks the data and gives a first map.'),
-    'Standard': dict(budget=60, population=12, repeats=1, inner_folds=3, n_autoencoders=8,
+    'Standard': dict(budget=60, population=12, repeats=1, inner_folds=3, n_autoencoders=8, race_trials=20, refine_budget=30,
                      help='A sound model for most properties.'),
-    'Thorough': dict(budget=240, population=20, repeats=3, inner_folds=3, n_autoencoders=8,
+    'Thorough': dict(budget=240, population=20, repeats=3, inner_folds=3, n_autoencoders=8, race_trials=50, refine_budget=80,
                      help='Publication-grade: 3 repeats of the outer cross-validation (can take hours).'),
 }
 
@@ -426,7 +441,7 @@ def parameters(mode: str = ALLUVIAL) -> list[dict]:
         return PARAMETERS
     out = []
     for p in PARAMETERS:
-        out.append(p)
+        out.append(dict(p, default='race') if p['key'] == 'tuning' else p)   # hard rock: the fair race by default
         if p['key'] == 'wofe_classes':          # the hard-rock groups follow the shared terrain group
             out.extend(HR_PARAMETERS)
     return out

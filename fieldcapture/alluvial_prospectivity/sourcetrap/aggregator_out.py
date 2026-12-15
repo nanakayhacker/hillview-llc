@@ -13,7 +13,8 @@ outputs/vectors   agg_tiles.shp    square tiles: HR_PCT, ST_PCT, AGG_CLS, CLS_NA
                   agg_haloes.shp   the inferred primary haloes (concordant ground within the contact buffer)
 outputs/tables    agg_limits_search.csv, agg_folds.csv, agg_evidence.csv, agg_halo_buffers.csv, agg_lithology.csv,
                   agg_prediction_area.csv, agg_zones.csv
-outputs/maps      st_agg_map.png, st_agg_confidence.png (ranking), st_agg_probability.png, st_agg_analytics.png
+outputs/maps      st_agg_map.png, st_agg_confidence.png (ranking), st_agg_probability.png, st_agg_belief.png,
+                  st_agg_uncertainty.png (one map each, same style), st_agg_probability_calibration.png, st_agg_analytics.png
 """
 from __future__ import annotations
 
@@ -276,55 +277,76 @@ def _figures(M, T, maps, res):
     ax.legend(handles=hand, loc='upper left', bbox_to_anchor=(1.01, 1), fontsize=7.5, frameon=False)
     save(fig, 'st_agg_map.png', 'Boolean aggregator: concordant ground (hard-rock AND tracing medium-high), one-sided ground '
                                 'and the inferred primary haloes within the contact buffer, in the projected CRS of the run.')
-    # 2 confidence, belief and uncertainty
-    fig, axs = plt.subplots(1, 3, figsize=(15, max(4.2, 4.6 * aspect + .9)))
-    for a, (k, t, cm) in zip(axs, [('agg_confidence', 'a  Confidence ranking (percentile, 0-1)', 'magma_r'), ('agg_belief', 'b  Belief (Dempster)', 'YlOrRd'),
-                                   ('agg_uncertainty', 'c  Uncertainty', 'Greys')]):
-        v = np.asarray(maps[k], float)
-        if not np.isfinite(v).any():
-            a.axis('off'); a.text(.5, .5, 'not learnt (fewer than 3 occurrences)', ha='center', transform=a.transAxes, fontsize=8)
-            continue
-        im = a.imshow(img(v), extent=ext, cmap=cm, interpolation='nearest')
-        plt.colorbar(im, ax=a, shrink=.7)
+    # 2 the confidence maps, each on its own in the style of the aggregate map (mapstyle): classes by share of the
+    #   ground, legend with the range, area and occurrences of every class, haloes, contacts, occurrences, north arrow
+    from . import mapstyle as MS
+    hw = (A["halo"].get("width") or 0)
+
+    def over(ax):
         if halo.any():
-            a.contour(XX, YY, halo, levels=[.5], colors='#00a', linewidths=.6)
+            ax.contour(XX, YY, halo, levels=[.5], colors='k', linewidths=.8)
+        contacts(ax)
+        h = [Line2D([], [], color='k', lw=.8, label=f'Inferred primary halo ({hw:g} m of a contact)'),
+             Line2D([], [], color='#333333', lw=.5, label='Lithological contact')]
         if len(occ):
-            a.scatter(ox, oy, s=10, marker='*', c='gold', edgecolors='k', linewidths=.3, zorder=5)
-        decorate(a, T); a.set_title(t, fontsize=9, loc='left')
-    save(fig, 'st_agg_confidence.png', 'Confidence RANKING (percentile of the ground: 0.9 = better than 90% of the ground; '
-                                       'weights of evidence + evidential belief with the contact-proximity evidence), its '
-                                       'belief and its uncertainty; blue outline: inferred primary haloes.')
-    # 2b the calibrated probability, on its own
+            ax.scatter(ox, oy, s=16, marker='*', c='gold', edgecolors='k', linewidths=.4, zorder=5)
+            h.append(Line2D([], [], marker='*', ls='', mfc='gold', mec='k', ms=8, label=f'Known occurrence ({len(occ)})'))
+        return h
+
+    pts = (occ, 'occurrence') if len(occ) else None
+
+    def class_map(fname, cls, v, cols, names, fmt, title, caption, note=None, pre=''):
+        save(MS.class_map(T, cls, v, cols, names, title, fmt=fmt, pre=pre, points=pts, overlay=over, note=note), fname, caption)
+
+    HOT, COOL, names_top, area_classes = MS.HOT, MS.COOL, MS.TOP_NAMES, MS.area_classes
+    conf = np.asarray(maps['agg_confidence'], float)
+    if np.isfinite(conf).any():
+        class_map('st_agg_confidence.png', MS.fixed_classes(conf, [.99, .95, .90, .75]), conf, HOT, names_top, MS.f2,
+                  'Confidence RANKING of source mineralisation (percentile of the ground, 0-1)\n'
+                  + ('weights of evidence + evidential belief on the hard-rock x tracing classes and the contact-proximity '
+                     'evidence' if (A.get('probability') or {}).get('method')
+                     else 'fuzzy AND of the two percentiles (too few occurrences to learn weights)'),
+                  'Confidence RANKING: the percentile of the ground (0.95 = ranks above 95% of the area), in classes by share '
+                  'of the ground; inferred primary haloes outlined. Use it to order ground for follow-up.')
     pv = np.asarray(maps['agg_probability'], float)
     pr = A.get('probability') or {}
+    if np.isfinite(pv).any() and pr.get('method'):
+        class_map('st_agg_probability.png', area_classes(pv), pv, HOT, names_top, MS.pct,
+                  f'PROBABILITY that a cell holds a known-type occurrence (calibrated)\nlogistic calibration of the WofE '
+                  f'posterior: a = {pr["a"]:.2f}, b = {pr["b"]:.2f}; base rate {100 * pr["base_rate"]:.3g}% per '
+                  f'{1e6 * pr["cell_km2"]:g} m2 cell; highest {100 * pr["p_max"]:.2g}%',
+                  'PROBABILITY that a cell holds an occurrence like the known ones: the weights-of-evidence posterior '
+                  'calibrated on the occurrences (logistic), so the expected count equals the observed; classes by share '
+                  'of the ground, with each class\'s probability range.',
+                  note=(f'Held out: median {pr["heldout"]["median_lift"]:.1f}x the base rate' if pr.get('heldout') else None),
+                  pre='P = ')
+    for key, fname, label, good, cols, nm in (
+            ('agg_belief', 'st_agg_belief.png', 'BELIEF that the ground is source ground (Dempster-Shafer, Bel)', True, HOT,
+             names_top),
+            ('agg_uncertainty', 'st_agg_uncertainty.png', 'UNCERTAINTY of the evidence (Dempster-Shafer, Unc = 1 - Bel - Dis)',
+             False, COOL, ['Most certain 1%', '1-5%', '5-10%', '10-25%', 'Rest (75%)'])):
+        v = np.asarray(maps[key], float)
+        if not np.isfinite(v).any():
+            continue
+        class_map(fname, area_classes(v, good), v, cols, nm, MS.f2,
+                  label + '\nevidential belief functions on the hard-rock x tracing classes and the contact-proximity evidence, '
+                  'combined by Dempster\'s rule',
+                  label.split(' (')[0].capitalize() + ' in classes by share of the ground'
+                  + ('' if good else ' (dark: the evidence is most decisive)') + '; inferred primary haloes outlined.')
+    # 2b the probability calibration, as a chart of its own
     if np.isfinite(pv).any() and pr.get('reliability'):
-        from matplotlib.colors import LogNorm
-        fig, axs = plt.subplots(1, 2, figsize=(14, max(4.6, 6.0 * aspect + .9)), gridspec_kw=dict(width_ratios=[1.5, 1]))
-        a = axs[0]
-        lo = max(float(np.nanmin(pv[pv > 0])) if (pv > 0).any() else 1e-6, 1e-7)
-        im = a.imshow(img(np.where(pv > 0, pv, np.nan)), extent=ext, cmap='viridis', interpolation='nearest',
-                      norm=LogNorm(vmin=lo, vmax=max(float(np.nanmax(pv)), lo * 10)))
-        cb = plt.colorbar(im, ax=a, shrink=.75); cb.set_label('P(cell holds an occurrence), log scale', fontsize=8)
-        if halo.any():
-            a.contour(XX, YY, halo, levels=[.5], colors='w', linewidths=.6)
-        if len(occ):
-            a.scatter(ox, oy, s=12, marker='*', c='gold', edgecolors='k', linewidths=.3, zorder=5)
-        decorate(a, T)
-        a.set_title(f'a  Probability (calibrated; base rate {pr["base_rate"]:.1e}, cell {1e6 * pr["cell_km2"]:g} m2)',
-                    fontsize=9, loc='left')
-        b = axs[1]; rel = pr['reliability']
+        fig, b = plt.subplots(figsize=(8, 4.6)); rel = pr['reliability']
         xs = np.arange(len(rel))
         b.bar(xs - .2, [r['expected'] for r in rel], .4, color='#41ae76', label='expected (sum of P)')
         b.bar(xs + .2, [r['observed'] for r in rel], .4, color='#253494', label='observed occurrence cells')
         b.set_xticks(xs); b.set_xticklabels([r['band'] for r in rel], fontsize=8)
         b.set_xlabel('ground ranked by probability (share of the area)'); b.set_ylabel('occurrence cells')
         h_ = pr.get('heldout') or {}
-        b.set_title('b  Calibration (in-sample)' + (f'; held out: median {h_["median_lift"]:.1f}x the base rate' if h_ else ''),
+        b.set_title('Probability calibration (in-sample)' + (f'; held out: median {h_["median_lift"]:.1f}x the base rate' if h_ else ''),
                     fontsize=9, loc='left')
         b.legend(fontsize=8, frameon=False)
-        save(fig, 'st_agg_probability.png', 'PROBABILITY that a cell holds an occurrence: the weights-of-evidence posterior '
-                                            'calibrated on the known occurrences (logistic), so expected and observed counts '
-                                            'agree; (b) expected against observed occurrence cells per band of the area.')
+        save(fig, 'st_agg_probability_calibration.png', 'Expected (sum of the calibrated probability) against observed '
+                                                        'occurrence cells per band of the ground ranked by probability.')
     # 3 analytics: limit search, P-A, C-A, halo buffers
     fig, axs = plt.subplots(2, 2, figsize=(12, 9.5))
     a = axs[0, 0]

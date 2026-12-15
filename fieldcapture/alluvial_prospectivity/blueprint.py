@@ -836,11 +836,16 @@ _FILE_DOC = {
     'placer_consistency.csv': 'Placer potential against the concentrate / placer-grade values (a consistency check, not independent)',
     'source_pathway_trap.json': 'The whole run result in one file',
     'source_pathway_trap_report.pdf': 'Run report (PDF)', 'source_pathway_trap_report.docx': 'Run report (Word)',
-    'st_maps.png': 'Prior, source probability, source likelihood with zones, placer potential with paths',
+    'st_map_prior.png': 'Plausibility prior map: classes by share of the ground, with source zones and samples (projected CRS)',
+    'st_map_source_probability.png': 'Map of the probability that the source unit is above the threshold, in fixed probability classes',
+    'st_map_source_likelihood.png': 'Source likelihood map: classes by share of the ground, with the source zones outlined',
+    'st_map_placer.png': 'Placer potential map: classes by share of the valley floor, with the source-to-trap flow paths',
     'st_cv.png': 'Held-out predictions and model variants against inverse-distance and median baselines',
     'st_hawkes.png': 'Conformity with the Hawkes (1976) productivity increments',
-    'st_resolution.png': 'Model resolution and point-spread recovery tests',
-    'st_geomorphology.png': 'ksn, chi, slope breaks and wetness of the pathway',
+    'st_geo_ksn.png': 'Channel steepness (ksn) map in classes by share of the channel cells',
+    'st_geo_chi.png': 'Chi map in classes by share of the channel cells',
+    'st_geo_slope_break.png': 'Slope-break map (positive: the gradient falls, a trap) in classes by share of the channel cells',
+    'st_geo_twi.png': 'Topographic wetness index map in classes by share of the ground',
     'hybrid_prospectivity.tif': 'Hybrid model, 9 bands with the run CRS: score (percentile), class 1-5, WofE posterior, Bel, Dis, Unc, Pls, unmixing soft label, block id',
     'hybrid_score.tif': 'Hybrid source prospectivity score (percentile 0-1) with the run CRS',
     'hybrid_class.tif': 'Hybrid classes by area: 5 top 2%, 4 top 2-5%, 3 top 5-10%, 2 top 10-25%, 1 rest (colour table, run CRS)',
@@ -862,8 +867,11 @@ _FILE_DOC = {
     'agg_lithology.csv': 'Per lithology: area, occurrences, concordant share, mean confidence, halo area',
     'agg_prediction_area.csv': 'Prediction-area curve of the aggregator confidence',
     'st_agg_map.png': 'Aggregator classes and inferred haloes in projected coordinates',
-    'st_agg_confidence.png': 'Aggregator confidence ranking, belief and uncertainty maps',
-    'st_agg_probability.png': 'Calibrated probability map and its reliability chart (expected against observed per area band)',
+    'st_agg_confidence.png': 'Confidence ranking map: classes by share of the ground with their area and occurrences (projected CRS)',
+    'st_agg_probability.png': 'Calibrated probability map: classes by share of the ground with their probability range',
+    'st_agg_belief.png': 'Evidential belief (Bel) map in classes by share of the ground',
+    'st_agg_uncertainty.png': 'Evidential uncertainty (Unc) map in classes by share of the ground (dark: most decisive evidence)',
+    'st_agg_probability_calibration.png': 'Probability reliability chart: expected against observed occurrences per area band',
     'st_agg_analytics.png': 'Aggregator analytics: limit search, prediction-area, concentration-area fractal, lithology',
     'hybrid_cv.csv': 'Every method scored on the same spatial-block folds (objective, Spearman, rank-biserial, per fold)',
     'hybrid_folds.csv': 'Outer folds: optimiser chosen, block count, inner and outer scores',
@@ -872,7 +880,9 @@ _FILE_DOC = {
     'hybrid_block_factors.csv': 'Per-block correlations, partial correlations, eigenvalues and loadings, drop-one tests',
     'hybrid_convergence.csv': 'Best cross-validated score against evaluations for every optimiser (final model)',
     'st_hybrid_map.png': 'Hybrid prospectivity classes in projected coordinates (CRS, north arrow, scale bar, legend)',
-    'st_hybrid_components.png': 'Hybrid score, WofE posterior, belief and uncertainty maps (projected coordinates)',
+    'st_hybrid_wofe.png': 'Weights-of-evidence posterior map of the hybrid, in classes by share of the ground',
+    'st_hybrid_belief.png': 'Belief (Bel) map of the hybrid, in classes by share of the ground',
+    'st_hybrid_uncertainty.png': 'Uncertainty (Unc) map of the hybrid, in classes by share of the ground (dark: most decisive evidence)',
     'st_hybrid_cv.png': 'Cross-validated comparison of methods and optimiser convergence',
     'st_hybrid_blocks.png': 'Held-out correlation per block and eigenvalues of the factor analysis',
     'st_hybrid_weights.png': 'Weights of evidence of every evidence class',
@@ -890,6 +900,10 @@ def _st_doc(name):
                       ('source_units_', 'Source units (sub-catchments or soil blocks) of one sample layer with their unmixed values')):
         if name.startswith(pre):
             return text
+    if name.startswith('st_resolution_L'):
+        return 'Model resolution map of one sample layer, in fixed classes (white: no sample sees the unit)'
+    if name.startswith('st_recovery_L'):
+        return 'Point-spread recovery map of one sample layer: recovered in its unit, in a neighbour, or missed'
     if name.endswith('_unmixing.tif'):
         return 'Unmixing of one sample layer: source concentration, P(above threshold), 95th percentile, resolution, recovery'
     return None

@@ -126,6 +126,57 @@ def sentinel_test(layers, params, epsg, pdir, work, alt_fill=-77777.0, log=print
     return res
 
 
+def _expected_fits(c, params, ik):
+    """Model fits a candidate is expected to make (for the progress estimate)."""
+    if c.startswith('opt:'):
+        return (int(params.get('refine_budget') or params['budget']) if CV.is_race(params) else int(params['budget'])) * ik + 1
+    if c.startswith('tuned:'):
+        return int(params.get('race_trials') or 20) * ik + 1
+    return ik + 1 if c.startswith('base:') else 0
+
+
+def _finalists(entries, params):
+    """entries: [(algo, race info, cfg)] of one fold (or the final models): {algo: tuned cfg} of the finalists."""
+    from . import race
+    infos = {a: i for a, i, _ in entries}
+    keep = race.finalists(infos, int(params.get('race_finalists') or 3))
+    cfgs = {a: c for a, _, c in entries}
+    return {a: cfgs[a] for a in keep if cfgs.get(a)}
+
+
+def _finalists_by_fold(res, params):
+    by = {}
+    for x in res:
+        if x['cand'].startswith('tuned:') and x.get('race') and x.get('cfg'):
+            by.setdefault((x['rep'], x['fold']), []).append((x['cand'][6:], x['race'], x['cfg']))
+    return {k: _finalists(v, params) for k, v in by.items()}
+
+
+def fit_diagnosis(row, best_outer, base_rate):
+    """Under- / over-fitting flags of a leaderboard row from its training (resubstitution), inner-tuning and outer
+    (held-out) PR-AUC. Rules, in order:
+      underfit  the model does not fit its own training rows better than the best model predicts unseen ground
+                (train PR-AUC < best outer PR-AUC), or it barely beats chance on its training rows
+      overfit   the held-out score is clearly below the best (more than its own fold standard deviation) while the
+                training score is far above the held-out score (gap > 0.25), or the tuning was optimistic: the inner
+                score exceeds the held-out score by more than 0.10 (selection to noise in the inner folds)
+      sound     otherwise."""
+    tr, te, sd = row.get('train PR-AUC', np.nan), row.get('PR-AUC', np.nan), row.get('PR-AUC sd', np.nan)
+    inner = row.get('inner', np.nan)
+    if not np.isfinite(te):
+        return dict(fit='n/a', why='')
+    opt = inner - te if np.isfinite(inner) else np.nan
+    if np.isfinite(tr) and (tr < best_outer - 1e-9 or tr < base_rate + 0.25 * (1 - base_rate)):
+        return dict(fit='underfit', why=f'training PR-AUC {tr:.2f} is below the best held-out {best_outer:.2f}'
+                    if tr < best_outer else f'training PR-AUC {tr:.2f} is close to chance ({base_rate:.2f})', optimism=opt)
+    below = best_outer - te > (sd if np.isfinite(sd) else 0)
+    if np.isfinite(tr) and below and tr - te > 0.25:
+        return dict(fit='overfit', why=f'training {tr:.2f} vs held-out {te:.2f}', optimism=opt)
+    if np.isfinite(opt) and opt > 0.10:
+        return dict(fit='overfit', why=f'tuning optimism: inner {inner:.2f} vs held-out {te:.2f}', optimism=opt)
+    return dict(fit='sound', why='', optimism=opt)
+
+
 def _class_edges(params):
     from .. import catalog
     vh, h, m = (catalog.parse_number_list(params['class_shares']) + [5, 10, 15])[:3]
@@ -185,36 +236,60 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
     folds = {r: DATA.spatial_folds(d, rows, d.outer_k, seed + 1000 * (r + 1)) for r in range(int(params['repeats']))}
     map_dir = work / 'cv_maps'; map_dir.mkdir(exist_ok=True)
     tasks = [(c, r, f, tr, te) for r in folds for f, (tr, te) in enumerate(folds[r]) for c in cands]
-    tasks.sort(key=lambda t: (not t[0].startswith('opt:'), t[0] != 'opt:CNN'))
+    tasks.sort(key=lambda t: (not t[0].startswith(('opt:', 'tuned:')), t[0] not in ('opt:CNN', 'tuned:CNN')))
+    race_mode = CV.is_race(params)
     log(f'{len(cands)} candidates x {sum(len(v) for v in folds.values())} outer folds = {len(tasks)} outer tasks '
         f'on {workers} worker(s).')
-    if float(params.get('search_minutes') or 0) > 0:
+    if race_mode:
+        log(f'Fair race: each of {len(params["algorithms"])} algorithms gets {int(params["race_trials"])} tuning trials '
+            f'(TPE with median pruning, the same inner folds' + (f', at most {float(params["race_minutes"]):g} min each'
+            if float(params.get('race_minutes') or 0) > 0 else '') + f'); then the evolutionary optimisers refine the '
+            f'{int(params["race_finalists"])} best of each fold for {int(params["refine_budget"])} evaluations, '
+            f'warm-started from their tuned configurations. Both stages keep the least flexible configuration within one '
+            f'standard error of the best.')
+    elif float(params.get('search_minutes') or 0) > 0:
         log(f'Each optimiser search stops after {float(params["search_minutes"]):g} min or {int(params["budget"])} '
             f'evaluations, whichever comes first.')
     res, errors = [], []
     ik = int(params['inner_folds'])
-    expected = sum(int(params['budget']) * ik + 1 if c.startswith('opt:') else (ik + 1 if c.startswith('base:') else 0)
-                   for c, *_ in tasks)
+    expected = sum(_expected_fits(c, params, ik) for c, *_ in tasks)
+    phases = ([[t for t in tasks if not t[0].startswith('opt:')], [t for t in tasks if t[0].startswith('opt:')]]
+              if race_mode else [tasks])
+    warm_by_fold = {}
     with ThreadPoolExecutor(workers) as ex, Heartbeat(R, log, 'cross-validation', len(tasks), expected) as hb:
-        futs = {ex.submit(CV.outer_task, d, space, c, r, f, tr, te, params, seed + 100 * r + f, R.cancelled, map_dir):
-                (c, r, f) for c, r, f, tr, te in tasks}
-        for i, fu in enumerate(as_completed(futs)):
-            hb.done = i + 1
-            c, r, f = futs[fu]
-            try:
-                x = fu.result(); res.append(x)
-                m = x['metrics']
-                log(f'  [{i + 1}/{len(tasks)}] {CV.label(c)} repeat {r + 1} fold {f + 1}: PR-AUC {m["PR-AUC"]:.3f}, '
-                    f'ROC-AUC {m["ROC-AUC"]:.3f}' + (f' ({x["cfg"]["algo"]})' if x['cfg'] else '')
-                    + (f', search stopped by the time limit after {x["evals"]} evaluations' if x.get('timed_out') else ''))
-            except Cancelled:
-                pass
-            except Exception as e:                                   # one failed candidate never stops the run
-                errors.append(dict(cand=c, repeat=r, fold=f, error=f'{type(e).__name__}: {e}'))
-                log(f'  {CV.label(c)} repeat {r + 1} fold {f + 1} failed: {e}')
-            R.emit(hb.frac(), f'Outer task {i + 1} of {len(tasks)}')
+        n_done = 0
+        for ph, ptasks in enumerate(phases):
+            if race_mode and ph == 1:
+                warm_by_fold = _finalists_by_fold(res, params)
+                for (r, f), w in sorted(warm_by_fold.items()):
+                    log(f'  Finalists repeat {r + 1} fold {f + 1}: ' + ', '.join(w))
+            futs = {ex.submit(CV.outer_task, d, space, c, r, f, tr, te, params, seed + 100 * r + f, R.cancelled, map_dir,
+                              warm_by_fold.get((r, f))): (c, r, f) for c, r, f, tr, te in ptasks}
+            for fu in as_completed(futs):
+                n_done += 1; hb.done = n_done
+                c, r, f = futs[fu]
+                try:
+                    x = fu.result(); res.append(x)
+                    m = x['metrics']
+                    extra = ''
+                    if x.get('race'):
+                        q = x['race']
+                        extra = (f', {q["trials"]} trials ({q["pruned"]} pruned) in {q["seconds"]:g} s'
+                                 + (', stopped by the time limit' if q['timed_out'] else ''))
+                    log(f'  [{n_done}/{len(tasks)}] {CV.label(c)} repeat {r + 1} fold {f + 1}: PR-AUC {m["PR-AUC"]:.3f}, '
+                        f'ROC-AUC {m["ROC-AUC"]:.3f}' + (f' ({x["cfg"]["algo"]})' if x['cfg'] else '') + extra
+                        + (f', search stopped by the time limit after {x["evals"]} evaluations'
+                           if x.get('timed_out') and not x.get('race') else ''))
+                except Cancelled:
+                    pass
+                except Exception as e:                                   # one failed candidate never stops the run
+                    errors.append(dict(cand=c, repeat=r, fold=f, error=f'{type(e).__name__}: {e}'))
+                    log(f'  {CV.label(c)} repeat {r + 1} fold {f + 1} failed: {e}')
+                R.emit(hb.frac(), f'Outer task {n_done} of {len(tasks)}')
+                if R.cancelled():
+                    for g in futs: g.cancel()
             if R.cancelled():
-                for g in futs: g.cancel()
+                break
     R.check()
 
     # ------------------------------------------------------------------ 6 ensembles and selection
@@ -227,7 +302,7 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
         byfold.setdefault((x['rep'], x['fold']), {})[x['cand']] = x
     ens_members = {}
     if params['ensembles']:
-        tuned = [c for c in cands if c.startswith('opt:')]
+        tuned = [c for c in cands if c.startswith(('opt:', 'tuned:'))]
         defs = {'ens:all_tuned': lambda fx: [c for c in tuned if c in fx],
                 'ens:top3_inner': lambda fx: [c for c, _ in sorted(((c, v['inner']) for c, v in fx.items()
                                                                      if np.isfinite(v['inner'] if v['inner'] is not None else np.nan)),
@@ -270,11 +345,16 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
                               np.nan_to_num(r['mean_components'], nan=0)))
     for i, r_ in enumerate(board):
         r_['rank'] = i + 1
+    best_outer = float(np.nanmax([r_['PR-AUC'] for r_ in board]))
+    for r_ in board:                                   # under- / over-fitting flags (see fit_diagnosis)
+        q = fit_diagnosis(r_, best_outer, float(np.mean(d.y)))
+        r_['fit'] = q['fit']; r_['fit_why'] = q.get('why', '')
+        r_['optimism'] = q.get('optimism', np.nan)
     winner = board[0]['cand']
     stats = CV.compare(table, [r_['cand'] for r_ in board], metric, winner)
     stats_pr = CV.compare(table, [r_['cand'] for r_ in board], 'PR-AUC', winner) if metric != 'PR-AUC' else stats
     log(f'Winner by {metric}: {CV.label(winner)} ({board[0][metric]:.3f}).')
-    best_single = next(r_['cand'] for r_ in board if r_['cand'].startswith(('opt:', 'base:')))
+    best_single = next(r_['cand'] for r_ in board if r_['cand'].startswith(('opt:', 'base:', 'tuned:')))
 
     # ------------------------------------------------------------------ 7 final models on all labelled data
     R.start('final')
@@ -283,28 +363,38 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
     final_params = dict(params, inner_folds=min(5, int(params['inner_folds']) + 1))
     allc = np.arange(len(d.cells))
     fik = int(final_params['inner_folds'])
-    expected = sum(int(params['budget']) * fik + 1 if c.startswith('opt:') else (fik + 1 if c.startswith('base:') else 0)
-                   for c in need)
+    expected = sum(_expected_fits(c, params, fik) for c in need)
+    fphases = ([[c for c in need if not c.startswith('opt:')], [c for c in need if c.startswith('opt:')]]
+               if race_mode else [need])
+    final_warm = None
     with ThreadPoolExecutor(workers) as ex, Heartbeat(R, log, 'final models', len(need), expected) as hb:
-        futs = {ex.submit(CV.run_candidate, d, space, c, rows, final_params, seed + 7, allc, R.cancelled,
-                          bool(params.get('xai', True))): c for c in need}
-        for i, fu in enumerate(as_completed(futs)):
-            c = futs[fu]; hb.done = i + 1
-            try:
-                x = fu.result(); x['pct'] = CV.pct_rank(x['scores']).astype(np.float32); final[c] = x
-                log(f'  Final {CV.label(c)}' + (f': {x["cfg"]["algo"]}, {x["cfg"]["ncomp"]} inputs, inner {x["inner"]:.3f}'
-                                                 if x['cfg'] else ''))
-            except Cancelled:
-                pass
-            except Exception as e:
-                final_err.append(dict(cand=c, error=f'{type(e).__name__}: {e}')); log(f'  Final {c} failed: {e}')
-            R.emit(hb.frac())
+        n_done = 0
+        for ph, pc in enumerate(fphases):
+            if race_mode and ph == 1:
+                final_warm = _finalists([(c[6:], v['race'], v['cfg']) for c, v in final.items()
+                                         if c.startswith('tuned:') and v.get('race')], params)
+                log('  Final finalists for the evolutionary refinement: ' + ', '.join(final_warm or ['none']))
+            futs = {ex.submit(CV.run_candidate, d, space, c, rows, final_params, seed + 7, allc, R.cancelled,
+                              bool(params.get('xai', True)), final_warm): c for c in pc}
+            for fu in as_completed(futs):
+                c = futs[fu]; n_done += 1; hb.done = n_done
+                try:
+                    x = fu.result(); x['pct'] = CV.pct_rank(x['scores']).astype(np.float32); final[c] = x
+                    log(f'  Final {CV.label(c)}' + (f': {x["cfg"]["algo"]}, {x["cfg"]["ncomp"]} inputs, inner {x["inner"]:.3f}'
+                                                     if x['cfg'] else ''))
+                except Cancelled:
+                    pass
+                except Exception as e:
+                    final_err.append(dict(cand=c, error=f'{type(e).__name__}: {e}')); log(f'  Final {c} failed: {e}')
+                R.emit(hb.frac())
+            if R.cancelled():
+                break
     R.check()
     for key in ('ens:all_tuned', 'ens:top3_inner', 'ens:all'):
         if key not in table:
             continue
         if key == 'ens:all_tuned':
-            mem = [c for c in final if c.startswith('opt:')]
+            mem = [c for c in final if c.startswith(('opt:', 'tuned:'))]
         elif key == 'ens:top3_inner':
             mem = [c for c, _ in sorted(((c, v['inner']) for c, v in final.items() if v['inner'] is not None
                                          and np.isfinite(v['inner'])), key=lambda t: -t[1])[:3]]
@@ -393,6 +483,34 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
                                    runs=[h[::max(1, len(h) // 60)] for h in v])
                            for k, v in conv.items()}
     diag['final_convergence'] = {k[4:]: v['hist'] for k, v in final.items() if k.startswith('opt:')}
+    if race_mode:                                         # the fair race, per algorithm over the outer folds
+        brow = {r_['cand']: r_ for r_ in board}
+        fin_count = {}
+        for w in warm_by_fold.values():
+            for a_ in w:
+                fin_count[a_] = fin_count.get(a_, 0) + 1
+        rr = []
+        for a_ in params['algorithms']:
+            qs = [x['race'] for x in res if x['cand'] == f'tuned:{a_}' and x.get('race')]
+            if not qs:
+                continue
+            b_ = brow.get(f'tuned:{a_}', {})
+            rr.append(dict(algo=a_, folds=len(qs), trials=float(np.mean([q['trials'] for q in qs])),
+                           pruned=float(np.mean([q['pruned'] for q in qs])),
+                           seconds=float(np.mean([q['seconds'] for q in qs])),
+                           timed_out=int(sum(q['timed_out'] for q in qs)),
+                           inner=float(np.nanmean([q['chosen_inner'] for q in qs])),
+                           best_inner=float(np.nanmean([q['best_inner'] for q in qs])),
+                           within_1se=float(np.mean([q['within_1se'] for q in qs])),
+                           outer=b_.get('PR-AUC', np.nan), outer_sd=b_.get('PR-AUC sd', np.nan),
+                           roc=b_.get('ROC-AUC', np.nan), rank=b_.get('rank'), fit=b_.get('fit'), fit_why=b_.get('fit_why'),
+                           finalist_folds=fin_count.get(a_, 0)))
+        rr.sort(key=lambda t: -np.nan_to_num(t['outer'], nan=-9))
+        diag['race'] = dict(rows=rr, sampler=next((x['race']['sampler'] for x in res if x.get('race')), ''),
+                            trials=int(params['race_trials']), finalists=int(params['race_finalists']),
+                            refine_budget=int(params['refine_budget']),
+                            finalists_by_fold={f'{r + 1}-{f + 1}': list(w) for (r, f), w in sorted(warm_by_fold.items())},
+                            final_finalists=list(final_warm or []))
     diag['sentinel'] = sent
     if cz is not None and cz_state is not None:                    # where the final prediction sits against the zone
         zone = cz_state['cls'] == 0; hi = cls >= 3; pz = zone[d.lab[d.y == 1]]

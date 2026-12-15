@@ -244,7 +244,7 @@ class Member:
     def __init__(self, d, cand, fin):
         self.d, self.cand = d, cand
         self.cfg, self.model, self.tabs = fin.get('cfg'), fin.get('model'), fin.get('tabs')
-        self.kind = 'ml' if cand.startswith(('opt:', 'base:')) else cand
+        self.kind = 'ml' if cand.startswith(('opt:', 'base:', 'tuned:')) else cand
         if self.kind not in ('ml', 'WofE', 'AE_oneclass'):
             raise ValueError(f'{cand}: no explainable predictor')
         if (self.tabs if self.kind == 'WofE' else self.model) is None:

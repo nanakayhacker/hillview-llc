@@ -54,8 +54,17 @@ class Objective:
 
 
 # ------------------------------------------------------------------------------------------ DE
-def run_de(obj, D, rng, pop=12):
-    P = rng.random((pop, D)); fit = np.array([obj(p) for p in P])
+def _start(rng, pop, D, init):
+    """Initial population: the warm-start genomes first (at most pop - 2, so the search still explores), the rest random."""
+    P = rng.random((pop, D))
+    if init is not None and len(init):
+        k = min(len(init), max(1, pop - 2))
+        P[:k] = np.clip(np.asarray(init, float)[:k], 0, 1)
+    return P
+
+
+def run_de(obj, D, rng, pop=12, init=None):
+    P = _start(rng, pop, D, init); fit = np.array([obj(p) for p in P])
     while True:
         for i in range(pop):
             a, b, c = P[rng.choice([j for j in range(pop) if j != i], 3, replace=False)]
@@ -69,8 +78,8 @@ def run_de(obj, D, rng, pop=12):
 
 
 # ------------------------------------------------------------------------------------------ PSO
-def run_pso(obj, D, rng, pop=12, w=.7, c1=1.5, c2=1.5, vmax=.25):
-    X = rng.random((pop, D)); V = rng.uniform(-vmax, vmax, (pop, D))
+def run_pso(obj, D, rng, pop=12, w=.7, c1=1.5, c2=1.5, vmax=.25, init=None):
+    X = _start(rng, pop, D, init); V = rng.uniform(-vmax, vmax, (pop, D))
     pb = X.copy(); pf = np.array([obj(x) for x in X]); gi = int(np.argmax(pf))
     while True:
         r1, r2 = rng.random((pop, D)), rng.random((pop, D))
@@ -87,8 +96,8 @@ def run_pso(obj, D, rng, pop=12, w=.7, c1=1.5, c2=1.5, vmax=.25):
 
 
 # ------------------------------------------------------------------------------------------ GA
-def run_ga(obj, D, rng, pop=12, elite=2, pc=.7):
-    P = rng.random((pop, D)); fit = np.array([obj(p) for p in P])
+def run_ga(obj, D, rng, pop=12, elite=2, pc=.7, init=None):
+    P = _start(rng, pop, D, init); fit = np.array([obj(p) for p in P])
 
     def tour():
         c = rng.choice(pop, 3, replace=False); return P[c[np.argmax(fit[c])]]
@@ -110,10 +119,13 @@ def run_ga(obj, D, rng, pop=12, elite=2, pc=.7):
 
 
 # ------------------------------------------------------------------------------------------ Wildcatting
-def run_wildcat(obj, D, rng, pop=12, n_active=4, n_new=2, max_fails=5):
+def run_wildcat(obj, D, rng, pop=12, n_active=4, n_new=2, max_fails=5, init=None):
     n_initial = max(4, pop - 2)
     pros = []
-    for _ in range(n_initial):
+    seeds = list(np.clip(np.asarray(init, float), 0, 1)[:max(1, n_initial - 2)]) if init is not None and len(init) else []
+    for g in seeds:                                          # warm start: tuned configurations are the first wells
+        pros.append([g.copy(), obj(g), .15, 0])
+    for _ in range(n_initial - len(seeds)):
         g = rng.random(D); pros.append([g, obj(g), .25, 0])
     while True:
         pros.sort(key=lambda p: -p[1])
@@ -131,7 +143,7 @@ def run_wildcat(obj, D, rng, pop=12, n_active=4, n_new=2, max_fails=5):
 
 
 # ------------------------------------------------------------------------------------------ Dog mating
-def run_dogmating(obj, D, rng, pop=12, max_age=6, litter=(1, 3)):
+def run_dogmating(obj, D, rng, pop=12, max_age=6, litter=(1, 3), init=None):
     """Dog-mating optimisation (DMO): a kennel-breeding metaheuristic.
 
     Kennel     `pop` dogs, each a genome with a fitness, a sex and an age; half male, half female.
@@ -152,7 +164,7 @@ def run_dogmating(obj, D, rng, pop=12, max_age=6, litter=(1, 3)):
     """
     n_m = pop // 2; n_f = pop - n_m
     sex = np.r_[np.zeros(n_m, int), np.ones(n_f, int)]          # 0 male, 1 female
-    G = rng.random((pop, D)); fit = np.array([obj(g) for g in G]); age = np.zeros(pop, int)
+    G = _start(rng, pop, D, init); fit = np.array([obj(g) for g in G]); age = np.zeros(pop, int)
     season, total_seasons = 0, 1
     thr = .08 * np.sqrt(D)                                     # relatedness threshold (genome distance)
     while True:
@@ -210,11 +222,11 @@ def run_dogmating(obj, D, rng, pop=12, max_age=6, litter=(1, 3)):
 OPTIMISERS = {'DE': run_de, 'PSO': run_pso, 'GA': run_ga, 'Wildcat': run_wildcat, 'DogMating': run_dogmating}
 
 
-def optimise(name, f, D, budget, seed, pop=12, cancel=None, deadline=None):
+def optimise(name, f, D, budget, seed, pop=12, cancel=None, deadline=None, init=None):
     obj = Objective(f, budget, cancel, deadline)
     rng = np.random.default_rng(seed)
     try:
-        OPTIMISERS[name](obj, D, rng, pop=pop)
+        OPTIMISERS[name](obj, D, rng, pop=pop, init=init)
     except Budget:
         pass
     return obj

@@ -6,7 +6,9 @@ outputs/rasters   source_tracing.tif (source likelihood, source probability, pla
 outputs/vectors   source_pathway_trap.gpkg (every layer) and one shapefile each: source units, source zones,
                   source-to-trap paths, follow-up sites, samples (with fitted and held-out values)
 outputs/tables    samples, units, model variants, smoothing curves, zones, paths, follow-up, validation (CSV)
-outputs/maps      st_maps.png, st_cv.png, st_hawkes.png, st_resolution.png, st_geomorphology.png
+outputs/maps      st_map_prior.png, st_map_source_probability.png, st_map_source_likelihood.png, st_map_placer.png,
+                  st_cv.png, st_hawkes.png, st_resolution_L<n>.png, st_recovery_L<n>.png, st_geo_ksn.png,
+                  st_geo_chi.png, st_geo_slope_break.png, st_geo_twi.png (one map per figure: mapstyle.py)
 outputs/report    source_pathway_trap_report.pdf / .docx
 """
 from __future__ import annotations
@@ -262,36 +264,60 @@ def figures(M, T, LR, maps, res, vec):
     import matplotlib.pyplot as plt
     figs = {}
     ext = [T.grid.x0, T.grid.x0 + T.W * T.cell, T.grid.y1 - T.H * T.cell, T.grid.y1]
-    img = lambda a: np.ma.masked_invalid(np.asarray(a, float).reshape(T.H, T.W))
 
     def save(fig, name, caption):
         fig.savefig(M / name, dpi=150, bbox_inches='tight'); plt.close(fig); figs[name] = caption
 
-    def overlay(ax):
-        for i, R in enumerate(LR):
-            S = R['S']; c = S['cell']
-            ax.scatter(T.grid.x0 + (c % T.W + .5) * T.cell, T.grid.y1 - (c // T.W + .5) * T.cell, s=8,
-                       c='k' if S['spec']['transport'] == 'drainage' else '#636363', marker='o' if i == 0 else '^', lw=0)
-        z = maps['zones'].reshape(T.H, T.W)
-        if (z > 0).any():
-            ax.contour((z > 0).astype(float), levels=[.5], colors='#e31a1c', linewidths=1.2, extent=ext, origin='upper')
-        ax.set_xticks([]); ax.set_yticks([])
+    # 1 maps: one map per figure in the class style of the aggregator (mapstyle)
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+    from . import mapstyle as MS
 
-    # 1 maps
-    fig, ax = plt.subplots(2, 2, figsize=(11, 10))
-    for a, (k, t, cm) in zip(ax.ravel(), [('prior', 'a  Geological plausibility prior (percentile)', 'YlOrBr'),
-                                          ('source_probability', 'b  P(source unit above threshold) from the samples', 'magma_r'),
-                                          ('source_likelihood', 'c  Source likelihood (b x a) and source zones (red)', 'inferno_r'),
-                                          ('placer_potential', 'd  Placer potential (routed supply x trap) and paths', 'viridis')]):
-        h = a.imshow(img(maps[k]), extent=ext, cmap=cm, vmin=0, vmax=1, interpolation='nearest')
-        a.set_title(t, fontsize=9, loc='left'); overlay(a); plt.colorbar(h, ax=a, fraction=.046)
-    if 'source_to_trap_paths' in vec:
-        for g in vec['source_to_trap_paths'].geometry:
-            x, y = g.xy; ax[1, 1].plot(x, y, color='#e31a1c', lw=1)
-    save(fig, 'st_maps.png', 'Source, pathway and trap maps: (a) hard-rock plausibility prior, (b) probability that the '
-                             'source unit holding each cell is above the anomalous threshold (bootstrap of the unmixing), '
-                             '(c) source likelihood and source zones, (d) placer potential with the flow paths from each '
-                             'source zone. Black dots: drainage samples; grey: soil / in-place samples.')
+    def marks(ax, zones=True, paths=False):
+        h = []
+        if paths and 'source_to_trap_paths' in vec:
+            for g_ in vec['source_to_trap_paths'].geometry:
+                for part in getattr(g_, 'geoms', [g_]):
+                    x, y = part.xy; ax.plot(x, y, color='#08519c', lw=1, zorder=3)
+            h.append(Line2D([], [], color='#08519c', lw=1, label='Flow path from a source zone'))
+        z = maps['zones'].reshape(T.H, T.W)
+        if zones and (z > 0).any():
+            ax.contour((z > 0).astype(float), levels=[.5], colors='k', linewidths=.9, extent=ext, origin='upper', zorder=4)
+            h.append(Line2D([], [], color='k', lw=.9, label='Source zone'))
+        for i_, R in enumerate(LR):
+            S = R['S']; x, y = MS.cell_xy(T, S['cell'])
+            dr = S['spec']['transport'] == 'drainage'
+            ax.scatter(x, y, s=9, c='k' if dr else '#2171b5', marker='o' if dr else '^', lw=0, zorder=5)
+            h.append(Line2D([], [], ls='', marker='o' if dr else '^', color='k' if dr else '#2171b5', ms=4,
+                            label=f'{S["name"]} ({len(S["obs"])} samples)'))
+        return h
+
+    P_NAMES = ['Very likely (P >= 0.9)', 'Likely (0.5-0.9)', 'Possible (0.1-0.5)', 'Unlikely (0.01-0.1)', 'Very unlikely (< 0.01)']
+    for k, fname, title, cap, cls_of, cols, names, fmt, kw in (
+            ('prior', 'st_map_prior.png', 'Geological PLAUSIBILITY prior of a hard-rock source (percentile of the ground)\n'
+             'knowledge-driven: lithology, structure and contacts, before any sample is used',
+             'Hard-rock plausibility prior in classes by share of the ground, with the source zones and the samples.',
+             lambda v: MS.area_classes(v), MS.HOT, MS.TOP_NAMES, MS.f2, {}),
+            ('source_probability', 'st_map_source_probability.png', 'PROBABILITY that the source unit of a cell is above '
+             'the anomalous threshold\nfrom the samples alone: bootstrap of the drainage / slope unmixing',
+             'Probability that the source unit holding each cell is above the anomalous threshold (bootstrap of the '
+             'unmixing), in fixed probability classes.',
+             lambda v: MS.fixed_classes(v, [.9, .5, .1, .01]), MS.HOT, P_NAMES, MS.f2, dict(pre='P = ')),
+            ('source_likelihood', 'st_map_source_likelihood.png', 'SOURCE LIKELIHOOD (probability from the samples x '
+             'plausibility prior) and the source zones\nzones: the top of the likelihood where the source unit is more '
+             'likely than not above the threshold',
+             'Source likelihood in classes by share of the ground; source zones outlined.',
+             lambda v: MS.area_classes(v), MS.HOT, MS.TOP_NAMES, MS.g, {}),
+            ('placer_potential', 'st_map_placer.png', 'PLACER POTENTIAL (routed supply from the sources x trap efficiency)'
+             '\nvalley-floor cells downstream of the source zones, with the flow paths',
+             'Placer potential in classes by share of the valley floor it covers, with the flow paths from each source '
+             'zone. Black dots: drainage samples; blue triangles: soil / in-place samples.',
+             lambda v: MS.area_classes(v), MS.GREEN, MS.TOP_NAMES, MS.g, {})):
+        v = np.asarray(maps[k], float)
+        if v.size != T.H * T.W or not np.isfinite(v).any():
+            continue
+        save(MS.class_map(T, cls_of(v), v, cols, names, title, fmt=fmt,
+                          overlay=lambda ax, k=k: marks(ax, zones=True, paths=k == 'placer_potential'), **kw), fname, cap)
     # 2 cross-validation
     import textwrap
     fig, ax = plt.subplots(len(LR), 2, figsize=(12, 5.2 * len(LR)), squeeze=False, gridspec_kw=dict(width_ratios=[1, 1]))
@@ -338,32 +364,49 @@ def figures(M, T, LR, maps, res, vec):
                                    'immediately upstream (model-free) against the productivity the unmixing gives its '
                                    'sub-catchment, both as ranks (0 lowest, 1 highest), the scale Spearman correlation uses. '
                                    'Points near the dotted line agree.')
-    # 4 resolution and recovery
-    fig, ax = plt.subplots(len(LR), 2, figsize=(10, 4.6 * len(LR)), squeeze=False)
-    for i, (R, j) in enumerate(zip(LR, range(1, len(LR) + 1))):
-        for a, k, t in ((ax[i, 0], f'L{j}_resolution', 'resolution (1 = fully resolved)'),
-                        (ax[i, 1], f'L{j}_recovery', 'point-spread recovery (1 hit, 0.5 neighbour, 0 missed)')):
-            a.set_facecolor('#f0f0f0')
-            h = a.imshow(img(maps[k]), extent=ext, cmap='RdYlGn', vmin=0, vmax=1, interpolation='nearest')
-            a.set_title(f'{R["S"]["name"]}: {t}', fontsize=8, loc='left'); overlay(a); plt.colorbar(h, ax=a, fraction=.046)
-    save(fig, 'st_resolution.png', 'Where the sampling can resolve a source: the diagonal of the model resolution matrix and '
-                                   'the point-spread recovery test (a synthetic source placed in a unit, observed through '
-                                   'the model with the measured noise, and searched for again). Grey: no sample sees the unit '
-                                   '(left) or the unit was not tested (right).')
-    # 5 geomorphology
-    fig, ax = plt.subplots(2, 2, figsize=(11, 10))
-    for a, (k, t, cm) in zip(ax.ravel(), [('ksn', 'Channel steepness ksn = S A^theta (channels)', 'plasma'),
-                                          ('chi', 'chi (channels)', 'viridis'),
-                                          ('slope_break', 'Slope break: log(S upstream / S here) (channels)', 'RdBu_r'),
-                                          ('twi', 'Topographic wetness index', 'Blues')]):
-        v = np.asarray(T.idx[k], float)
-        lo, hi = np.nanpercentile(v, [2, 98]) if np.isfinite(v).any() else (0, 1)
-        if k == 'slope_break':
-            m = max(abs(lo), abs(hi)); lo, hi = -m, m
-        h = a.imshow(img(v), extent=ext, cmap=cm, vmin=lo, vmax=hi, interpolation='nearest')
-        a.set_title(t, fontsize=9, loc='left'); a.set_xticks([]); a.set_yticks([]); plt.colorbar(h, ax=a, fraction=.046)
-    save(fig, 'st_geomorphology.png', 'Geomorphic indices of the pathway: channel steepness (Wobus et al. 2006), chi, '
-                                      'slope breaks (positive: the gradient falls, a trap) and topographic wetness.')
+    # 4 resolution and recovery, one map each per layer
+    unseen = Patch(facecolor='white', edgecolor='#999999', lw=.5, label='No sample sees the unit / not tested')
+    for j_, R in enumerate(LR, 1):
+        nm = R['S']['name']
+        v = np.asarray(maps.get(f'L{j_}_resolution', []), float)
+        if v.size == T.H * T.W and np.isfinite(v).any():
+            save(MS.class_map(T, MS.fixed_classes(v, [.75, .5, .25]), v, ['#1a9850', '#91cf60', '#fee08b', '#d73027'],
+                              ['Well resolved (>= 0.75)', 'Resolved (0.5-0.75)', 'Weakly resolved (0.25-0.5)',
+                               'Poorly resolved (< 0.25)'],
+                              f'{nm}: MODEL RESOLUTION of the source units (1 = the samples fully pin the unit)\n'
+                              'diagonal of the model resolution matrix; low: the unit\'s value comes from smoothing',
+                              overlay=lambda ax: [unseen] + marks(ax, zones=False)),
+                 f'st_resolution_L{j_}.png', f'{nm}: where the sampling can resolve a source (diagonal of the model '
+                                            'resolution matrix); white: no sample sees the unit.')
+        v = np.asarray(maps.get(f'L{j_}_recovery', []), float)
+        if v.size == T.H * T.W and np.isfinite(v).any():
+            save(MS.class_map(T, MS.fixed_classes(v, [.75, .25]), None, ['#1a9850', '#fee08b', '#d73027'],
+                              ['Recovered in its own unit', 'Recovered in a neighbouring unit', 'Missed'],
+                              f'{nm}: POINT-SPREAD RECOVERY test\na synthetic source planted in each unit, observed '
+                              'through the model with the measured noise, and searched for again',
+                              overlay=lambda ax: [unseen] + marks(ax, zones=False)),
+                 f'st_recovery_L{j_}.png', f'{nm}: point-spread recovery test (a synthetic source placed in a unit, '
+                                           'observed through the model with the measured noise, and searched for again); '
+                                           'white: the unit was not tested.')
+    # 5 geomorphology, one map per index (channel indices classed by share of the channel cells)
+    for k, fname, title, cols, names, good, fmt in (
+            ('ksn', 'st_geo_ksn.png', 'CHANNEL STEEPNESS ksn = S A^theta (Wobus et al. 2006)\nclasses by share of the '
+             'channel cells; steep reaches are knickzones', MS.PURPLE, ['Steepest 1%', '1-5%', '5-10%', '10-25%', 'Rest (75%)'],
+             True, MS.g),
+            ('chi', 'st_geo_chi.png', 'CHI, the integrated drainage-area coordinate (Perron & Royden 2013)\nclasses by '
+             'share of the channel cells; high: far upstream in the network', MS.PURPLE,
+             ['Highest 1%', '1-5%', '5-10%', '10-25%', 'Rest (75%)'], True, MS.g),
+            ('slope_break', 'st_geo_slope_break.png', 'SLOPE BREAK log(S upstream / S here)\nclasses by share of the '
+             'channel cells; positive: the gradient falls, a trap', MS.GREEN,
+             ['Strongest 1% fall', '1-5%', '5-10%', '10-25%', 'Rest (75%)'], True, MS.f2),
+            ('twi', 'st_geo_twi.png', 'TOPOGRAPHIC WETNESS INDEX ln(a / tan b) (Moore et al. 1991)\nclasses by share of '
+             'the ground; high: valley floors that collect water and sediment', MS.COOL,
+             ['Wettest 1%', '1-5%', '5-10%', '10-25%', 'Rest (75%)'], True, MS.f2)):
+        v = np.asarray(T.idx.get(k, []), float)
+        if v.size != T.H * T.W or not np.isfinite(v).any():
+            continue
+        save(MS.class_map(T, MS.area_classes(v, good), v, cols, names, title, fmt=fmt),
+             fname, title.split('\n')[0].capitalize() + ' of the pathway, in classes by share of the cells.')
     return figs
 
 

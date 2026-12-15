@@ -170,7 +170,7 @@ def test_hybrid_rasters_and_shapefiles_carry_the_crs(settings_run):
     w = t.geometry.bounds
     side = res['hybrid']['tiles']['size_m']
     assert np.allclose((w.maxx - w.minx).median(), side) and np.allclose((w.maxy - w.miny).median(), side)   # square tiles
-    for f in ('st_hybrid_map.png', 'st_hybrid_components.png', 'st_hybrid_cv.png', 'st_hybrid_blocks.png', 'st_hybrid_weights.png'):
+    for f in ('st_hybrid_map.png', 'st_hybrid_wofe.png', 'st_hybrid_belief.png', 'st_hybrid_uncertainty.png', 'st_hybrid_cv.png', 'st_hybrid_blocks.png', 'st_hybrid_weights.png'):
         assert (out / 'maps' / f).stat().st_size > 20_000, f
     for f in ('hybrid_cv.csv', 'hybrid_folds.csv', 'hybrid_evidence_weights.csv', 'hybrid_blocks.csv', 'hybrid_convergence.csv'):
         assert (out / 'tables' / f).exists(), f

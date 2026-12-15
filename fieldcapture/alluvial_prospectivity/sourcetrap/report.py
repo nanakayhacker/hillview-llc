@@ -121,8 +121,9 @@ def blocks(res, LR, figs, T):
                 f'{res["sources"].get("aoi")}. Plausibility prior: {res["prior"]["source"]}.')]
     if res['notes']:
         B += [('bullets', res['notes'][:12])]
-    if 'st_geomorphology.png' in figs:
-        B += [('img', M('st_geomorphology.png'), figs['st_geomorphology.png'])]
+    for k in ('st_geo_ksn.png', 'st_geo_chi.png', 'st_geo_slope_break.png', 'st_geo_twi.png'):
+        if k in figs:
+            B += [('img', M(k), figs[k])]
     B += [('h1', '3  Unmixing: model choice and how well it predicts')]
     for L in res['layers']:
         B += [('h2', f'{L["name"]} ({L["data_type"]})')]
@@ -151,7 +152,7 @@ def blocks(res, LR, figs, T):
                 'puts the largest excess productivity back in that unit (exact) or a neighbour. The Hawkes check compares '
                 'the model-free productivity each drainage sample adds over the samples immediately upstream with the '
                 'productivity the unmixing gives its sub-catchment.')]
-    for k in ('st_resolution.png', 'st_hawkes.png'):
+    for k in sorted(f for f in figs if f.startswith(('st_resolution_L', 'st_recovery_L'))) + ['st_hawkes.png']:
         if k in figs:
             B += [('img', M(k), figs[k])]
     B += [('h1', '5  Source zones')]
@@ -176,8 +177,9 @@ def blocks(res, LR, figs, T):
               ('p', 'The known occurrences are never used to fit the model: this is an independent check over the sampled ground.')]
     elif res['n_occurrence_cells']:
         B += [('p', 'Known occurrences were supplied, but fewer than 3 lie inside the ground the samples see: no independent check is possible.')]
-    if 'st_maps.png' in figs:
-        B += [('img', M('st_maps.png'), figs['st_maps.png'])]
+    for k in ('st_map_prior.png', 'st_map_source_probability.png', 'st_map_source_likelihood.png', 'st_map_placer.png'):
+        if k in figs:
+            B += [('img', M(k), figs[k])]
     B += [('h1', '6  Pathways and traps')]
     if res['paths']:
         B += [('table', ['Zone', 'Path length m', 'Anomalous for m', 'At source', 'At 1 km', 'At 2 km', 'At 5 km', 'Best trap', 'Trap at m'],
@@ -265,7 +267,8 @@ def _hybrid(res, figs, M):
             for e in h['evidence']]),
           ('p', 'Final weights: ' + ', '.join(f'{k} {v:.2f}' for k, v in f['weights'].items())
                 + f'; blocks {_bl(f["blocks"])}, smallest {f["block_side_m"] / 1000:.2f} km.')]
-    for k in ('st_hybrid_map.png', 'st_hybrid_components.png', 'st_hybrid_cv.png', 'st_hybrid_weights.png'):
+    for k in ('st_hybrid_map.png', 'st_hybrid_wofe.png', 'st_hybrid_belief.png', 'st_hybrid_uncertainty.png',
+              'st_hybrid_cv.png', 'st_hybrid_weights.png'):
         if k in figs:
             B += [('img', M(k), figs[k])]
     BA = h['blocks_analysis']
@@ -366,7 +369,8 @@ def _aggregator(res, figs, M):
                      str(r['observed'])] for r in PB['reliability']])]
     else:
         B += [('p', PB.get('note') or 'No probability was calibrated; only the ranking is mapped.')]
-    for k in ('st_agg_map.png', 'st_agg_confidence.png', 'st_agg_probability.png', 'st_agg_analytics.png'):
+    for k in ('st_agg_map.png', 'st_agg_confidence.png', 'st_agg_probability.png', 'st_agg_probability_calibration.png',
+              'st_agg_belief.png', 'st_agg_uncertainty.png', 'st_agg_analytics.png'):
         if k in figs:
             B += [('img', M(k), figs[k])]
     B += [('p', 'Outputs: aggregator.tif (14 bands), agg_class.tif, agg_confidence_rank.tif (ranking), agg_probability.tif '

@@ -162,6 +162,7 @@ def test_full_hardrock_run(client):
     r = c.post(f'{HR}/p/{pid}/params', data=dict(
         budget=10, population=6, inner_folds=2, n_autoencoders=2, workers=2, repeats=1,
         algorithms=['RandomForest', 'XGBoost', 'LogReg', 'GMDH'], optimisers=['DE', 'Wildcat'],
+        race_trials=5, race_finalists=2, refine_budget=6,
         baselines='on', use_autoencoders='on', use_wofe_features='on', ensembles='on', write_report='on',
         selection_metric='PR-AUC', terrain_low_pct='33', terrain_high_pct='67', low_target_projection_m='250',
         xai='on', xai_minutes=2, xai_samples=60))
@@ -196,6 +197,14 @@ def test_full_hardrock_run(client):
     for page in ('map', 'validation', 'xai', 'downloads'):
         assert c.get(f'{HR}/p/{pid}/runs/{rid}/{page}').status_code == 200, page
     assert res['xai']['classification']['fidelity_max_diff'] < 1e-3
+    # the fair race (hard-rock default): every algorithm tuned with the same trials, a leaderboard row each, fit flags
+    assert res['params']['tuning'] == 'race'
+    race = res['diagnostics']['race']
+    assert {q['algo'] for q in race['rows']} == {'RandomForest', 'XGBoost', 'LogReg', 'GMDH'}
+    assert all(q['trials'] == 5 for q in race['rows'])
+    cands = {b['cand'] for b in res['leaderboard']}
+    assert {'tuned:RandomForest', 'tuned:XGBoost', 'tuned:LogReg', 'tuned:GMDH', 'opt:DE', 'opt:Wildcat'} <= cands
+    assert all(b.get('fit') in ('sound', 'overfit', 'underfit', 'n/a') for b in res['leaderboard'])
     assert res['xai']['tasks'][0] == 'classification'
     # the lithological-contact influence zone is tested against the evidence and decided, with its impact measured
     cz = res['contact_zone']

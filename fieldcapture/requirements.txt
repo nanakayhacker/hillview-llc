@@ -38,3 +38,6 @@ scipy>=1.13
 joblib>=1.4
 threadpoolctl>=3.5
 xgboost>=2.1
+# Optuna drives the hard-rock fair race (TPE per algorithm, median pruning; in-memory
+# studies only). Optional: without it the race uses seeded random search with the same budget.
+optuna>=4.0

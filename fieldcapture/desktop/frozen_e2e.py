@@ -221,6 +221,7 @@ def check_hardrock(c: Client, synthetic: Path):
     code, _, _ = c.req(f'{HR}/p/{pid}/params', data=dict(
         budget=8, population=6, inner_folds=2, n_autoencoders=2, workers=2, repeats=1,
         algorithms=['RandomForest', 'XGBoost', 'LogReg', 'GMDH', 'CNN'], optimisers=['DE', 'Wildcat'],
+        tuning='race', race_trials=5, race_finalists=2, refine_budget=6,
         baselines='on', use_autoencoders='on', use_wofe_features='on', ensembles='on', write_report='on',
         selection_metric='PR-AUC', xai='on', xai_minutes=2, xai_samples=60))
     assert code == 302, code
@@ -243,6 +244,10 @@ def check_hardrock(c: Client, synthetic: Path):
     for page in ('map', 'validation', 'xai', 'downloads'):
         assert c.req(f'{HR}/p/{pid}/runs/{rid}/{page}')[0] == 200, page
     assert 'classification' in res['xai']['tasks'], res.get('xai')
+    race = res['diagnostics'].get('race') or {}
+    assert race.get('sampler', '').startswith('TPE'), f'fair race did not run with Optuna in the built app: {race.get("sampler")}'
+    assert {q['algo'] for q in race['rows']} == {'RandomForest', 'XGBoost', 'LogReg', 'GMDH', 'CNN'}, race['rows']
+    print('fair race OK: ' + ', '.join(f'{q["algo"]} {q["outer"]:.3f}' for q in race['rows']))
     dl = c.req(f'{HR}/p/{pid}/runs/{rid}/downloads')[2].decode('utf-8', 'replace')
     bundle = re.search(r'/bundle/([^"\']+\.zip)', dl)
     assert bundle, 'no bundle link on the hard-rock downloads page'

@@ -184,8 +184,8 @@ def test_outputs_report_and_web_layers(stream_run):
     for f in ('rasters/source_tracing.tif', 'rasters/source_likelihood.tif', 'rasters/placer_potential.tif',
               'rasters/geomorphology.tif', 'vectors/source_pathway_trap.gpkg', 'vectors/source_zones.shp',
               'vectors/source_to_trap_paths.shp', 'vectors/followup_sites.shp', 'tables/model_variants.csv',
-              'tables/source_zones.csv', 'tables/followup_sites.csv', 'maps/st_maps.png', 'maps/st_cv.png',
-              'maps/st_hawkes.png', 'maps/st_resolution.png', 'report/source_pathway_trap_report.pdf',
+              'tables/source_zones.csv', 'tables/followup_sites.csv', 'maps/st_map_prior.png', 'maps/st_map_source_likelihood.png', 'maps/st_map_placer.png', 'maps/st_cv.png',
+              'maps/st_hawkes.png', 'maps/st_resolution_L1.png', 'maps/st_recovery_L1.png', 'maps/st_geo_ksn.png', 'maps/st_geo_twi.png', 'report/source_pathway_trap_report.pdf',
               'report/source_pathway_trap_report.docx'):
         assert (out / f).exists(), f
     assert not (out / 'tables' / 'validation_known_occurrences.csv').exists()   # nothing to report, so no empty table

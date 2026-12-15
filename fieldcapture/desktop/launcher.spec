@@ -169,6 +169,18 @@ except Exception:
     # uses scikit-learn's HistGradientBoosting and says so in its results.
     pass
 
+try:
+    # Optuna (the fair race in the prospectivity modules). Studies are in memory, so its database layer is left
+    # out; collect_submodules still picks up the samplers and pruners it imports lazily.
+    hiddenimports += collect_submodules(
+        "optuna", filter=lambda n: not any(x in n for x in (".storages._rdb", ".storages.journal._redis", ".testing",
+                                                          ".visualization", ".integration", ".cli", ".artifacts",
+                                                          ".dashboard")))
+    hiddenimports += ["colorlog", "tqdm", "yaml"]
+except Exception:
+    # optuna is optional: without it the race uses seeded random search with the same budget.
+    pass
+
 a = Analysis(
     [os.path.join(SPECPATH, "launcher.py")],  # noqa: F821
     pathex=[PROJECT_ROOT],

@@ -7,7 +7,7 @@ import numpy as np
 
 CLASS_NAMES = {1: 'Low', 2: 'Moderate', 3: 'High', 4: 'Very High'}
 CLASS_COLORS = ['#4575b4', '#fee090', '#f46d43', '#a50026']
-KIND_COLORS = {'pos': '#a50026', 'base': '#7f7f7f', 'opt': '#1f77b4', 'ens': '#2ca02c', 'knowledge': '#9467bd'}
+KIND_COLORS = {'pos': '#a50026', 'base': '#7f7f7f', 'opt': '#1f77b4', 'tuned': '#17becf', 'ens': '#2ca02c', 'knowledge': '#9467bd'}
 INK, MUTED, GRID = '#222222', '#666666', '#e5e5e5'
 
 
@@ -141,7 +141,7 @@ def make_all(folder, d, results, maps, cand_maps, targets, log=print):
             color=[KIND_COLORS.get(r['kind'], '#999') for r in lb], error_kw=dict(ecolor='#444', lw=.8, capsize=2))
     ax.set_yticks(yy); ax.set_yticklabels([r['label'] for r in lb], fontsize=7)
     ax.set_xlabel(f'{m} (mean ± SD over outer spatial folds)'); ax.set_title('Candidate leaderboard', loc='left')
-    ax.legend(handles=[Patch(color=c, label=l) for l, c in (('Tuned search', KIND_COLORS['opt']), ('Untuned baseline', KIND_COLORS['base']),
+    ax.legend(handles=[Patch(color=c, label=l) for l, c in (('Evolutionary search', KIND_COLORS['opt']), ('Tuned algorithm (fair race)', KIND_COLORS['tuned']), ('Untuned baseline', KIND_COLORS['base']),
                                                              ('Ensemble', KIND_COLORS['ens']), ('Knowledge / one-class', KIND_COLORS['knowledge']))],
               fontsize=7, loc='lower right'); ax.grid(axis='x', color=GRID)
     save(fig, 'val_leaderboard.png', 'Leaderboard of every candidate.')

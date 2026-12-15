@@ -91,7 +91,20 @@
     positive-bearing blocks as folds) are grouped into folds stratified by class; repeats re-draw the folds.</li>
   <li><b>Inner loop:</b> inside each outer training set an optimiser tunes the genome with its own spatial folds; fitness = mean inner PR-AUC
     minus the parsimony penalty per input. The outer test fold is never seen while tuning.</li>
-  <li><b>Candidates:</b> one tuned search per optimiser, every algorithm untuned, weights of evidence, a one-class autoencoder (presence only),
+  <li><b>Fair race</b> (setting <i>How the algorithms compete</i>; the hard-rock default): in the joint search the algorithm is one gene, so the
+    evaluations each algorithm receives depend on chance and on its first results, and algorithms that score well with random settings (extremely
+    randomised trees, random forests) collect the search while those that need a narrow setting (boosting, RBF SVM, neural networks) may be tried
+    two or three times. In the race, <b>stage 1</b> gives every algorithm its own Optuna study (TPE sampler, Bergstra et al. 2011; Akiba et al. 2019)
+    with the same number of trials on the same inner folds, over only the hyper-parameters it uses, the input set and the WofE features; the
+    library defaults are always trial 0 (a tuned model is never worse on the inner folds than the untuned one); trials below the median after
+    the first inner fold are pruned. <b>Stage 2</b>: the evolutionary optimisers refine the finalists (best lower bound = inner score minus its
+    standard error) starting from their tuned settings, now also choosing layers and autoencoder variants. <b>Over-fitting guard:</b> in both
+    stages the least flexible setting within one standard error of the best is kept (Breiman et al. 1984; Hastie et al. 2009), which counters
+    the optimism of picking the best of many trials (Cawley &amp; Talbot 2010); every score that decides anything comes from folds the model was
+    not fitted on, and the outer folds are never seen in tuning (Varma &amp; Simon 2006). <b>Fit flags</b> on the leaderboard: underfit when a
+    model does not fit its own training rows better than the best model predicts unseen ground; overfit when its held-out score is clearly below
+    the best while far below its training score, or when its inner score exceeds its held-out score by more than 0.10.</li>
+  <li><b>Candidates:</b> one tuned search per optimiser, in the fair race also every algorithm tuned on its own, every algorithm untuned, weights of evidence, a one-class autoencoder (presence only),
     and ensembles (all tuned searches; top 3 by inner score, chosen inside each fold; all candidates).</li>
   <li><b>Metrics:</b> {{ metrics|join(', ') }} on the held-out cells; capture = share of held-out positives in the top k% of the area.</li>
   <li><b>Statistics:</b> Friedman test across candidates; Wilcoxon signed-rank tests of the winner against each other candidate, Holm-corrected.</li>

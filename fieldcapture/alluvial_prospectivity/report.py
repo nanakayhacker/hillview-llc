@@ -90,9 +90,21 @@ def content(results, run, out_dir: Path):
         B.append(('img', maps / 'val_fold_map.png', 'Spatial blocks and fold assignment.'))
     # leaderboard
     B += [('pagebreak',), ('h1', '4  Leaderboard'),
-          ('table', ['#', 'Candidate', 'PR-AUC', 'ROC-AUC', 'Capt@10%', 'Inner', 'Gap', 'Algorithms'],
+          ('table', ['#', 'Candidate', 'PR-AUC', 'ROC-AUC', 'Capt@10%', 'Inner', 'Gap', 'Fit', 'Algorithms'],
            [[r['rank'], r['label'], f'{_f(r["PR-AUC"])}±{_f(r["PR-AUC sd"], 2)}', _f(r['ROC-AUC']), _f(r['Capture@10%'], 2),
-             _f(r['inner']), _f(r['gap'], 2), ', '.join(r['algorithms'])[:40]] for r in R['leaderboard']])]
+             _f(r['inner']), _f(r['gap'], 2), r.get('fit') or '', ', '.join(r['algorithms'])[:40]] for r in R['leaderboard']])]
+    RC = (R.get('diagnostics') or {}).get('race')
+    if RC:
+        B += [('h2', 'Fair race: every algorithm tuned with the same effort'),
+              ('p', f'Each algorithm had its own {RC["sampler"]} study of {RC["trials"]} trials on the same inner spatial folds, '
+                    f'with median pruning after the first fold and the library defaults always tried; the least flexible setting '
+                    f'within one standard error of the best was kept. The {RC["finalists"]} algorithms with the best lower bound '
+                    f'in each outer fold were refined by the evolutionary optimisers for {RC["refine_budget"]} evaluations, '
+                    f'warm-started from their tuned settings. Held-out scores come from outer folds that no tuning saw.'),
+              ('table', ['Algorithm', 'Held-out PR-AUC', 'Rank', 'Inner chosen / best', 'Trials (pruned)', 's / study', 'Finalist', 'Fit'],
+               [[q['algo'], f'{_f(q["outer"])}±{_f(q["outer_sd"], 2)}', str(q.get('rank') or ''), f'{_f(q["inner"])} / {_f(q["best_inner"])}',
+                 f'{q["trials"]:.0f} ({q["pruned"]:.0f})', f'{q["seconds"]:.0f}', str(q['finalist_folds']), q.get('fit') or '']
+                for q in RC['rows']])]
     s = R['stats']
     if s.get('friedman'):
         B.append(('p', f'Friedman test across candidates ({s["blocks"]} folds): chi² = {s["friedman"]["statistic"]:.2f}, '
