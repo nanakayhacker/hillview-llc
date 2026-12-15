@@ -113,7 +113,12 @@
   <p><span class="badge {{ 'badge-ok' if cz.adopted else 'badge-muted' }}">{{ 'Adopted' if cz.adopted else 'Default heuristics kept' }}</span>
     <span class="muted ap-small">mode: {{ cz.mode }}</span></p>
   <p>{{ cz.decision }}</p>
-  {% if cz.tested %}
+  {% if cz.tested and not cz.width_m %}
+  {% if cz.scan %}<table class="ap-compact">
+    <tr><th>Buffer width (m)</th><th>Area %</th><th>Positives inside</th><th>Contrast C</th><th>Studentised C</th></tr>
+    {% for r in cz.scan %}<tr><td>{{ r.width_m|ap_num(0) }}</td><td>{{ r.area_pct|ap_num(1) }}</td><td>{{ r.positives_in }} of {{ r.positives }}</td><td>{{ r.C|ap_num(2) }}</td><td>{{ r.studC|ap_num(2) }}</td></tr>{% endfor %}
+  </table>{% endif %}
+  {% elif cz.tested %}
   <div class="grid-2">
     <table class="ap-compact">
       <tr><th colspan="2">Evidence</th></tr>

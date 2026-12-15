@@ -226,7 +226,7 @@ class Setup:
                       for by in range(nby) for bx in range(nbx)]
             parent = np.array([-1] + [0] * len(leaves)) if n > 1 else np.array([-1])
             leaf_node = np.arange(1, len(leaves) + 1) if n > 1 else np.array([0])
-            parts.append(dict(n=n, kind='uniform', label=f'{n} x {n}', side=s_, leaves=leaves, parent=parent, leaf_node=leaf_node))
+            parts.append(dict(n=n, kind='uniform', label=f'{nbx} x {nby}', side=s_, leaves=leaves, parent=parent, leaf_node=leaf_node))
         if dmax > 0:
             seen_sig = set()
             for d in range(2, dmax + 1):
@@ -426,7 +426,8 @@ def _quadtree(H_, W_, srow, scol, min_s, dmax, min_cells=8):
     dmax, at least 2 x min_cells wide, and at least two of its quarters hold min_s samples (or one quarter holds
     2 x min_s, enough to be split again: samples crowded in one corner still get fine subzones). Quarters with few
     samples stay whole (as subzones pulled to their parent). Returns leaves (r0, c0, size, depth, label) and the node tree."""
-    S0 = max(H_, W_)
+    q = 2 ** max(int(dmax), 0)
+    S0 = q * int(np.ceil(max(H_, W_) / q))       # halves exactly at every depth: square subzones nested in square parents
     nodes = [dict(r0=0, c0=0, size=S0, depth=0, parent=-1, label='Q')]
     leaves, leaf_node = [], []
     stack = [0]
@@ -434,7 +435,7 @@ def _quadtree(H_, W_, srow, scol, min_s, dmax, min_cells=8):
         i = stack.pop(); nd = nodes[i]
         kids = []
         if nd['depth'] < dmax and nd['size'] >= 2 * min_cells:
-            h = int(np.ceil(nd['size'] / 2))
+            h = nd['size'] // 2
             for k, (dr, dc) in enumerate(((0, 0), (0, 1), (1, 0), (1, 1))):
                 r0, c0 = nd['r0'] + dr * h, nd['c0'] + dc * h
                 if r0 >= H_ or c0 >= W_:
@@ -750,8 +751,8 @@ def _summary(H, LR, groups, nG, fold_desc, names, methods, oof, outer, best, res
                            block_side_m=round(C['side_m'], 1), n_blocks_occupied=C['occupied'],
                            subzones=[dict(id=i, label=l['label'], depth=int(l['depth']), side_m=round(l['side_m'], 1),
                                           samples=int(C['samples'][i]),
-                                          bounds=[round(l['x0'], 1), round(l['y1'] - l['h_m'], 1),
-                                                  round(l['x0'] + l['w_m'], 1), round(l['y1'], 1)])
+                                          bounds=[round(l['x0'], 1), round(l['y1'] - l['side_m'], 1),
+                                                  round(l['x0'] + l['side_m'], 1), round(l['y1'], 1)])
                                      for i, l in enumerate(C['leaves']) if l['w_m'] > 0 and l['h_m'] > 0],
                            candidates=[dict(label=c['label'], kind=c['kind'], n=int(c['nblk']), side_m=round(c['side_m'], 1),
                                             rich_blocks=c['rich']) for c in H.cands]),
@@ -780,7 +781,7 @@ def _blocks(H, LR, mf, oof, oof_abl, fac, summary):
             L = C['leaves'][int(b)]
             x0 = L['x0']; y1 = L['y1']
             r = dict(block=int(b), label=L['label'], depth=int(L['depth']), layer=S['name'], n=int(len(idx)),
-                     bounds=[round(x0, 1), round(y1 - L.get('h_m', L['side_m']), 1), round(x0 + L.get('w_m', L['side_m']), 1), round(y1, 1)],
+                     bounds=[round(x0, 1), round(y1 - L['side_m'], 1), round(x0 + L['side_m'], 1), round(y1, 1)],
                      side_m=round(L['side_m'], 1))
             if len(idx) < 8 or np.ptp(o[idx]) == 0:
                 r.update(rho=None, p=None, strength='too few samples' if len(idx) < 8 else 'constant values')
@@ -807,7 +808,7 @@ def _blocks(H, LR, mf, oof, oof_abl, fac, summary):
     return dict(blocks=C['label'], kind=C['kind'], n_subzones=int(C['nblk']), side_m=round(C['side_m'], 1), rows=rows,
                 subzones=[dict(id=i, label=l['label'], depth=int(l['depth']), side_m=round(l['side_m'], 1),
                                samples=int(C['samples'][i]),
-                               bounds=[round(l['x0'], 1), round(l['y1'] - l['h_m'], 1), round(l['x0'] + l['w_m'], 1), round(l['y1'], 1)])
+                               bounds=[round(l['x0'], 1), round(l['y1'] - l['side_m'], 1), round(l['x0'] + l['side_m'], 1), round(l['y1'], 1)])
                           for i, l in enumerate(C['leaves']) if l['w_m'] > 0 and l['h_m'] > 0],
                 note=(('the model uses one block (the whole area); the analysis uses the '
                        + ('adaptive subzones (split only where the samples support it)' if C['kind'] == 'adaptive' else 'finest candidate split'))

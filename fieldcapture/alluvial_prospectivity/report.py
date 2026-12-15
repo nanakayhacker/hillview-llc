@@ -200,6 +200,16 @@ def contact_zone_blocks(R, maps, heading='h2'):
                'it would do to the prediction. ' + f'<b>Decision ({cz.get("mode")}):</b> ' + str(cz.get('decision', '')))]
     if not cz.get('tested'):
         return B
+    if cz.get('width_m') is None:
+        # tested, but no buffer width held more positives than its area share: no zone, so show the scan itself
+        scan = cz.get('scan') or []
+        if scan:
+            B.append(('table', ['Buffer width (m)', 'Area %', 'Positives inside', 'Contrast C', 'Studentised C'],
+                      [[_f(r['width_m'], 0), _f(r['area_pct'], 1), f'{r["positives_in"]} of {r["positives"]}',
+                        _f(r['C'], 2), _f(r['studC'], 2)] for r in scan]))
+        if cz.get('reasons'):
+            B.append(('bullets', cz['reasons']))
+        return B
     o = cz.get('oof') or {}
     rows = [['Zone width chosen by the data', f'{_f(cz["width_m"], 0)} m (halo to {_f(cz["halo_m"], 0)} m), '
                                                f'{_f(cz["area_pct"], 1)}% of the domain'],

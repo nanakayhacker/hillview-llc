@@ -177,3 +177,17 @@ def test_xai_word_narrative():
     assert XR._change(dict(player='Lithology', before='Lithology = Granite', after='Lithology = Greenstone')) == \
         'Lithology from Granite to Greenstone'
     assert XR._num(-1.39e-15) == '0' and XR._xy(502190.4, 797610.6) == '502190, 797611'
+
+
+def test_report_handles_a_tested_zone_with_no_supported_width(tmp_path):
+    """Regression: 'KeyError: width_m' at the end of a hard-rock run when no contact buffer held more positives
+    than its area share (the zone is tested, but there is no width)."""
+    from alluvial_prospectivity import report
+    cz = dict(mode='auto', tested=True, supported=False, adopted=False,
+              decision='No contact buffer holds more positives than its area share.',
+              reasons=['no buffer width with a positive contrast'],
+              scan=[dict(width_m=50.0, area_pct=8.0, positives_in=0, positives=12, Wplus=-1.0, Wminus=.1, C=-1.1, studC=-.9)])
+    B = report.contact_zone_blocks(dict(contact_zone=cz), tmp_path)
+    tables = [b for b in B if b[0] == 'table']
+    assert tables and tables[0][1][0] == 'Buffer width (m)' and tables[0][2][0][2] == '0 of 12'
+    assert any(b[0] == 'bullets' for b in B)

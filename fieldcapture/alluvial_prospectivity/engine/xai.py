@@ -986,8 +986,10 @@ def run(d, final, winner, win_pct, res, folds, params, edges, seed=0, cancel=Non
     # ---------------- regression
     cells = grade_data(d, int(params.get('max_positive_cells', 3000) or 3000) + int(params.get('max_negative_cells', 3000) or 3000), seed)
     targets = (d.meta or {}).get('targets', [])
-    attr = next((t.get('attribute') for t in targets if t.get('attribute')), None)
-    cuts = [t['cutoff'] for t in targets if t.get('cutoff') is not None]
+    # the grade comes from targets with measured values; label columns (categorical) carry none
+    graded = [t for t in targets if t.get('value_type', 'numeric') in ('numeric', 'integer', 'ordinal')]
+    attr = next((t.get('attribute') for t in graded if t.get('attribute')), None)
+    cuts = [t['cutoff'] for t in graded if t.get('cutoff') is not None]
     cutoff = float(min(cuts)) if cuts else None
     if want in ('auto', 'regression', 'both'):
         if cells is None:

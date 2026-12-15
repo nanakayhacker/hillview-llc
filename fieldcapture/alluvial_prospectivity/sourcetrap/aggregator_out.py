@@ -4,7 +4,8 @@ outputs/rasters   aggregator.tif   1 hard-rock percentile, 2 tracing percentile,
                                    (0-1), 5 confidence class (C-A fractal: 1 low, 2 moderate, 3 high), 6 WofE posterior,
                                    7 Bel, 8 Dis, 9 Unc, 10 Pls, 11 distance to contact (m), 12 contact multiplicity,
                                    13 halo (1 halo, 2 junction halo)
-                  agg_class.tif (class colour table), agg_confidence.tif
+                  14 probability (calibrated, 0-1)
+                  agg_class.tif (class colour table), agg_confidence_rank.tif (ranking), agg_probability.tif
 outputs/vectors   agg_tiles.shp    square tiles: HR_PCT, ST_PCT, AGG_CLS, CLS_NAME, CONF, CONF_CLS, POST, BEL, DIS, UNC,
                                    PLS, D_CONT, MULT, HALO, LITH
                   agg_zones.shp    the concordant zones (class 4-5) as polygons, ranked, with area, confidence,
@@ -12,7 +13,7 @@ outputs/vectors   agg_tiles.shp    square tiles: HR_PCT, ST_PCT, AGG_CLS, CLS_NA
                   agg_haloes.shp   the inferred primary haloes (concordant ground within the contact buffer)
 outputs/tables    agg_limits_search.csv, agg_folds.csv, agg_evidence.csv, agg_halo_buffers.csv, agg_lithology.csv,
                   agg_prediction_area.csv, agg_zones.csv
-outputs/maps      st_agg_map.png, st_agg_confidence.png, st_agg_analytics.png
+outputs/maps      st_agg_map.png, st_agg_confidence.png (ranking), st_agg_probability.png, st_agg_analytics.png
 """
 from __future__ import annotations
 
@@ -23,7 +24,8 @@ from .aggregator import CLASS_COLOURS, CLASS_NAME, CLASSES
 from .hybrid_out import _shp, crs_name, decorate
 
 BANDS = ['agg_hr_pct', 'agg_st_pct', 'agg_class', 'agg_confidence', 'agg_conf_class', 'agg_posterior', 'agg_belief',
-         'agg_disbelief', 'agg_uncertainty', 'agg_plausibility', 'agg_dist_contact', 'agg_contact_mult', 'agg_halo']
+         'agg_disbelief', 'agg_uncertainty', 'agg_plausibility', 'agg_dist_contact', 'agg_contact_mult', 'agg_halo',
+         'agg_probability']
 CONF_CLASS = {1: 'low', 2: 'moderate', 3: 'high'}
 
 
@@ -49,10 +51,18 @@ def write(dirs, T, maps, res, log=print):
         o.write(np.where(np.isfinite(c), c, 0).astype('uint8'), 1)
         o.write_colormap(1, {k: tuple(int(v[i:i + 2], 16) for i in (1, 3, 5)) + (255,) for k, v in CLASS_COLOURS.items()})
         o.set_band_description(1, '; '.join(f'{c_}={n}' for c_, n in CLASSES))
-    with rasterio.open(R_ / 'agg_confidence.tif', 'w', driver='GTiff', height=T.H, width=T.W, count=1, dtype='float32',
-                       crs=crs, transform=T.grid.transform, nodata=NODATA, compress='deflate') as o:
-        a = np.asarray(maps['agg_confidence'], float).reshape(T.H, T.W)
-        o.write(np.where(np.isfinite(a), a, NODATA).astype('float32'), 1); o.set_band_description(1, 'confidence (0-1)')
+    # two separate maps: the ranking (percentile of the ground, 0-1) and the calibrated probability
+    for fn, k, desc in (('agg_confidence_rank.tif', 'agg_confidence',
+                         'confidence ranking: percentile of the ground (0-1), mean of the WofE and belief percentiles'),
+                        ('agg_probability.tif', 'agg_probability',
+                         'probability that the cell holds an occurrence (WofE posterior calibrated on the occurrences)')):
+        a = np.asarray(maps[k], float).reshape(T.H, T.W)
+        if not np.isfinite(a).any():
+            continue
+        with rasterio.open(R_ / fn, 'w', driver='GTiff', height=T.H, width=T.W, count=1, dtype='float32',
+                           crs=crs, transform=T.grid.transform, nodata=NODATA, compress='deflate') as o:
+            o.write(np.where(np.isfinite(a), a, NODATA).astype('float32'), 1); o.set_band_description(1, desc)
+            o.update_tags(CRS_NAME=crs_name(T.grid.epsg), MEANING=desc)
     vec = {}
     tiles, f = _tiles(T, maps, res['params'])
     if tiles is not None:
@@ -113,13 +123,14 @@ def _tiles(T, maps, params):
     _, cnt = mean(cl)
     keep = cnt > 0
     ii, jj = np.nonzero(keep)
-    x0 = T.grid.x0 + jj * f * T.cell; x1 = np.minimum(x0 + f * T.cell, T.grid.x0 + T.W * T.cell)
-    y1 = T.grid.y1 - ii * f * T.cell; y0 = np.maximum(y1 - f * T.cell, T.grid.y1 - T.H * T.cell)
+    x0 = T.grid.x0 + jj * f * T.cell; x1 = x0 + f * T.cell          # square tiles, also at the grid edge
+    y1 = T.grid.y1 - ii * f * T.cell; y0 = y1 - f * T.cell
     cls = np.nan_to_num(mx_(cl)[keep], nan=0).astype(int)        # a tile takes its best class
     d = dict(TILE_ID=np.arange(1, len(ii) + 1), ROW=ii + 1, COL=jj + 1, CELLS=cnt[keep].astype(int),
              HR_PCT=np.round(mean(maps['agg_hr_pct'])[0][keep], 4), ST_PCT=np.round(mean(maps['agg_st_pct'])[0][keep], 4),
              AGG_CLS=cls, CLS_NAME=[CLASS_NAME.get(int(c), '') for c in cls],
              CONF=np.round(mean(maps['agg_confidence'])[0][keep], 4),
+             PROB=mean(maps['agg_probability'])[0][keep], PROB_MAX=mx_(maps['agg_probability'])[keep],
              CONF_CLS=np.nan_to_num(mx_(maps['agg_conf_class'])[keep], nan=0).astype(int))
     for k, fld in (('agg_posterior', 'POST'), ('agg_belief', 'BEL'), ('agg_disbelief', 'DIS'), ('agg_uncertainty', 'UNC'),
                    ('agg_plausibility', 'PLS'), ('agg_dist_contact', 'D_CONT')):
@@ -159,6 +170,7 @@ def _zones(T, maps, res, mask, kind):
     flat = lab.ravel()
     occ = np.asarray(getattr(T, 'occ', []), np.int64)
     conf = np.asarray(maps['agg_confidence'], float); cls = np.asarray(maps['agg_class'], float)
+    prob = np.asarray(maps['agg_probability'], float)
     H_ = np.asarray(maps['agg_hr_pct'], float); S_ = np.asarray(maps['agg_st_pct'], float)
     halo = np.asarray(maps['agg_halo'], float); mult = np.asarray(maps['agg_contact_mult'], float)
     geol, names = _lith_names(T)
@@ -175,6 +187,10 @@ def _zones(T, maps, res, mask, kind):
         cells = (rr + sl[0].start) * T.W + (cc + sl[1].start)
         r = dict(ID=z, KIND=kind, AREA_HA=round(len(cells) * a_cell, 2),
                  CONF_MEAN=round(float(np.nanmean(conf[cells])), 4), CONF_MAX=round(float(np.nanmax(conf[cells])), 4),
+                 PROB_MEAN=float(np.nanmean(prob[cells])) if np.isfinite(prob[cells]).any() else None,
+                 PROB_MAX=float(np.nanmax(prob[cells])) if np.isfinite(prob[cells]).any() else None,
+                 PROB_ANY=(float(1 - np.prod(1 - prob[cells][np.isfinite(prob[cells])]))
+                           if np.isfinite(prob[cells]).any() else None),
                  CLS_MAX=int(np.nanmax(cls[cells])), HR_MEAN=round(float(np.nanmean(H_[cells])), 3),
                  ST_MEAN=round(float(np.nanmean(S_[cells])), 3), OCC=int((occ_lab == z).sum()),
                  HALO_PCT=round(100 * float(np.mean(halo[cells] > 0)), 1),
@@ -202,6 +218,9 @@ def _tables(Tb, A):
         _csv(Tb / 'agg_halo_buffers.csv', A['halo']['buffers'])
     if A.get('lithology'):
         _csv(Tb / 'agg_lithology.csv', A['lithology'])
+    pr = A.get('probability') or {}
+    if pr.get('reliability'):
+        _csv(Tb / 'agg_probability_calibration.csv', pr['reliability'])
     pa = A.get('pa') or {}
     if pa.get('t'):
         _csv(Tb / 'agg_prediction_area.csv', [dict(limit=round(t, 3), area_pct=round(a, 3), occurrences_pct=round(o, 2) if np.isfinite(o) else None)
@@ -259,7 +278,7 @@ def _figures(M, T, maps, res):
                                 'and the inferred primary haloes within the contact buffer, in the projected CRS of the run.')
     # 2 confidence, belief and uncertainty
     fig, axs = plt.subplots(1, 3, figsize=(15, max(4.2, 4.6 * aspect + .9)))
-    for a, (k, t, cm) in zip(axs, [('agg_confidence', 'a  Confidence (0-1)', 'magma_r'), ('agg_belief', 'b  Belief (Dempster)', 'YlOrRd'),
+    for a, (k, t, cm) in zip(axs, [('agg_confidence', 'a  Confidence ranking (percentile, 0-1)', 'magma_r'), ('agg_belief', 'b  Belief (Dempster)', 'YlOrRd'),
                                    ('agg_uncertainty', 'c  Uncertainty', 'Greys')]):
         v = np.asarray(maps[k], float)
         if not np.isfinite(v).any():
@@ -272,8 +291,40 @@ def _figures(M, T, maps, res):
         if len(occ):
             a.scatter(ox, oy, s=10, marker='*', c='gold', edgecolors='k', linewidths=.3, zorder=5)
         decorate(a, T); a.set_title(t, fontsize=9, loc='left')
-    save(fig, 'st_agg_confidence.png', 'Aggregate confidence (weights of evidence + evidential belief with the contact-proximity '
-                                       'evidence), its belief and its uncertainty; blue outline: inferred primary haloes.')
+    save(fig, 'st_agg_confidence.png', 'Confidence RANKING (percentile of the ground: 0.9 = better than 90% of the ground; '
+                                       'weights of evidence + evidential belief with the contact-proximity evidence), its '
+                                       'belief and its uncertainty; blue outline: inferred primary haloes.')
+    # 2b the calibrated probability, on its own
+    pv = np.asarray(maps['agg_probability'], float)
+    pr = A.get('probability') or {}
+    if np.isfinite(pv).any() and pr.get('reliability'):
+        from matplotlib.colors import LogNorm
+        fig, axs = plt.subplots(1, 2, figsize=(14, max(4.6, 6.0 * aspect + .9)), gridspec_kw=dict(width_ratios=[1.5, 1]))
+        a = axs[0]
+        lo = max(float(np.nanmin(pv[pv > 0])) if (pv > 0).any() else 1e-6, 1e-7)
+        im = a.imshow(img(np.where(pv > 0, pv, np.nan)), extent=ext, cmap='viridis', interpolation='nearest',
+                      norm=LogNorm(vmin=lo, vmax=max(float(np.nanmax(pv)), lo * 10)))
+        cb = plt.colorbar(im, ax=a, shrink=.75); cb.set_label('P(cell holds an occurrence), log scale', fontsize=8)
+        if halo.any():
+            a.contour(XX, YY, halo, levels=[.5], colors='w', linewidths=.6)
+        if len(occ):
+            a.scatter(ox, oy, s=12, marker='*', c='gold', edgecolors='k', linewidths=.3, zorder=5)
+        decorate(a, T)
+        a.set_title(f'a  Probability (calibrated; base rate {pr["base_rate"]:.1e}, cell {1e6 * pr["cell_km2"]:g} m2)',
+                    fontsize=9, loc='left')
+        b = axs[1]; rel = pr['reliability']
+        xs = np.arange(len(rel))
+        b.bar(xs - .2, [r['expected'] for r in rel], .4, color='#41ae76', label='expected (sum of P)')
+        b.bar(xs + .2, [r['observed'] for r in rel], .4, color='#253494', label='observed occurrence cells')
+        b.set_xticks(xs); b.set_xticklabels([r['band'] for r in rel], fontsize=8)
+        b.set_xlabel('ground ranked by probability (share of the area)'); b.set_ylabel('occurrence cells')
+        h_ = pr.get('heldout') or {}
+        b.set_title('b  Calibration (in-sample)' + (f'; held out: median {h_["median_lift"]:.1f}x the base rate' if h_ else ''),
+                    fontsize=9, loc='left')
+        b.legend(fontsize=8, frameon=False)
+        save(fig, 'st_agg_probability.png', 'PROBABILITY that a cell holds an occurrence: the weights-of-evidence posterior '
+                                            'calibrated on the known occurrences (logistic), so expected and observed counts '
+                                            'agree; (b) expected against observed occurrence cells per band of the area.')
     # 3 analytics: limit search, P-A, C-A, halo buffers
     fig, axs = plt.subplots(2, 2, figsize=(12, 9.5))
     a = axs[0, 0]

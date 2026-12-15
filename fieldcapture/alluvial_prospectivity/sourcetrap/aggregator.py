@@ -205,6 +205,52 @@ def fit_confidence(codes, combo_inv, combo_area, occ_combo, layers_k, D_total=No
     return dict(post=post, Bel=B, Dis=Dd, Unc=U, tabs=tabs, ci_ratio=ci)
 
 
+def calibrate(post, area, occ_combo):
+    """Probability that a cell holds a known occurrence, from the WofE posterior by logistic (Platt) calibration on
+    the occurrences: P = 1 / (1 + exp(-(a + b logit(post)))), a and b by binomial maximum likelihood over the
+    combination classes (area cells, d occurrence cells each), b >= 0. The intercept makes the expected number of
+    occurrences equal the observed number, which corrects the over-prediction of WofE when the evidence layers overlap
+    (conditional dependence); b < 1 shrinks over-confident weights. Returns (P per combination, a, b)."""
+    from scipy.optimize import minimize
+    d = np.bincount(occ_combo, minlength=len(post)).astype(float)[:len(post)]
+    pc = np.clip(post, 1e-12, 1 - 1e-12)
+    x = np.log(pc / (1 - pc))
+    xm = float((x * area).sum() / area.sum())
+    xc = x - xm
+
+    def nll(t):
+        z = t[0] + t[1] * xc
+        return float(-(d * z - area * np.logaddexp(0, z)).sum())
+
+    def grad(t):
+        z = t[0] + t[1] * xc; r = d - area / (1 + np.exp(-z))
+        return np.array([-r.sum(), -(r * xc).sum()])
+    D, N = d.sum(), area.sum()
+    a0 = np.log(max(D, .5) / max(N - D, 1))
+    o = minimize(nll, np.array([a0, 1.0]), jac=grad, method='L-BFGS-B', bounds=[(None, None), (0.0, 10.0)])
+    a, b = float(o.x[0]), float(o.x[1])
+    P = 1 / (1 + np.exp(-(a + b * xc)))
+    return P, a - b * xm, b
+
+
+def reliability(P, area, d, cell_km2):
+    """Calibration table: ground ranked by probability, bands by share of the area; expected (sum of P) against
+    observed occurrence cells in each band."""
+    o = np.argsort(-P, kind='mergesort'); cs = np.cumsum(area[o]) / area.sum()
+    start = np.concatenate([[0.0], cs[:-1]])
+    rows, lo = [], 0.0
+    for hi, lab in ((.01, 'top 1%'), (.05, '1-5%'), (.10, '5-10%'), (.25, '10-25%'), (.50, '25-50%'), (1.0, '50-100%')):
+        sel = o[(start >= lo - 1e-12) & (start < hi - 1e-12)]      # a class goes to the band where it starts
+        lo = hi
+        if not len(sel):
+            continue
+        ar = area[sel]
+        rows.append(dict(band=lab, area_km2=round(float(ar.sum()) * cell_km2, 3),
+                         p_min=float(P[sel].min()), p_max=float(P[sel].max()),
+                         expected=round(float((P[sel] * ar).sum()), 2), observed=int(d[sel].sum())))
+    return rows
+
+
 def _wpct(v, area):
     """Area-weighted percentile of every combination value."""
     o = np.argsort(v, kind='mergesort')
@@ -481,6 +527,14 @@ def run(T, maps, layers, pdir, epsg, params, occ, hyb, log=print, cancel=lambda:
         F = fit_confidence(codes, inv, area_c.astype(float), occ_combo, Ks)
         rp = _wpct(F['post'], area_c.astype(float)); rb = _wpct(F['Bel'], area_c.astype(float))
         conf_c = (rp + rb) / 2
+        Pc, ca_, cb_ = calibrate(F['post'], area_c.astype(float), occ_combo)
+        d_c = np.bincount(occ_combo, minlength=len(area_c)).astype(float)
+        prob_info = dict(method='logistic (Platt) calibration of the WofE posterior on the occurrence cells',
+                         a=round(ca_, 4), b=round(cb_, 4), base_rate=D / float(len(vi)), cell_km2=T.cell ** 2 / 1e6,
+                         expected=round(float((Pc * area_c).sum()), 2), observed=int(D),
+                         p_max=float(Pc.max()), p_median=float(np.median(Pc[inv])),
+                         reliability=reliability(Pc, area_c.astype(float), d_c, T.cell ** 2 / 1e6))
+        held_lift = np.full(D, np.nan)
         for L, (nm, _, labs) in enumerate(layers_def):
             t = F['tabs'][L]
             for k, lb in enumerate(labs):
@@ -499,12 +553,21 @@ def run(T, maps, layers, pdir, epsg, params, occ, hyb, log=print, cancel=lambda:
             Fk = fit_confidence(codes, inv, area_c.astype(float), occ_combo[~te], Ks)
             ck = (_wpct(Fk['post'], area_c.astype(float)) + _wpct(Fk['Bel'], area_c.astype(float))) / 2
             held[te] = ck[occ_combo[te]]
+            Pk, _, _ = calibrate(Fk['post'], area_c.astype(float), occ_combo[~te])
+            bk = (~te).sum() / float(len(vi))                  # the training base rate
+            held_lift[te] = Pk[occ_combo[te]] / max(bk, 1e-12)
         hv = held[np.isfinite(held)]
         if len(hv):
             conf_held = dict(n=int(len(hv)), median=round(float(np.median(hv)), 3), auc=round(float(np.mean(hv)), 3),
                              top10=round(100 * float(np.mean(hv >= 0.9)), 1), top25=round(100 * float(np.mean(hv >= 0.75)), 1),
                              groups='leave-one-out' if K == D else f'{K} spatial groups of square tiles')
+            lift = held_lift[np.isfinite(held_lift)]
+            if len(lift):
+                prob_info['heldout'] = dict(n=int(len(lift)), median_lift=round(float(np.median(lift)), 2),
+                                            share_above_base=round(100 * float(np.mean(lift > 1)), 1),
+                                            share_10x=round(100 * float(np.mean(lift >= 10)), 1))
         conf = np.full(n, np.nan); conf[vi] = conf_c[inv]
+        prob = np.full(n, np.nan); prob[vi] = Pc[inv]
         post = np.full(n, np.nan); post[vi] = F['post'][inv]
         bel = np.full(n, np.nan); bel[vi] = F['Bel'][inv]
         dis = np.full(n, np.nan); dis[vi] = F['Dis'][inv]
@@ -516,6 +579,9 @@ def run(T, maps, layers, pdir, epsg, params, occ, hyb, log=print, cancel=lambda:
         boost = np.where((dc <= (halo['width'] or 0)) if dc is not None else False, 1.15, 1.0)
         conf = np.where(valid, np.clip(base * boost, 0, 1), np.nan)
         post = bel = dis = unc = np.full(n, np.nan)
+        prob = np.full(n, np.nan)
+        prob_info = dict(method=None, note='Fewer than 3 occurrences: a probability cannot be calibrated; only the '
+                                           'ranking is mapped.')
         ci_ratio = None
         method = 'fuzzy AND sqrt(H x S), raised by 15% inside the halo buffer (fewer than 3 occurrences: no weights learnt)'
         cv_note = 'Not cross-validated: no occurrences to learn from.'
@@ -551,7 +617,7 @@ def run(T, maps, layers, pdir, epsg, params, occ, hyb, log=print, cancel=lambda:
         lith.sort(key=lambda r: -r['area_km2'])
 
     out = dict(agg_hr_pct=H_, agg_st_pct=S_, agg_class=np.where(valid, cls, np.nan).astype(float),
-               agg_confidence=conf, agg_conf_class=np.where(valid, conf_cls, np.nan).astype(float),
+               agg_confidence=conf, agg_probability=prob, agg_conf_class=np.where(valid, conf_cls, np.nan).astype(float),
                agg_posterior=post, agg_belief=bel, agg_disbelief=dis, agg_uncertainty=unc, agg_plausibility=pls,
                agg_dist_contact=np.where(valid, dc, np.nan) if dc is not None else np.full(n, np.nan),
                agg_contact_mult=np.where(valid, mult, np.nan).astype(float),
@@ -561,6 +627,7 @@ def run(T, maps, layers, pdir, epsg, params, occ, hyb, log=print, cancel=lambda:
                    limits=dict(how=how, medium=med, high=high), search=search, heldout=heldout,
                    class_area=area, occ_in_classes=occ_cls, occ_concordant=int(conc.sum()) if D else 0,
                    halo=halo, confidence=dict(method=method, heldout=conf_held, ci_ratio=ci_ratio, note=cv_note),
+                   probability=prob_info,
                    evidence=ev_rows, ca=ca, pa=pa, lithology=lith)
     summary['interpretation'] = _interpret(summary)
     return out, summary
@@ -588,6 +655,18 @@ def _interpret(s):
                    f'(ROC-AUC {ch["auc"]:.2f}); {ch["top10"]:.0f}% are in the top 10% of the ground.')
     else:
         out.append(f'Confidence: {c["method"]}.')
+    pr = s.get('probability') or {}
+    if pr.get('method'):
+        t = (f'Probability (calibrated on the occurrences, a cell of {1e6 * pr["cell_km2"]:g} m2): from the base rate '
+             f'{pr["base_rate"]:.2e} up to {pr["p_max"]:.3g} ({pr["p_max"] / max(pr["base_rate"], 1e-12):.0f} times the base rate); '
+             f'expected {pr["expected"]:.1f} occurrence cells against {pr["observed"]} observed')
+        if pr.get('heldout'):
+            h_ = pr['heldout']
+            t += (f'; held out, the median left-out occurrence had {h_["median_lift"]:.1f} times the base-rate probability '
+                  f'({h_["share_above_base"]:.0f}% above the base rate, {h_["share_10x"]:.0f}% at 10 times or more)')
+        out.append(t + '. It is the chance that a cell holds a known-type occurrence, not the chance of a deposit.')
+    elif pr.get('note'):
+        out.append(pr['note'])
     if c.get('ci_ratio') is not None:
         r = c['ci_ratio']
         out.append(f'Conditional independence: predicted / observed occurrences {r:.2f}'

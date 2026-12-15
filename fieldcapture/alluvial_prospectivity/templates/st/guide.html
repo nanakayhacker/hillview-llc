@@ -74,11 +74,11 @@
     W<sub>kD</sub> = P(k|D)/P(k|&not;D) and W<sub>k&not;D</sub> = (1 &minus; P(k|D))/(1 &minus; P(k|&not;D)). Each layer is discounted by its
     reliability and the layers are combined by Dempster's rule: Bel = (B<sub>1</sub>B<sub>2</sub> + B<sub>1</sub>U<sub>2</sub> + B<sub>2</sub>U<sub>1</sub>)/&beta;,
     Dis = (D<sub>1</sub>D<sub>2</sub> + D<sub>1</sub>U<sub>2</sub> + D<sub>2</sub>U<sub>1</sub>)/&beta;, Unc = U<sub>1</sub>U<sub>2</sub>/&beta;, &beta; = 1 &minus; B<sub>1</sub>D<sub>2</sub> &minus; D<sub>1</sub>B<sub>2</sub>.</li>
-  <li><b>Sub-blocks and adaptive subzones.</b> Two kinds of candidates. (1) Uniform: the grid is cut into n &times; n squares.
+  <li><b>Sub-blocks and adaptive subzones.</b> Two kinds of candidates. (1) Uniform: the grid is cut into squares, n along the longer side (a long area gets fewer across its short side).
     (2) Adaptive (hierarchical): the area is cut into quarters, and a quarter is cut again only while at least two of its own
     quarters hold the minimum number of samples (or one of them holds twice that, enough to be cut again), down to the chosen depth (default 4). Dense ground ends up in small subzones,
     sparse ground stays in large ones, so each subzone is justified by its own samples. Labels give the path: Q2.4 is the fourth
-    quarter of the second quarter. Every subzone learns its own class weights, pulled towards its parent zone by 10 pseudo-units
+    quarter of the second quarter. Every block and subzone is a square (also at the edge of the area, where it may reach past the data); every subzone learns its own class weights, pulled towards its parent zone by 10 pseudo-units
     and the parent towards its own parent, up to the whole area (hierarchical Dirichlet shrinkage): a subzone with few samples keeps
     its parent's relation, one with many learns its own geological setting. The optimiser chooses among all candidates (1 = one
     model); a split is offered only if at least two parts hold the minimum number of samples.
@@ -151,7 +151,14 @@
     and S is not counted twice), (b) contact distance band x multiplicity. Weights of evidence with an area-proportional
     pseudo-count give a posterior; evidential belief functions (Bel, Dis, Unc, Pls) are combined by Dempster's rule.
     Confidence = mean of the percentile of the posterior and the percentile of Bel. It is checked on spatial groups of held-out
-    occurrences (ROC-AUC, share in the top 10%).</li>
+    occurrences (ROC-AUC, share in the top 10%). This is a <b>ranking</b>: it is mapped as <code>agg_confidence_rank.tif</code>.</li>
+  <li><b>Probability.</b> The posterior is a probability only if the evidence layers are conditionally independent, which they rarely are.
+    So it is calibrated on the occurrences (logistic, or Platt, calibration): P = 1 / (1 + exp(-(a + b logit(posterior)))), with a and b
+    by binomial maximum likelihood over the evidence-combination classes (each class: area in cells, occurrence cells inside), b between
+    0 and 10. By construction the expected number of occurrence cells (sum of P) equals the observed number. The reliability table
+    compares expected and observed per area band; the held-out lift (P at a left-out occurrence, with weights learnt without its spatial
+    group, over the base rate) is the independent check. Mapped as <code>agg_probability.tif</code>; needs 3 or more occurrences.
+    Ranking orders ground; probability says how likely a single cell is to hold an occurrence (small, since occurrences are rare).</li>
   <li><b>Quantisation analytics.</b> Concentration-area fractal (three straight segments of log area &ge; v against log v; the two breaks
     give low / moderate / high confidence classes), prediction-area plot (where the occurrence and area curves cross: normalised
     density Nd = %occurrences / %area, weight ln Nd), and a per-lithology table.</li>
@@ -166,12 +173,13 @@
 </ul>
 <h3>Outputs (run CRS)</h3>
 <ul class="ap-small">
-  <li><code>aggregator.tif</code> (13 bands: H, S, class, confidence, confidence class, posterior, Bel, Dis, Unc, Pls, distance to contact,
-    multiplicity, halo), <code>agg_class.tif</code> (colour table), <code>agg_confidence.tif</code>.</li>
-  <li><code>agg_tiles.shp</code>: every tile with H, S, class, confidence and its class, posterior, Bel, Dis, Unc, Pls, contact distance,
+  <li><code>aggregator.tif</code> (14 bands: H, S, class, confidence ranking, confidence class, posterior, Bel, Dis, Unc, Pls, distance to
+    contact, multiplicity, halo, probability), <code>agg_class.tif</code> (colour table), <code>agg_confidence_rank.tif</code> (ranking,
+    percentile 0-1) and <code>agg_probability.tif</code> (calibrated probability per cell), each a separate map.</li>
+  <li><code>agg_tiles.shp</code>: every tile with H, S, class, confidence ranking and its class, probability (PROB mean, PROB_MAX), posterior, Bel, Dis, Unc, Pls, contact distance,
     multiplicity, halo flag and lithology. <code>agg_zones.shp</code>: connected concordant zones ranked by confidence, with area,
-    occurrences, halo share and centre. <code>agg_haloes.shp</code>: inferred primary haloes, junctions flagged.</li>
-  <li>CSV tables of the limit search, held-out groups, evidence weights, halo buffers, lithology and prediction-area curve.</li>
+    occurrences, halo share, probability (PROB_MEAN, PROB_MAX, PROB_ANY = 1 - product of (1 - p), the chance of at least one occurrence) and centre. <code>agg_haloes.shp</code>: inferred primary haloes, junctions flagged.</li>
+  <li>CSV tables of the limit search, held-out groups, evidence weights, halo buffers, lithology, prediction-area curve and probability calibration (<code>agg_probability_calibration.csv</code>).</li>
 </ul>
 <p class="muted ap-small">Synthetic tests (two geological settings, five planted sources, 30 labelled occurrences, a stand-in
   hard-rock map). <b>Good hard-rock map</b> (planted-source AUC 0.99): the concordant zone covered 6.9% of the ground and held 99.6% of

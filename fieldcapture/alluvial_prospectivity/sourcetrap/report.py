@@ -345,12 +345,35 @@ def _aggregator(res, figs, M):
               ('table', ['Layer', 'Class', 'Area (km2)', 'Occurrences', 'W', 'Bel', 'Dis', 'Unc'],
                [[r['layer'], r['cls'], _f(r['area_km2'], 3), str(r['occurrences']), _f(r['W'], 2), _f(r['Bel'], 3), _f(r['Dis'], 3),
                  _f(r['Unc'], 3)] for r in ev if r['area_km2'] > 0][:40])]
-    for k in ('st_agg_map.png', 'st_agg_confidence.png', 'st_agg_analytics.png'):
+    PB = A.get('probability') or {}
+    B += [('h2', 'Confidence as a ranking and as a probability'),
+          ('p', 'Two separate maps. The confidence ranking (agg_confidence_rank.tif, 0-1) is the percentile of the ground: 0.95 '
+                'ranks above 95% of the area; use it to order ground. The probability (agg_probability.tif) is the chance that a '
+                'cell holds a known-type occurrence, from a logistic (Platt) calibration of the weights-of-evidence posterior on '
+                'the occurrences: P = 1 / (1 + exp(-(a + b logit(posterior)))), a and b by binomial maximum likelihood.')]
+    if PB.get('method'):
+        t = (f'a = {PB["a"]:.3f}, b = {PB["b"]:.3f}. Base rate {100 * PB["base_rate"]:.3f}% per cell; highest probability '
+             f'{100 * PB["p_max"]:.2f}%, median {100 * PB["p_median"]:.2g}%. Expected {PB["expected"]:.1f} occurrence cells against '
+             f'{PB["observed"]} observed (equal by construction).')
+        ho = PB.get('heldout')
+        if ho:
+            t += (f' Held out by spatial group ({ho["n"]} occurrences): median lift {ho["median_lift"]:.1f} times the base rate; '
+                  f'{ho["share_above_base"]:.0f}% above the base rate, {ho["share_10x"]:.0f}% at ten times it or more.')
+        B += [('p', t)]
+        if PB.get('reliability'):
+            B += [('table', ['Ground ranked by probability', 'Area (km2)', 'P min %', 'P max %', 'Expected', 'Observed'],
+                   [[r['band'], _f(r['area_km2'], 3), f"{100 * r['p_min']:.2g}", f"{100 * r['p_max']:.2g}", _f(r['expected'], 2),
+                     str(r['observed'])] for r in PB['reliability']])]
+    else:
+        B += [('p', PB.get('note') or 'No probability was calibrated; only the ranking is mapped.')]
+    for k in ('st_agg_map.png', 'st_agg_confidence.png', 'st_agg_probability.png', 'st_agg_analytics.png'):
         if k in figs:
             B += [('img', M(k), figs[k])]
-    B += [('p', 'Outputs: aggregator.tif (13 bands), agg_class.tif, agg_confidence.tif, agg_tiles.shp (every tile with its '
-                'class and confidence), agg_zones.shp (ranked concordant zones), agg_haloes.shp (inferred primary haloes), all '
-                'in the run CRS. The classes and confidence rank ground for ground truthing; they are not probabilities of a deposit.')]
+    B += [('p', 'Outputs: aggregator.tif (14 bands), agg_class.tif, agg_confidence_rank.tif (ranking), agg_probability.tif '
+                '(calibrated probability), agg_probability_calibration.csv, agg_tiles.shp (every tile with its class, ranking '
+                'and probability), agg_zones.shp (ranked concordant zones), agg_haloes.shp (inferred primary haloes), all in the '
+                'run CRS. The classes and ranking order ground for ground truthing; the probability refers to known-type '
+                'occurrences in the training data and does not prove a deposit.')]
     return B
 
 

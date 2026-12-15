@@ -326,7 +326,7 @@ def check_sourcetrap(c: Client, synthetic: Path):
                  'rasters/hybrid_prospectivity.tif', 'rasters/hybrid_class.tif', 'maps/st_hybrid_map.png',
                  'vectors/hybrid_tiles.shp', 'vectors/hybrid_tiles.shx', 'vectors/hybrid_tiles.dbf',
                  'vectors/hybrid_tiles.prj', 'vectors/hybrid_tiles.cpg', 'vectors/hybrid_blocks.shp', 'tables/hybrid_cv.csv',
-                 'vectors/hybrid_subzones.shp', 'rasters/aggregator.tif', 'rasters/agg_class.tif', 'rasters/agg_confidence.tif',
+                 'vectors/hybrid_subzones.shp', 'rasters/aggregator.tif', 'rasters/agg_class.tif', 'rasters/agg_confidence_rank.tif',
                  'vectors/agg_tiles.shp', 'vectors/agg_tiles.prj', 'vectors/agg_zones.shp', 'maps/st_agg_map.png',
                  'maps/st_agg_analytics.png', 'tables/agg_zones.csv'):
         assert need in names, need

@@ -657,8 +657,10 @@ ST_PARAMETERS = [
          default=5, min=3, max=10),
     dict(key='hybrid_blocks', group='Hybrid model', label='Block counts the optimiser may choose (n x n blocks)', type='text',
          default='auto',
-         help='auto = 1, 2, 3, 4 or 6 blocks a side. Each block learns its own evidence weights, pulled to the whole '
-              'area\'s where it has few samples. 1 = one model for the whole area. The optimiser picks the count.'),
+         help='auto = 1, 2, 3, 4 or 6 square blocks along the longer side of the area (a long area gets fewer squares '
+              'across its short side; every block and subzone is a square, also at the edge). Each block learns its own '
+              'evidence weights, pulled to the whole area\'s where it has few samples. 1 = one model for the whole area. '
+              'The optimiser picks the count.'),
     dict(key='hybrid_min_block_samples', group='Hybrid model', label='Samples a block needs to count as informed',
          type='int', default=12, min=3, max=200,
          help='A split into n x n blocks is offered only if at least two blocks hold this many samples. The same '

@@ -126,8 +126,8 @@ def _tiles(T, maps, params):
     mean, cnt = agg(hy)
     keep = cnt > 0
     ii, jj = np.nonzero(keep)
-    x0 = T.grid.x0 + jj * f * T.cell; x1 = np.minimum(x0 + f * T.cell, T.grid.x0 + T.W * T.cell)
-    y1 = T.grid.y1 - ii * f * T.cell; y0 = np.maximum(y1 - f * T.cell, T.grid.y1 - T.H * T.cell)
+    x0 = T.grid.x0 + jj * f * T.cell; x1 = x0 + f * T.cell          # square tiles, also at the grid edge
+    y1 = T.grid.y1 - ii * f * T.cell; y0 = y1 - f * T.cell
     cls_of = lambda v: np.select([v >= t for t, _, _ in CLASSES[:-1]], [c for _, c, _ in CLASSES[:-1]], 1)
     d = dict(TILE_ID=np.arange(1, len(ii) + 1), ROW=ii + 1, COL=jj + 1, CELLS=cnt[keep].astype(int),
              HYB_MEAN=np.round(mean[keep], 4), HYB_MAX=np.round(agg(hy, 'max')[keep], 4))

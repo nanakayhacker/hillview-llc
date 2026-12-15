@@ -15,7 +15,7 @@
 {% if res.aggregator and res.aggregator.class_area %}{% set ca = res.aggregator.class_area %}<p class="ap-small muted">The <b>Aggregator</b> layers
   overlay the hard-rock map and the tracing: {{ (ca['Concordant high'] + ca['Concordant medium-high'])|ap_num(2) }} km&sup2; is concordant
   (dark red / red){% if res.aggregator.occurrences %}, holding {{ res.aggregator.occ_concordant }} of {{ res.aggregator.occurrences }} known occurrences{% endif %};
-  purple is hard-rock only, blue tracing only. Click a cell for its confidence of source mineralisation.
+  purple is hard-rock only, blue tracing only. Two separate layers give the confidence: <b>Confidence ranking</b> (percentile of the ground, to order targets) and <b>Probability</b> (calibrated chance that the cell holds an occurrence; only with 3 or more occurrences). Click a cell for both.
   <a href="{{ url_for('.validation', pid=p.id, rid=r.id) }}#aggregator">Checks</a>.</p>
 {% elif res.aggregator and res.aggregator.skipped %}<p class="ap-small muted">Aggregator: {{ res.aggregator.skipped }}</p>{% endif %}
 <div class="ap-mapwrap">

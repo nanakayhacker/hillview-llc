@@ -417,7 +417,11 @@ def web_layers(web, T, LR, maps, res, vec):
         from .aggregator import CLASSES as ACL, CLASS_COLOURS as ACC
         add_r('agg_class', 'Aggregate class (hard-rock x tracing)', maps['agg_class'], None, None, None, 'class', 'Aggregator',
               cat={c: ACC[c] for c, _ in ACL}, names=dict(ACL))
-        add_r('agg_confidence', 'Aggregate confidence (0-1)', maps['agg_confidence'], 'magma_r', 0, 1, '0-1', 'Aggregator')
+        add_r('agg_confidence', 'Confidence ranking (percentile, 0-1)', maps['agg_confidence'], 'magma_r', 0, 1, 'percentile', 'Aggregator')
+        pr = np.asarray(maps.get('agg_probability', np.full(T.H * T.W, np.nan)), float)
+        if np.isfinite(pr).any():
+            add_r('agg_probability', 'Probability of an occurrence per cell (calibrated)', pr, 'viridis', 0,
+                  float(max(np.nanpercentile(pr, 99.5), 1e-6)), 'probability', 'Aggregator')
         add_r('agg_hr_pct', 'Hard-rock prospectivity (percentile, common ground)', maps['agg_hr_pct'], 'Purples', 0, 1, 'percentile', 'Aggregator')
         add_r('agg_st_pct', 'Tracing source confidence (percentile, common ground)', maps['agg_st_pct'], 'Blues', 0, 1, 'percentile', 'Aggregator')
         if np.isfinite(np.asarray(maps['agg_uncertainty'], float)).any():

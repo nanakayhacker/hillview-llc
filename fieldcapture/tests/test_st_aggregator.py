@@ -94,6 +94,35 @@ def test_quadtree_splits_only_where_the_samples_justify_it():
     assert len(q0['leaves']) == 1 and q0['leaves'][0]['label'] == 'whole area'
 
 
+def test_quadtree_subzones_are_nested_squares_on_an_oblong_grid():
+    rng = np.random.default_rng(1)
+    H_, W_ = 70, 100
+    r = rng.integers(0, H_, 400); c = rng.integers(0, W_, 400)
+    q = hybrid._quadtree(H_, W_, r, c, min_s=10, dmax=3)
+    cover = np.zeros((H_, W_), int)
+    for l in q['leaves']:
+        cover[l['r0']:l['r0'] + l['size'], l['c0']:l['c0'] + l['size']] += 1
+    assert (cover == 1).all()                                  # every grid cell in exactly one square subzone
+    root = 8 * int(np.ceil(100 / 8))                           # 2**dmax divides the root side
+    for l in q['leaves']:
+        assert root % l['size'] == 0 and root // l['size'] == 2 ** l['depth']   # halves exactly at every depth
+        assert l['r0'] % l['size'] == 0 and l['c0'] % l['size'] == 0            # aligned inside its parent square
+
+
+def test_probability_calibration_matches_the_occurrences_and_keeps_the_order():
+    post = np.array([.001, .01, .05, .2, .6])
+    area = np.array([5000., 2000., 500., 100., 20.])
+    occ = np.repeat(np.arange(5), [2, 3, 4, 5, 3])             # occurrence cells per combination class
+    P, a, b = agg.calibrate(post, area, occ)
+    assert (P * area).sum() == pytest.approx(len(occ), rel=1e-3)          # expected = observed
+    assert np.all(np.diff(P) > 0) and 0 <= b <= 10                         # monotone in the posterior
+    pc = np.clip(post, 1e-12, 1 - 1e-12)
+    assert P == pytest.approx(1 / (1 + np.exp(-(a + b * np.log(pc / (1 - pc))))), rel=1e-9)
+    rows = agg.reliability(P, area, np.bincount(occ, minlength=5).astype(float), 0.0025)
+    assert sum(r['observed'] for r in rows) == len(occ)
+    assert sum(r['expected'] for r in rows) == pytest.approx(len(occ), abs=0.05)
+
+
 def test_hierarchical_shrinkage_pulls_an_empty_subzone_to_its_parent_not_the_region():
     from types import SimpleNamespace
     H = SimpleNamespace(nL=1, K=np.array([2]))
@@ -209,8 +238,20 @@ def test_aggregator_gis_files_carry_the_crs_and_the_confidence(agg_run):
     res, rdir, _, _ = agg_run
     out = rdir / 'outputs'
     with rasterio.open(out / 'rasters' / 'aggregator.tif') as s:
-        assert s.crs.to_epsg() == 32620 and s.count == 13
-        assert 'agg_confidence' in s.descriptions and 'agg_class' in s.descriptions
+        assert s.crs.to_epsg() == 32620 and s.count == 14
+        assert {'agg_confidence', 'agg_class', 'agg_probability'} <= set(s.descriptions)
+    # ranking and probability: two separate maps
+    with rasterio.open(out / 'rasters' / 'agg_confidence_rank.tif') as s:
+        rk = s.read(1, masked=True)
+        assert s.crs.to_epsg() == 32620 and 0 <= rk.min() and rk.max() <= 1
+    with rasterio.open(out / 'rasters' / 'agg_probability.tif') as s:
+        pr = s.read(1, masked=True)
+        assert s.crs.to_epsg() == 32620 and 0 < pr.min() and pr.max() < 1
+    PB = res['aggregator']['probability']
+    assert PB['method'] and PB['expected'] == pytest.approx(PB['observed'], rel=0.02)
+    assert PB['heldout']['n'] > 0 and PB['heldout']['median_lift'] > 1        # left-out occurrences above the base rate
+    assert (out / 'tables' / 'agg_probability_calibration.csv').exists()
+    assert (out / 'maps' / 'st_agg_probability.png').stat().st_size > 20_000
     with rasterio.open(out / 'rasters' / 'agg_class.tif') as s:
         assert s.crs.to_epsg() == 32620 and s.colormap(1)[5][:3] == (0x7f, 0x00, 0x00)
     for name in ('agg_tiles', 'agg_zones', 'agg_haloes', 'hybrid_subzones'):
@@ -220,14 +261,23 @@ def test_aggregator_gis_files_carry_the_crs_and_the_confidence(agg_run):
         assert g.crs.to_epsg() == 32620 and len(g), name
     t = gpd.read_file(out / 'vectors' / 'agg_tiles.shp')
     assert {'HR_PCT', 'ST_PCT', 'AGG_CLS', 'CONF', 'CONF_CLS', 'POST', 'BEL', 'DIS', 'UNC', 'PLS', 'D_CONT', 'MULT',
-            'HALO', 'LITH'} <= set(t.columns)
+            'HALO', 'LITH', 'PROB', 'PROB_MAX'} <= set(t.columns)
+    assert (t['PROB_MAX'] >= t['PROB'] - 1e-12).all()
     assert t['CONF'].between(0, 1).all()
     zs = gpd.read_file(out / 'vectors' / 'agg_zones.shp')
     assert (zs['CLS_MAX'] >= 4).all() and zs['RANK'].is_monotonic_increasing
     sz = gpd.read_file(out / 'vectors' / 'hybrid_subzones.shp')
     assert {'SUBZONE', 'DEPTH', 'SAMPLES', 'SCORE_MEAN', 'ROLE'} <= set(sz.columns)
     assert sz.area.sum() == pytest.approx(sz.union_all().area, rel=1e-6)        # subzones do not overlap
-    for f in ('st_agg_map.png', 'st_agg_confidence.png', 'st_agg_analytics.png'):
+    assert {'PROB_MEAN', 'PROB_MAX', 'PROB_ANY'} <= set(zs.columns)
+    # every block, subzone and tile is a square
+    for name in ('hybrid_subzones', 'hybrid_blocks', 'agg_tiles', 'hybrid_tiles'):
+        g = gpd.read_file(out / 'vectors' / f'{name}.shp')
+        b = g.bounds
+        w, h = b.maxx - b.minx, b.maxy - b.miny
+        assert np.allclose(w, h, rtol=1e-9, atol=1e-6), name
+        assert np.allclose(g.area, w * h, rtol=1e-9), name           # axis-aligned squares, not clipped polygons
+    for f in ('st_agg_map.png', 'st_agg_confidence.png', 'st_agg_probability.png', 'st_agg_analytics.png'):
         assert (out / 'maps' / f).stat().st_size > 20_000, f
     for f in ('agg_limits_search.csv', 'agg_evidence.csv', 'agg_halo_buffers.csv', 'agg_zones.csv', 'hybrid_subzones.csv'):
         assert (out / 'tables' / f).exists(), f

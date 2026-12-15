@@ -88,6 +88,7 @@
     {% if A.heldout %}<div><span>Held out</span><b>{{ A.heldout.capture_pct|ap_num(0) }}% in {{ A.heldout.area_pct|ap_num(1) }}%</b><em>of the left-out occurrences in that share of the ground (ratio {{ A.heldout.ratio|ap_num(1) }}; {{ A.heldout.groups }})</em></div>{% endif %}
     {% if A.confidence.heldout %}<div><span>Confidence, held out</span><b>AUC {{ A.confidence.heldout.auc|ap_num(2) }}</b><em>{{ A.confidence.heldout.top10|ap_num(0) }}% of left-out occurrences in the top 10%</em></div>{% endif %}
     {% if A.confidence.ci_ratio %}<div><span>Conditional independence</span><b>{{ A.confidence.ci_ratio|ap_num(2) }}</b><em>predicted / observed occurrences (0.85-1.15 fine; above: read the posterior as a ranking)</em></div>{% endif %}
+    {% set PB = A.probability %}{% if PB and PB.method %}<div><span>Probability (calibrated)</span><b>max {{ (100 * PB.p_max)|ap_num(2) }}% per cell</b><em>base rate {{ (100 * PB.base_rate)|ap_num(3) }}%; expected {{ PB.expected|ap_num(1) }} against {{ PB.observed }} occurrence cells{% if PB.heldout %}; held out, median {{ PB.heldout.median_lift|ap_num(1) }}x the base rate{% endif %}</em></div>{% endif %}
     {% if A.halo.width %}<div><span>Primary halo buffer</span><b>{{ A.halo.width|ap_num(0) }} m</b><em>{{ A.halo.status }}; {{ A.halo.halo_km2|ap_num(2) }} km&sup2; halo, {{ A.halo.junction_km2|ap_num(2) }} km&sup2; at contact junctions</em></div>{% endif %}
   </div>
   <h4>What the results say</h4>
@@ -97,6 +98,18 @@
     <tr><th>Class</th><th>Area (km&sup2;)</th><th>Share</th><th>Occurrences</th></tr>
     {% for k, v in ca.items() %}<tr><td>{{ k }}</td><td>{{ v|ap_num(3) }}</td><td>{{ (100 * v / A.common_km2)|round(1) }}%</td><td>{{ (A.occ_in_classes or {}).get(k, 0) }}</td></tr>{% endfor %}
   </table></div>
+  <h4>Confidence as a ranking and as a probability</h4>
+  <p class="ap-small">Two maps answer two questions. <b>Confidence ranking</b> (agg_confidence_rank.tif, 0-1) is the percentile of the ground:
+    0.95 means the cell ranks above 95% of the area. Use it to order ground for follow-up.
+    {% if PB and PB.method %}<b>Probability</b> (agg_probability.tif) is the chance that a cell holds a known-type occurrence, from a
+    {{ PB.method }} (a = {{ PB.a|ap_num(3) }}, b = {{ PB.b|ap_num(3) }}). It is an absolute number: small for every cell, because occurrences are rare.
+    {% if PB.heldout %}Held out by spatial group, {{ PB.heldout.share_above_base|ap_num(0) }}% of the left-out occurrences sit above the base rate and
+    {{ PB.heldout.share_10x|ap_num(0) }}% at ten times it or more.{% endif %}{% else %}{{ (PB or {}).note or 'No probability was calibrated.' }}{% endif %}</p>
+  {% if PB and PB.reliability %}<div class="table-wrap"><table class="ap-compact">
+    <tr><th>Ground ranked by probability</th><th>Area (km&sup2;)</th><th>Probability range</th><th>Expected occurrences</th><th>Observed</th></tr>
+    {% for r in PB.reliability %}<tr><td>{{ r.band }}</td><td>{{ r.area_km2|ap_num(2) }}</td><td>{{ '%.2g'|format(100 * r.p_min) }} to {{ '%.2g'|format(100 * r.p_max) }}%</td><td>{{ r.expected|ap_num(1) }}</td><td>{{ r.observed }}</td></tr>{% endfor %}
+  </table></div>
+  <p class="muted ap-small">A well calibrated probability has expected close to observed in each band. The training occurrences fix the totals, so read the held-out lift as the independent check.</p>{% endif %}
   {% if A.halo.buffers %}<h4>Contact buffers tested for the halo</h4>
   <div class="table-wrap"><table class="ap-compact">
     <tr><th>Buffer (m)</th><th>Area %</th><th>Occurrences inside</th><th>C</th><th>C / s(C)</th></tr>
@@ -107,7 +120,7 @@
     <tr><th>Lithology</th><th>Area (km&sup2;)</th><th>Occurrences</th><th>Concordant %</th><th>Mean confidence</th><th>Halo (km&sup2;)</th></tr>
     {% for l in A.lithology[:15] %}<tr><td>{{ l.lithology }}</td><td>{{ l.area_km2|ap_num(2) }}</td><td>{{ l.occurrences }}</td><td>{{ l.concordant_pct|ap_num(1) }}</td><td>{{ l.mean_confidence|ap_num(2) }}</td><td>{{ l.halo_km2|ap_num(3) }}</td></tr>{% endfor %}
   </table></div>{% endif %}
-  <p class="muted ap-small">Downloads (Files page): aggregator.tif, agg_class.tif, agg_confidence.tif, agg_tiles.shp, agg_zones.shp, agg_haloes.shp, all in the run CRS.
+  <p class="muted ap-small">Downloads (Files page): aggregator.tif (14 bands), agg_class.tif, agg_confidence_rank.tif, agg_probability.tif, agg_probability_calibration.csv, agg_tiles.shp, agg_zones.shp, agg_haloes.shp, all in the run CRS.
     The classes and confidence rank ground for ground truthing; they do not prove a deposit.</p>
 </div>
 {% elif A and A.skipped %}
