@@ -100,7 +100,9 @@
     the first inner fold are pruned. <b>Stage 2</b>: the evolutionary optimisers refine the finalists (best lower bound = inner score minus its
     standard error) starting from their tuned settings, now also choosing layers and autoencoder variants. <b>Over-fitting guard:</b> in both
     stages the least flexible setting within one standard error of the best is kept (Breiman et al. 1984; Hastie et al. 2009), which counters
-    the optimism of picking the best of many trials (Cawley &amp; Talbot 2010); every score that decides anything comes from folds the model was
+    the optimism of picking the best of many trials (Cawley &amp; Talbot 2010). <b>Under-fitting guard:</b> that setting is never worse on the inner
+    folds than the starting point (the library defaults in stage 1, the tuned settings in stage 2), and stage 1 carries no per-input penalty,
+    so the rule cannot simplify a model below what it can learn; every score that decides anything comes from folds the model was
     not fitted on, and the outer folds are never seen in tuning (Varma &amp; Simon 2006). <b>Fit flags</b> on the leaderboard: underfit when a
     model does not fit its own training rows better than the best model predicts unseen ground; overfit when its held-out score is clearly below
     the best while far below its training score, or when its inner score exceeds its held-out score by more than 0.10.</li>

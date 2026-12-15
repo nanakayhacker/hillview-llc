@@ -17,7 +17,8 @@ number of trials and the same time cap, on the same inner spatial folds:
   pruning   median rule after the first inner fold (a trial below the median of earlier trials at the same fold
             stops), which saves most of the cost of poor trials without seeing other data
   choice    one-standard-error rule: among the completed trials within one standard error (over the inner folds)
-            of the best, the least flexible configuration (`models.capacity`) is kept. This counters the selection
+            of the best, and no worse than the library defaults, the least flexible configuration
+            (`models.capacity`) is kept. This counters the selection
             optimism that grows with the number of trials (Cawley & Talbot 2010) and prefers the simpler model when
             the data cannot tell the difference (Breiman et al. 1984; Hastie et al. 2009)
 Each tuned algorithm is a candidate of its own ('tuned:<algorithm>') and is scored on the outer folds like every
@@ -49,14 +50,19 @@ except Exception:                                   # pragma: no cover - the rac
     HAVE_OPTUNA = False
 
 
-def one_se_pick(entries):
+def one_se_pick(entries, floor=None):
     """entries: list of (score, se, cfg). The least flexible configuration whose score is within one standard error
-    of the best. Returns (score, se, cfg, n_within)."""
+    of the best, and not below `floor` (the score of the configuration the search started from: the library defaults
+    in stage 1, the tuned configurations in stage 2), so the rule can trade flexibility for simplicity but never pick
+    a configuration that fits the inner folds worse than the starting point (no under-fitting by the rule itself).
+    Returns (score, se, cfg, n_within)."""
     ok = [e for e in entries if e[2] is not None and np.isfinite(e[0])]
     if not ok:
         return None
     best = max(ok, key=lambda e: e[0])
     lim = best[0] - (best[1] if np.isfinite(best[1]) else 0.0)
+    if floor is not None and np.isfinite(floor):
+        lim = max(lim, min(float(floor), best[0]))
     within = [e for e in ok if e[0] >= lim]
     pick = min(within, key=lambda e: (M.capacity(e[2]), -e[0]))
     return pick[0], pick[1], pick[2], len(within)
@@ -91,13 +97,16 @@ def study_algorithm(d, space, algo, rows, params, seed, cancel=None):
     folds = spatial_folds(d, rows, int(params['inner_folds']), seed)
     n_trials = max(2, int(params.get('race_trials') or 20))
     mins = float(params.get('race_minutes') or 0)
-    pars = float(params.get('parsimony') or 0)
+    # no per-component penalty here: every layer is used in stage 1, and a penalty would push the study towards the
+    # smallest input sets (autoencoder codes alone), which carry less information - under-fitting, not parsimony.
+    # Over-fitting is guarded by the one-standard-error rule; layer selection is left to stage 2.
     active = M.ACTIVE_GENES.get(algo, (0, 1, 2, 3))
     base = space.baseline(algo)
     inps = M.INPUT_SETS if (space.use_ae and algo != 'CNN') else ['raw']
     use_w = space.use_wofe and algo != 'CNN'
     nae = max(len(space.d.Z), 1) if space.use_ae else 1
     entries, trace, hist = [], [], []
+    start = {}                                                  # score of the library defaults (trial 0)
     t0 = time.time(); n_pruned = 0; timed_out = False
 
     def record(score, se, cfg):
@@ -132,8 +141,10 @@ def study_algorithm(d, space, algo, rows, params, seed, cancel=None):
                 if i < len(folds) - 1 and trial.should_prune():
                     raise optuna.TrialPruned()
             aps = _fold_scores(d, cfg, folds, seed, rep)
-            score = float(np.mean(aps)) - pars * cfg['ncomp']
+            score = float(np.mean(aps))
             record(score, _se(aps), cfg)
+            if trial.number == 0:
+                start['default'] = score
             return score
 
         def stop(st, tr):
@@ -164,10 +175,12 @@ def study_algorithm(d, space, algo, rows, params, seed, cancel=None):
             cfg = _cfg(space, algo, h, inp, int(rng.integers(nae)) if 'latent' in inp else 0,
                        bool(k and use_w and rng.random() > .5))
             aps = _fold_scores(d, cfg, folds, seed)
-            record(float(np.mean(aps)) - pars * cfg['ncomp'], _se(aps), cfg)
+            record(float(np.mean(aps)), _se(aps), cfg)
+            if k == 0:
+                start['default'] = float(np.mean(aps))
             n_done += 1
         sampler_name = 'random search (Optuna not installed)'
-    pick = one_se_pick(entries)
+    pick = one_se_pick(entries, floor=start.get('default'))
     if pick is None:                                            # every trial failed: the untuned defaults
         cfg = base; score, se, n_within = np.nan, np.nan, 0
     else:
@@ -175,6 +188,7 @@ def study_algorithm(d, space, algo, rows, params, seed, cancel=None):
     best = max((e[0] for e in entries), default=np.nan)
     info = dict(algo=algo, sampler=sampler_name, trials=int(n_done), completed=len(entries), pruned=int(n_pruned),
                 timed_out=bool(timed_out), seconds=round(time.time() - t0, 1), best_inner=float(best),
+                default_inner=float(start.get('default', np.nan)),
                 chosen_inner=float(score), chosen_se=float(se), within_1se=int(n_within),
                 lower_bound=float(score - se) if np.isfinite(score) and np.isfinite(se) else np.nan,
                 capacity=round(M.capacity(cfg), 3))

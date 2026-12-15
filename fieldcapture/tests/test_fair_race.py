@@ -30,6 +30,17 @@ def test_one_se_rule_keeps_the_least_flexible_setting_that_the_data_cannot_tell_
     assert M.capacity(_cfg('kNN', [.1, 0, 0, 0])) > M.capacity(_cfg('kNN', [.9, 0, 0, 0]))   # small k = flexible
 
 
+def test_one_se_rule_never_falls_below_the_starting_configuration():
+    deep = _cfg('RandomForest', [.5, 1.0, 0.0, .5])
+    mid = _cfg('RandomForest', [.5, 0.6, 0.4, .5])
+    stump = _cfg('RandomForest', [.5, 0.0, 1.0, .0])
+    E = [(0.80, 0.05, deep), (0.78, 0.05, mid), (0.76, 0.05, stump)]
+    assert race.one_se_pick(E)[2] is stump                     # within one SE: the simplest
+    pick = race.one_se_pick(E, floor=0.77)                     # the defaults scored 0.77: nothing worse is kept
+    assert pick[2] is mid and pick[3] == 2
+    assert race.one_se_pick(E, floor=0.95)[2] is deep          # a floor above the best keeps the best
+
+
 def test_every_algorithm_reads_only_its_active_genes():
     for algo, active in M.ACTIVE_GENES.items():
         assert algo in catalog.ALGORITHMS and algo in M.CAPACITY

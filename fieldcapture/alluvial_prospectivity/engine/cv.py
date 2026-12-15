@@ -138,7 +138,9 @@ def run_candidate(d, space, cand, tr, params, seed, pred_cells, cancel=None, kee
             sp = M.Space(d, list(warm), space.use_ae, space.use_wofe)
             obj = tune(d, sp, cand[4:], tr, params, seed, cancel, init=[sp.encode(c) for c in warm.values()],
                        budget=int(params.get('refine_budget') or params['budget']))
-            pick = race.one_se_pick(obj.entries)
+            wk = {M.cfg_key(sp.decode(sp.encode(c))) for c in warm.values()}
+            start = [e[0] for e in obj.entries if M.cfg_key(e[2]) in wk]       # the tuned starting points
+            pick = race.one_se_pick(obj.entries, floor=max(start) if start else None)
             cfg = pick[2] if pick else sp.decode(obj.bestg)
             out = dict(cfg=cfg, inner=pick[0] if pick else obj.best, hist=obj.hist, trace=obj.trace, evals=obj.n,
                        timed_out=obj.timed_out, refined_from=list(warm), within_1se=pick[3] if pick else 1)

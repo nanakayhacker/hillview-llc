@@ -246,7 +246,7 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
             if float(params.get('race_minutes') or 0) > 0 else '') + f'); then the evolutionary optimisers refine the '
             f'{int(params["race_finalists"])} best of each fold for {int(params["refine_budget"])} evaluations, '
             f'warm-started from their tuned configurations. Both stages keep the least flexible configuration within one '
-            f'standard error of the best.')
+            f'standard error of the best, never one that scores below the starting configuration.')
     elif float(params.get('search_minutes') or 0) > 0:
         log(f'Each optimiser search stops after {float(params["search_minutes"]):g} min or {int(params["budget"])} '
             f'evaluations, whichever comes first.')
@@ -501,6 +501,7 @@ def run(run_dir: Path, layers: list, params: dict, epsg: int, pdir: Path, projec
                            timed_out=int(sum(q['timed_out'] for q in qs)),
                            inner=float(np.nanmean([q['chosen_inner'] for q in qs])),
                            best_inner=float(np.nanmean([q['best_inner'] for q in qs])),
+                           default_inner=float(np.nanmean([q.get('default_inner', np.nan) for q in qs])),
                            within_1se=float(np.mean([q['within_1se'] for q in qs])),
                            outer=b_.get('PR-AUC', np.nan), outer_sd=b_.get('PR-AUC sd', np.nan),
                            roc=b_.get('ROC-AUC', np.nan), rank=b_.get('rank'), fit=b_.get('fit'), fit_why=b_.get('fit_why'),

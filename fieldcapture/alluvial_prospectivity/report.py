@@ -98,11 +98,11 @@ def content(results, run, out_dir: Path):
         B += [('h2', 'Fair race: every algorithm tuned with the same effort'),
               ('p', f'Each algorithm had its own {RC["sampler"]} study of {RC["trials"]} trials on the same inner spatial folds, '
                     f'with median pruning after the first fold and the library defaults always tried; the least flexible setting '
-                    f'within one standard error of the best was kept. The {RC["finalists"]} algorithms with the best lower bound '
+                    f'within one standard error of the best, and no worse than the defaults, was kept. The {RC["finalists"]} algorithms with the best lower bound '
                     f'in each outer fold were refined by the evolutionary optimisers for {RC["refine_budget"]} evaluations, '
                     f'warm-started from their tuned settings. Held-out scores come from outer folds that no tuning saw.'),
-              ('table', ['Algorithm', 'Held-out PR-AUC', 'Rank', 'Inner chosen / best', 'Trials (pruned)', 's / study', 'Finalist', 'Fit'],
-               [[q['algo'], f'{_f(q["outer"])}±{_f(q["outer_sd"], 2)}', str(q.get('rank') or ''), f'{_f(q["inner"])} / {_f(q["best_inner"])}',
+              ('table', ['Algorithm', 'Held-out PR-AUC', 'Rank', 'Inner defaults / chosen / best', 'Trials (pruned)', 's / study', 'Finalist', 'Fit'],
+               [[q['algo'], f'{_f(q["outer"])}±{_f(q["outer_sd"], 2)}', str(q.get('rank') or ''), f'{_f(q.get("default_inner"))} / {_f(q["inner"])} / {_f(q["best_inner"])}',
                  f'{q["trials"]:.0f} ({q["pruned"]:.0f})', f'{q["seconds"]:.0f}', str(q['finalist_folds']), q.get('fit') or '']
                 for q in RC['rows']])]
     s = R['stats']

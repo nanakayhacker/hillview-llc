@@ -62,13 +62,13 @@
   <h3>Fair race: every algorithm tuned with the same effort</h3>
   <p class="ap-small muted">Each algorithm had its own {{ RC.sampler }} study of {{ RC.trials }} trials on the same inner spatial folds
     (median pruning after the first fold; the library defaults always tried). The least flexible setting within one standard error of the
-    best was kept. The {{ RC.finalists }} algorithms with the best lower bound (inner score minus its standard error) in each outer fold were then refined by
+    best, and no worse than the defaults, was kept. The {{ RC.finalists }} algorithms with the best lower bound (inner score minus its standard error) in each outer fold were then refined by
     the evolutionary optimisers for {{ RC.refine_budget }} evaluations, starting from their tuned settings. Held-out scores are from the outer folds,
     which no tuning saw.</p>
   <div class="table-wrap"><table class="ap-compact">
-    <tr><th>Algorithm</th><th>Held-out PR-AUC</th><th>ROC-AUC</th><th>Rank</th><th>Inner (chosen / best)</th><th>Trials (pruned)</th><th>Settings within 1 SE</th><th>Seconds per study</th><th>Finalist in folds</th><th>Fit</th></tr>
+    <tr><th>Algorithm</th><th>Held-out PR-AUC</th><th>ROC-AUC</th><th>Rank</th><th>Inner (defaults / chosen / best)</th><th>Trials (pruned)</th><th>Settings within 1 SE</th><th>Seconds per study</th><th>Finalist in folds</th><th>Fit</th></tr>
     {% for q in RC.rows %}<tr><td>{{ q.algo }}</td><td>{{ q.outer|ap_num }} &plusmn; {{ q.outer_sd|ap_num(2) }}</td><td>{{ q.roc|ap_num }}</td><td>{{ q.rank }}</td>
-      <td>{{ q.inner|ap_num }} / {{ q.best_inner|ap_num }}</td><td>{{ q.trials|ap_num(0) }} ({{ q.pruned|ap_num(0) }}){% if q.timed_out %} &middot; {{ q.timed_out }} capped{% endif %}</td>
+      <td>{{ q.default_inner|ap_num }} / {{ q.inner|ap_num }} / {{ q.best_inner|ap_num }}</td><td>{{ q.trials|ap_num(0) }} ({{ q.pruned|ap_num(0) }}){% if q.timed_out %} &middot; {{ q.timed_out }} capped{% endif %}</td>
       <td>{{ q.within_1se|ap_num(1) }}</td><td>{{ q.seconds|ap_num(0) }}</td><td>{{ q.finalist_folds }}</td><td class="ap-small" title="{{ q.fit_why }}">{{ q.fit }}</td></tr>{% endfor %}
   </table></div>
   <p class="muted ap-small">Fit: <b>underfit</b> = the model does not fit its own training rows better than the best model predicts unseen ground;
