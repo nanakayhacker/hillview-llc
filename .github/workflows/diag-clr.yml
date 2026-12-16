@@ -1,0 +1,52 @@
+name: diag-clr
+# Temporary diagnostic: reproduce "Failed to resolve Python.Runtime.Loader.Initialize" with the shipped build.
+on:
+  push:
+    branches: [claude/diag-clr]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diag:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fieldcapture-windows
+          run-id: 49750753280
+          github-token: ${{ github.token }}
+          path: art
+      - name: Reproduce
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $src = (Resolve-Path 'art\dist\FieldCapture').Path
+          $deep = 'C:\d\' + ('a' * 70) + '\FieldCapture'
+          $cases = @(
+            @{n='short-clean'; p='C:\s1\FieldCapture'; motw=$false},
+            @{n='deep-clean';  p=($deep -replace 'C:\\d\\','C:\d2\'); motw=$false},
+            @{n='short-motw';  p='C:\s3\FieldCapture'; motw=$true},
+            @{n='deep-motw';   p=($deep -replace 'C:\\d\\','C:\d4\'); motw=$true}
+          )
+          foreach ($c in $cases) {
+            New-Item -ItemType Directory -Force -Path (Split-Path $c.p) | Out-Null
+            Copy-Item -Recurse $src $c.p
+            if ($c.motw) {
+              Get-ChildItem -Recurse -File $c.p | ForEach-Object { Set-Content -LiteralPath $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3" }
+            }
+            $dll = Join-Path $c.p '_internal\pythonnet\runtime\Python.Runtime.dll'
+            $load = 'ok'
+            try { $a = [Reflection.Assembly]::LoadFrom($dll); $t = $a.GetType('Python.Runtime.Loader', $true); $load = "ok $($t.FullName)" } catch { $load = "$($_.Exception.GetType().FullName): $($_.Exception.Message) | inner: $($_.Exception.InnerException.Message)" }
+            Write-Host "[$($c.n)] internal path length $((Join-Path $c.p '_internal').Length); PS LoadFrom -> $load"
+            $p = Start-Process -FilePath (Join-Path $c.p 'FieldCapture.exe') -PassThru
+            $title = ''
+            for ($i = 0; $i -lt 90; $i++) {
+              Start-Sleep -Seconds 1
+              $titles = (Get-Process -Name FieldCapture -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | ForEach-Object { $_.MainWindowTitle }) -join ' / '
+              if ($titles) { $title = $titles; break }
+            }
+            Write-Host "[$($c.n)] window: '$title'"
+            Get-Process -Name FieldCapture -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep -Seconds 3
+          }
+          Get-ChildItem "$env:LOCALAPPDATA\FCRT" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "junction $($_.FullName) -> $($_.Target)" }
