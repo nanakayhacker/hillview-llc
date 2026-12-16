@@ -1,6 +1,6 @@
 """PyInstaller runtime hook, run inside the frozen Windows app before any of its own code (listed first in
-desktop/launcher.spec, so it also runs before PyInstaller's own runtime hooks). It fixes two problems that stop the
-geospatial libraries from loading on some computers:
+desktop/launcher.spec, so it also runs before PyInstaller's own runtime hooks). It fixes three problems that stop the
+geospatial libraries or the app window from loading on some computers:
 
 1. A deep install folder. Windows refuses to load a DLL whose full path is longer than 260 characters
    ("ImportError: DLL load failed while importing _base: The filename or extension is too long."). The deepest
@@ -18,6 +18,13 @@ geospatial libraries from loading on some computers:
    data. PROJ then reads a proj.db of the wrong version ("proj.db contains DATABASE.LAYOUT.VERSION.MINOR = 5
    whereas a number >= 6 is expected"), and every reprojection fails. Those variables are removed for this
    process when they point outside the bundle, as are PATH entries that hold another GDAL or PROJ DLL.
+
+3. A zip downloaded from the internet and extracted with File Explorer. Explorer gives every extracted file the
+   download mark (a Zone.Identifier stream with ZoneId=3), and .NET Framework refuses to load an assembly that carries
+   it ("Operation is not supported", HRESULT 0x80131515). pythonnet then cannot load Python.Runtime.dll, so the native
+   window cannot start ("Failed to resolve Python.Runtime.Loader.Initialize"). A Windows CI run reproduced this with
+   the shipped build. The mark is removed here from the bundle's own .NET assemblies (pythonnet, clr_loader and
+   pywebview's), which is what right-click > Properties > Unblock does, before anything loads .NET.
 
 What was done is recorded in the FIELDCAPTURE_STARTUP_FIXES environment variable (JSON), which the installation
 self-test shows. Nothing here runs outside a frozen Windows build.
@@ -101,6 +108,34 @@ def _redirect(old, new, fixes):
     fixes['redirected_to'] = new
 
 
+DOTNET_DIRS = ('pythonnet', 'clr_loader', 'webview')
+
+
+def _unblock_dotnet(root, fixes):
+    """Removes the internet download mark from the bundle's .NET assemblies (see point 3 above)."""
+    done, failed = 0, []
+    for sub in DOTNET_DIRS:
+        base = os.path.join(root, sub)
+        if not os.path.isdir(base):
+            continue
+        for folder, _, names in os.walk(base):
+            for n in names:
+                if not n.lower().endswith('.dll'):
+                    continue
+                stream = os.path.join(folder, n) + ':Zone.Identifier'
+                try:
+                    os.remove(stream)
+                    done += 1
+                except FileNotFoundError:
+                    pass                     # not marked: nothing to do
+                except OSError as e:
+                    failed.append(f'{os.path.relpath(os.path.join(folder, n), root)}: {e.strerror or e}')
+    if done:
+        fixes['unblocked_dotnet'] = done
+    if failed:
+        fixes['unblock_failed'] = failed[:5]
+
+
 def _clean_environment(bundle_roots, fixes):
     removed = {}
     for var in FOREIGN_DATA_VARS:
@@ -150,6 +185,10 @@ def main():
             roots.append(_norm(junction))
         else:
             fixes.setdefault('redirect_error', 'could not create a short junction to the install folder')
+    try:
+        _unblock_dotnet(old, fixes)
+    except Exception as e:  # noqa: BLE001 -- the launcher falls back to the browser if .NET still cannot load
+        fixes['unblock_failed'] = [f'{type(e).__name__}: {e}']
     _clean_environment(roots, fixes)
     os.environ['FIELDCAPTURE_STARTUP_FIXES'] = json.dumps(fixes)
 

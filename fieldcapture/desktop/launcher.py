@@ -126,17 +126,55 @@ def main() -> None:
         server_thread.join()
         return
 
-    import webview
+    try:
+        import webview
 
-    _enable_downloads(webview)
-    webview.create_window(
-        "FieldCapture",
-        f"http://127.0.0.1:{port}",
-        width=1280,
-        height=860,
-        min_size=(900, 600),
-    )
-    webview.start()
+        _enable_downloads(webview)
+        webview.create_window(
+            "FieldCapture",
+            f"http://127.0.0.1:{port}",
+            width=1280,
+            height=860,
+            min_size=(900, 600),
+        )
+        webview.start()
+    except Exception as exc:  # noqa: BLE001 -- any failure to open the native window
+        _open_in_browser_instead(port, server_thread, exc)
+
+
+def _open_in_browser_instead(port: int, server_thread: threading.Thread, exc: BaseException) -> None:
+    """The native window could not start (for example .NET refused to load pythonnet's assembly; see
+    rthook_windows_paths.py point 3). The app still works in the default browser, so it opens there instead of
+    stopping with a traceback. The reason is written to ~/.fieldcapture/window_error.txt. On Windows a message box
+    explains this, and pressing OK closes FieldCapture, so no server is left running unseen."""
+    import traceback
+    import webbrowser
+
+    url = f"http://127.0.0.1:{port}"
+    log = os.path.join(_data_dir(), "window_error.txt")
+    try:
+        with open(log, "w", encoding="utf-8") as f:
+            f.write(f"The FieldCapture window could not open, so FieldCapture opened in the browser at {url}.\n")
+            f.write(f"Start-up fixes: {os.environ.get('FIELDCAPTURE_STARTUP_FIXES', '')}\n\n")
+            f.write("".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+    except OSError:
+        pass
+    webbrowser.open(url)
+    if sys.platform == "win32":
+        import ctypes
+        text = (
+            "FieldCapture's own window could not open on this computer, so FieldCapture has opened in your web "
+            f"browser instead ({url}). Everything works the same there.\n\n"
+            "Keep this message open while you work. Press OK to close FieldCapture.\n\n"
+            "Usual cause: Windows marked the app's files as downloaded from the internet. To get the app window "
+            "back, close FieldCapture, right-click the downloaded zip, choose Properties, tick Unblock, press OK, "
+            "and extract the zip again.\n\n"
+            f"Details: {log}"
+        )
+        ctypes.windll.user32.MessageBoxW(None, text, "FieldCapture", 0x40 | 0x40000)  # information, topmost
+        return
+    print(f"The native window could not open ({exc}); FieldCapture is running at {url}", file=sys.stderr)
+    server_thread.join()
 
 
 if __name__ == "__main__":

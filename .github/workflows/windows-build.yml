@@ -101,6 +101,37 @@ jobs:
       - name: Full prospectivity run inside the built app, from a deep folder
         run: python desktop/frozen_e2e.py desktop/dist/FieldCapture
 
+      # A zip downloaded from the internet and extracted with File Explorer gives every file the download mark
+      # (Zone.Identifier, ZoneId=3); .NET Framework then refused pythonnet's assembly and the app stopped with
+      # "Failed to resolve Python.Runtime.Loader.Initialize". This copies the app, marks every file the way Explorer
+      # does, starts it, and requires the real app window (not the error dialog, and not the browser fallback).
+      - name: App window opens from a download-marked copy
+        shell: powershell
+        run: |
+          $dst = 'C:\motw\FieldCapture'
+          Copy-Item -Recurse 'desktop\dist\FieldCapture' $dst
+          Get-ChildItem -Recurse -File $dst | ForEach-Object { Set-Content -LiteralPath $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3" }
+          $dll = Join-Path $dst '_internal\pythonnet\runtime\Python.Runtime.dll'
+          if (-not (Get-Content -LiteralPath $dll -Stream Zone.Identifier -ErrorAction SilentlyContinue)) { throw 'the download mark was not applied' }
+          $err = Join-Path $env:USERPROFILE '.fieldcapture\window_error.txt'
+          Remove-Item $err -ErrorAction SilentlyContinue
+          $psi = New-Object System.Diagnostics.ProcessStartInfo (Join-Path $dst 'FieldCapture.exe')
+          $psi.UseShellExecute = $false
+          $p = [System.Diagnostics.Process]::Start($psi)
+          $title = ''
+          for ($i = 0; $i -lt 120 -and -not $title; $i++) {
+            Start-Sleep -Seconds 1
+            $title = (Get-Process -Name FieldCapture -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | ForEach-Object { $_.MainWindowTitle }) -join ' / '
+          }
+          Start-Sleep -Seconds 5
+          $fallback = Test-Path $err
+          $marked = [bool](Get-Content -LiteralPath $dll -Stream Zone.Identifier -ErrorAction SilentlyContinue)
+          Get-Process -Name FieldCapture -ErrorAction SilentlyContinue | Stop-Process -Force
+          Write-Host "window: '$title'; browser fallback used: $fallback; Python.Runtime.dll still marked: $marked"
+          if ($fallback) { Get-Content $err | Write-Host }
+          if ($title -ne 'FieldCapture' -or $fallback -or $marked) { throw 'the app window did not open from a download-marked copy' }
+          Write-Host 'download-marked copy OK'
+
       - name: Upload the Windows app bundle
         uses: actions/upload-artifact@v4
         with:
