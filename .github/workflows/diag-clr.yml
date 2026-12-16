@@ -9,6 +9,7 @@ permissions:
 jobs:
   diag:
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -23,8 +24,6 @@ jobs:
           $src = (Resolve-Path 'art\dist\FieldCapture').Path
           $deep = 'C:\d\' + ('a' * 70) + '\FieldCapture'
           $cases = @(
-            @{n='short-clean'; p='C:\s1\FieldCapture'; motw=$false},
-            @{n='deep-clean';  p=($deep -replace 'C:\\d\\','C:\d2\'); motw=$false},
             @{n='short-motw';  p='C:\s3\FieldCapture'; motw=$true},
             @{n='deep-motw';   p=($deep -replace 'C:\\d\\','C:\d4\'); motw=$true}
           )
@@ -38,7 +37,11 @@ jobs:
             $load = 'ok'
             try { $a = [Reflection.Assembly]::LoadFrom($dll); $t = $a.GetType('Python.Runtime.Loader', $true); $load = "ok $($t.FullName)" } catch { $load = "$($_.Exception.GetType().FullName): $($_.Exception.Message) | inner: $($_.Exception.InnerException.Message)" }
             Write-Host "[$($c.n)] internal path length $((Join-Path $c.p '_internal').Length); PS LoadFrom -> $load"
-            $p = Start-Process -FilePath (Join-Path $c.p 'FieldCapture.exe') -PassThru
+            $zone = (Get-Content -LiteralPath $dll -Stream Zone.Identifier -ErrorAction SilentlyContinue) -join ' '
+            Write-Host "[$($c.n)] dll zone stream: '$zone'"
+            $psi = New-Object System.Diagnostics.ProcessStartInfo (Join-Path $c.p 'FieldCapture.exe')
+            $psi.UseShellExecute = $false
+            $p = [System.Diagnostics.Process]::Start($psi)
             $title = ''
             for ($i = 0; $i -lt 90; $i++) {
               Start-Sleep -Seconds 1
