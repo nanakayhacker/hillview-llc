@@ -104,32 +104,40 @@ jobs:
       # A zip downloaded from the internet and extracted with File Explorer gives every file the download mark
       # (Zone.Identifier, ZoneId=3); .NET Framework then refused pythonnet's assembly and the app stopped with
       # "Failed to resolve Python.Runtime.Loader.Initialize". This copies the app, marks every file the way Explorer
-      # does, starts it, and requires the real app window (not the error dialog, and not the browser fallback).
+      # does and requires the real app window, twice: with the start-up unblocking, and with it switched off so that
+      # FieldCapture.exe.config alone has to let .NET load the marked assemblies.
       - name: App window opens from a download-marked copy
         shell: powershell
         run: |
           $dst = 'C:\motw\FieldCapture'
           Copy-Item -Recurse 'desktop\dist\FieldCapture' $dst
-          Get-ChildItem -Recurse -File $dst | ForEach-Object { Set-Content -LiteralPath $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3" }
+          if (-not (Test-Path (Join-Path $dst 'FieldCapture.exe.config'))) { throw 'FieldCapture.exe.config is missing' }
           $dll = Join-Path $dst '_internal\pythonnet\runtime\Python.Runtime.dll'
-          if (-not (Get-Content -LiteralPath $dll -Stream Zone.Identifier -ErrorAction SilentlyContinue)) { throw 'the download mark was not applied' }
           $err = Join-Path $env:USERPROFILE '.fieldcapture\window_error.txt'
-          Remove-Item $err -ErrorAction SilentlyContinue
-          $psi = New-Object System.Diagnostics.ProcessStartInfo (Join-Path $dst 'FieldCapture.exe')
-          $psi.UseShellExecute = $false
-          $p = [System.Diagnostics.Process]::Start($psi)
-          $title = ''
-          for ($i = 0; $i -lt 120 -and -not $title; $i++) {
-            Start-Sleep -Seconds 1
-            $title = (Get-Process -Name FieldCapture -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | ForEach-Object { $_.MainWindowTitle }) -join ' / '
+          foreach ($mode in @('unblock', 'config-only')) {
+            Get-ChildItem -Recurse -File $dst | ForEach-Object { Set-Content -LiteralPath $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3" }
+            if (-not (Get-Content -LiteralPath $dll -Stream Zone.Identifier -ErrorAction SilentlyContinue)) { throw 'the download mark was not applied' }
+            Remove-Item $err -ErrorAction SilentlyContinue
+            $psi = New-Object System.Diagnostics.ProcessStartInfo (Join-Path $dst 'FieldCapture.exe')
+            $psi.UseShellExecute = $false
+            if ($mode -eq 'config-only') { $psi.EnvironmentVariables['FIELDCAPTURE_NO_UNBLOCK'] = '1' }
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $title = ''
+            for ($i = 0; $i -lt 120 -and -not $title; $i++) {
+              Start-Sleep -Seconds 1
+              $title = (Get-Process -Name FieldCapture -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | ForEach-Object { $_.MainWindowTitle }) -join ' / '
+            }
+            Start-Sleep -Seconds 5
+            $failed = Test-Path $err
+            $marked = [bool](Get-Content -LiteralPath $dll -Stream Zone.Identifier -ErrorAction SilentlyContinue)
+            Get-Process -Name FieldCapture -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep -Seconds 3
+            Write-Host "[$mode] window: '$title'; window error: $failed; Python.Runtime.dll still marked: $marked"
+            if ($failed) { Get-Content $err | Write-Host }
+            if ($title -ne 'FieldCapture' -or $failed) { throw "[$mode] the app window did not open from a download-marked copy" }
+            if ($mode -eq 'unblock' -and $marked) { throw '[unblock] the download mark was not removed' }
+            if ($mode -eq 'config-only' -and -not $marked) { throw '[config-only] the mark was removed, so the config was not tested' }
           }
-          Start-Sleep -Seconds 5
-          $fallback = Test-Path $err
-          $marked = [bool](Get-Content -LiteralPath $dll -Stream Zone.Identifier -ErrorAction SilentlyContinue)
-          Get-Process -Name FieldCapture -ErrorAction SilentlyContinue | Stop-Process -Force
-          Write-Host "window: '$title'; browser fallback used: $fallback; Python.Runtime.dll still marked: $marked"
-          if ($fallback) { Get-Content $err | Write-Host }
-          if ($title -ne 'FieldCapture' -or $fallback -or $marked) { throw 'the app window did not open from a download-marked copy' }
           Write-Host 'download-marked copy OK'
 
       - name: Upload the Windows app bundle

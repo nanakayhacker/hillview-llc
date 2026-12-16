@@ -24,7 +24,8 @@ geospatial libraries or the app window from loading on some computers:
    it ("Operation is not supported", HRESULT 0x80131515). pythonnet then cannot load Python.Runtime.dll, so the native
    window cannot start ("Failed to resolve Python.Runtime.Loader.Initialize"). A Windows CI run reproduced this with
    the shipped build. The mark is removed here from the bundle's own .NET assemblies (pythonnet, clr_loader and
-   pywebview's), which is what right-click > Properties > Unblock does, before anything loads .NET.
+   pywebview's), which is what right-click > Properties > Unblock does, before anything loads .NET. Where that is
+   not possible, FieldCapture.exe.config beside the exe (written by launcher.spec) lets .NET load them anyway.
 
 What was done is recorded in the FIELDCAPTURE_STARTUP_FIXES environment variable (JSON), which the installation
 self-test shows. Nothing here runs outside a frozen Windows build.
@@ -186,8 +187,9 @@ def main():
         else:
             fixes.setdefault('redirect_error', 'could not create a short junction to the install folder')
     try:
-        _unblock_dotnet(old, fixes)
-    except Exception as e:  # noqa: BLE001 -- the launcher falls back to the browser if .NET still cannot load
+        if os.environ.get('FIELDCAPTURE_NO_UNBLOCK') != '1':     # CI only: proves FieldCapture.exe.config alone works
+            _unblock_dotnet(old, fixes)
+    except Exception as e:  # noqa: BLE001 -- FieldCapture.exe.config still lets .NET load them
         fixes['unblock_failed'] = [f'{type(e).__name__}: {e}']
     _clean_environment(roots, fixes)
     os.environ['FIELDCAPTURE_STARTUP_FIXES'] = json.dumps(fixes)

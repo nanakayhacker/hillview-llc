@@ -216,3 +216,16 @@ coll = COLLECT(
     upx=False,
     name="FieldCapture",
 )
+
+# .NET Framework refuses an assembly that carries the internet download mark (every file of a zip extracted with
+# File Explorer has it), and then pythonnet cannot load and the app window cannot open. The start-up hook removes
+# the mark (rthook_windows_paths.py, point 3); this config lets .NET load the app's own assemblies even where the
+# mark cannot be removed (a read-only folder, say). .NET reads <exe>.config from beside the exe for the app's
+# default domain, the one pythonnet runs in.
+with open(os.path.join(DISTPATH, "FieldCapture", "FieldCapture.exe.config"), "w", encoding="utf-8") as _f:  # noqa: F821
+    _f.write('<?xml version="1.0" encoding="utf-8"?>\n'
+             '<configuration>\n'
+             '  <runtime>\n'
+             '    <loadFromRemoteSources enabled="true"/>\n'
+             '  </runtime>\n'
+             '</configuration>\n')
