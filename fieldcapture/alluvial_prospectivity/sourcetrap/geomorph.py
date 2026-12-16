@@ -243,9 +243,23 @@ def _prior(layers, params, epsg, pdir, work, grid, dem, hand, stream, domain, no
         log(f'Plausibility prior: the supplied favourability raster covers {100 * raster[2].mean():.0f}% of the grid '
             f'(elsewhere neutral, 0.5).')
         return raster + (evidence, geo)
-    known = domain & ((geol > 0) if gcode else np.ones((H, W), bool))
+    has_geo = bool(gcode) and bool((geol[domain] > 0).any())
+    if gcode and not has_geo:
+        gb = _read_vector(P(geo_l), epsg).total_bounds
+        msg = (f'The geology layer ({geo_l["name"]}) covers no cell of the grid (geology extent E {gb[0]:,.0f}-{gb[2]:,.0f}, '
+               f'N {gb[1]:,.0f}-{gb[3]:,.0f}; grid E {grid.x0:,.0f}-{grid.x0 + W * cell:,.0f}, N {grid.y1 - H * cell:,.0f}-'
+               f'{grid.y1:,.0f}, EPSG:{epsg}): lithology and contacts are left out and the prior uses the structures and '
+               f'the terrain. Check that the geology lies in the area of interest and carries the right CRS.')
+        notes.append(msg); log(msg)
+    elif gcode:
+        cov = float((geol[domain] > 0).mean())
+        if cov < .5:
+            msg = (f'The geology layer covers {100 * cov:.0f}% of the modelled ground; elsewhere lithology is unmapped '
+                   f'(neutral in the prior and the evidence).')
+            notes.append(msg); log(msg)
+    known = domain & ((geol > 0) if has_geo else np.ones((H, W), bool))
     pr = np.full((H, W), 0.5); pr[known] = _rank(score, known)[known]
-    parts = (['structures'] if st is not None else []) + (['contacts and lithological complexity'] if gcode else []) + ['terrain']
+    parts = (['structures'] if st is not None else []) + (['contacts and lithological complexity'] if has_geo else []) + ['terrain']
     log(f'Plausibility prior: knowledge-driven hard-rock score from {", ".join(parts)} ({info.get("score_components")} '
         f'components); {100 * known.mean():.0f}% of the grid has geology (elsewhere neutral, 0.5).')
     T_geol = geol
@@ -288,9 +302,10 @@ def classed_evidence(feat, ev, evl, geol, gcode, domain, params, max_lith=11):
 
     if gcode:
         inv = {v: k for k, v in gcode.items()}
-        order = sorted(gcode.values())                    # codes are ranked by area (1 = largest)
+        on_grid = set(np.unique(geol[geol > 0]).tolist())  # units that reach the grid (a regional map may not)
+        order = [c for c in sorted(gcode.values()) if c in on_grid]   # codes are ranked by area (1 = largest)
         keep = order[:max_lith]
-        lut = np.zeros(int(geol.max()) + 1, np.int16)     # 0 unmapped, 1..max_lith units, last: the other units
+        lut = np.zeros(max(int(geol.max()), max(gcode.values())) + 1, np.int16)   # 0 unmapped, 1..max_lith, last: other
         for i, c in enumerate(keep, 1):
             lut[c] = i
         other = len(keep) + 1

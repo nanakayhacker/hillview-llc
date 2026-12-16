@@ -194,3 +194,48 @@ def test_hybrid_can_be_switched_off(tmp_path):
     res = pipeline.run(tmp_path / 'run', layers, params, 32620, tmp_path, 'off', log=lambda *a: None)
     assert res['hybrid'] is None and 'hybrid_score' not in np.load(tmp_path / 'run' / 'work' / 'st_maps.npz')
     assert not (tmp_path / 'run' / 'outputs' / 'rasters' / 'hybrid_prospectivity.tif').exists()
+
+
+# ------------------------------------------------------------------------------------------ geology off the grid
+def test_classed_evidence_keeps_only_the_units_on_the_grid():
+    from alluvial_prospectivity.sourcetrap.geomorph import classed_evidence
+    dom = np.ones((20, 20), bool)
+    gcode = {'granite': 1, 'basalt': 2, 'shale': 3}
+    none = classed_evidence({}, {}, {}, np.zeros((20, 20), np.int32), gcode, dom, {})       # regional map off the grid
+    assert not [e for e in none if e['key'] == 'lithology']
+    part = np.zeros((20, 20), np.int32); part[:, :8] = 2; part[:, 8:12] = 3               # unit 1 (largest) absent
+    ev = [e for e in classed_evidence({}, {}, {}, part, gcode, dom, {}) if e['key'] == 'lithology'][0]
+    assert ev['labels'] == ['unmapped', 'basalt', 'shale']
+    assert set(np.unique(ev['codes'])) == {0, 1, 2}
+
+
+@pytest.mark.parametrize('where', ['off the grid', 'part of the grid'])
+def test_run_survives_geology_that_misses_the_grid(tmp_path, where):
+    """A regional geology map carried from a hard-rock run may not reach the tracing grid (or only part of it): the
+    run must go on with the structures and the terrain, and say so, instead of failing in the evidence classes."""
+    import geopandas as gpd
+    from shapely import affinity
+    from tests.st_synthetic import make
+    make(tmp_path / 'data')
+    g = gpd.read_file(tmp_path / 'data' / 'geology.gpkg')
+    if where == 'off the grid':
+        g['geometry'] = g.geometry.apply(lambda x: affinity.translate(x, 200_000, 0))
+    else:
+        g = g.iloc[1:]                                         # the largest unit is not mapped
+    g.to_file(tmp_path / 'data' / 'geology.gpkg')
+    layers = [_L('dem', 'dem.tif'), _L('geology', 'geology.gpkg', lith_attr='UNIT'),
+              _L('boundary', 'boundary.geojson'), _L('structures', 'faults.gpkg'),
+              _L('samples', 'stream_sediments.gpkg', role='target', value_attr='Au_ppb', data_type='Stream sediment',
+                 detection_limit=0, cutoff=0)]
+    params = catalog.default_params('sourcetrap')
+    params.update(bootstrap=10, recovery_tests=0, test_variants=False, write_report=False, hybrid_budget=12)
+    msgs = []
+    res = pipeline.run(tmp_path / 'run', layers, params, 32620, tmp_path, 'geology', log=lambda *a: msgs.append(' '.join(map(str, a))))
+    assert res['hybrid'] is not None
+    text = ' '.join(msgs)
+    if where == 'off the grid':
+        assert 'covers no cell of the grid' in text
+        prior = [m for m in msgs if m.startswith('Plausibility prior')][0]
+        assert 'contacts' not in prior and 'structures' in prior
+    else:
+        assert 'covers no cell' not in text
