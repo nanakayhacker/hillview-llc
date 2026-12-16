@@ -222,10 +222,13 @@ coll = COLLECT(
 # the mark (rthook_windows_paths.py, point 3); this config lets .NET load the app's own assemblies even where the
 # mark cannot be removed (a read-only folder, say). .NET reads <exe>.config from beside the exe for the app's
 # default domain, the one pythonnet runs in.
-with open(os.path.join(DISTPATH, "FieldCapture", "FieldCapture.exe.config"), "w", encoding="utf-8") as _f:  # noqa: F821
-    _f.write('<?xml version="1.0" encoding="utf-8"?>\n'
-             '<configuration>\n'
-             '  <runtime>\n'
-             '    <loadFromRemoteSources enabled="true"/>\n'
-             '  </runtime>\n'
-             '</configuration>\n')
+# DISTPATH is set by PyInstaller; tests that only read this spec do not set it.
+_app_dir = os.path.join(globals().get("DISTPATH") or "", "FieldCapture")
+if globals().get("DISTPATH") and os.path.isdir(_app_dir):
+    with open(os.path.join(_app_dir, "FieldCapture.exe.config"), "w", encoding="utf-8") as _f:
+        _f.write('<?xml version="1.0" encoding="utf-8"?>\n'
+                 '<configuration>\n'
+                 '  <runtime>\n'
+                 '    <loadFromRemoteSources enabled="true"/>\n'
+                 '  </runtime>\n'
+                 '</configuration>\n')
