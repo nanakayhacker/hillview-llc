@@ -1075,7 +1075,9 @@ def local_file(pid, rid, lid, rel):
     if not full or not Path(full).is_file() or Path(full).relative_to(d).parts[0] == 'upload':
         abort(404)
     inline = request.args.get('inline') == '1' or full.endswith('.geojson')
-    return send_file(full, as_attachment=not inline, max_age=0)
+    # explicit: Windows reads types from its registry, which often has no entry for .geojson
+    mt = 'application/geo+json' if full.endswith('.geojson') else None
+    return send_file(full, as_attachment=not inline, max_age=0, mimetype=mt)
 
 
 @bp.route('/p/<pid>/runs/<rid>/local/<lid>/delete', methods=['POST'])
