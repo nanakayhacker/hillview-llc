@@ -259,6 +259,7 @@ def check_hardrock(c: Client, synthetic: Path):
                  'tables/contact_zone_impact.csv', 'maps/val_contact_zone.png'):
         assert need in names, need
     assert res['contact_zone']['tested'] and res['contact_zone']['decision'], res.get('contact_zone')
+    check_localisation(c, HR, pid, rid, synthetic)
     code, loc2, _ = c.req(f'{HR}/p/{pid}/run', data={})
     rid2 = loc2.rstrip('/').split('/runs/')[1]
     assert c.req(f'{HR}/p/{pid}/runs')[0] == 200
@@ -271,6 +272,35 @@ def check_hardrock(c: Client, synthetic: Path):
     assert c.req(f'{HR}/p/{pid}/runs')[0] == 200
     print('hard-rock run OK:', res['winner'], 'terrain:', json.dumps({k: v for k, v in res['stack']['terrain'].items()
                                                                      if k != 'targets'}))
+
+
+def check_localisation(c: Client, base: str, pid: str, rid: str, folder: Path):
+    """Localisation in the built app: a polygon over the middle of a finished regional run is uploaded on the run
+    page; every output is clipped and interpreted, with maps and the Word report (rasterio.mask, python-docx and
+    reportlab inside the exe)."""
+    g = c.json(f'{base}/p/{pid}/runs/{rid}/web/layers.json')['grid']
+    w, h, x0, y1 = g['W'] * g['cell'], g['H'] * g['cell'], g['x0'], g['y1']
+    ring = [[x0 + .3 * w, y1 - .7 * h], [x0 + .7 * w, y1 - .7 * h], [x0 + .7 * w, y1 - .3 * h], [x0 + .3 * w, y1 - .3 * h],
+            [x0 + .3 * w, y1 - .7 * h]]
+    aoi = folder / 'local_area.geojson'
+    aoi.write_text(json.dumps(dict(type='FeatureCollection', crs=dict(type='name', properties=dict(name=f'urn:ogc:def:crs:EPSG::{g["epsg"]}')),
+                                   features=[dict(type='Feature', properties=dict(NAME='Concession'),
+                                                  geometry=dict(type='Polygon', coordinates=[ring]))])), encoding='utf-8')
+    code, loc, _ = c.req(f'{base}/p/{pid}/runs/{rid}/local', data=dict(name='Frozen check'), files={'file': aoi})
+    assert code == 302 and '/local/' in loc, (code, loc)
+    lid = loc.rstrip('/').split('/local/')[1]
+    t0 = time.time(); s = {}
+    while time.time() - t0 < 900:
+        s = c.json(f'{base}/p/{pid}/runs/{rid}/local/{lid}/status')
+        if s['status'] not in ('queued', 'running'):
+            break
+        time.sleep(3)
+    assert s['status'] == 'done', (s.get('error'), s.get('log'))
+    page = c.req(f'{base}/p/{pid}/runs/{rid}/local/{lid}')[2].decode('utf-8', 'replace')
+    assert 'Result layers: local against regional' in page and 'Interpretation' in page, 'localisation page incomplete'
+    assert c.req(f'{base}/p/{pid}/runs/{rid}/local/{lid}/file/report/local_interpretation.docx')[0] == 200
+    assert lid in c.req(f'{base}/p/{pid}/runs/{rid}/map?local={lid}')[2].decode('utf-8', 'replace')
+    print(f'localisation OK after {time.time() - t0:.0f} s: ' + ' | '.join(s.get('log', [])[-4:]))
 
 
 def check_sourcetrap(c: Client, synthetic: Path):

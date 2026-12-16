@@ -100,6 +100,7 @@
 </div>
 {% elif st_plan and st_plan.error %}<div class="card"><p class="ap-small muted">Send to Source-Pathway-Trap is not available: {{ st_plan.error }}</p></div>
 {% endif %}
+{% if r.status == 'done' %}{% include "ap/_local_card.html" %}{% endif %}
 <div class="card"><h3>Log</h3><pre class="ap-log" id="ap-log"></pre></div>
 <div class="card"><h3>Settings of this run</h3>
   <p class="ap-small">{{ r.layers|length }} layers: {% for l in r.layers %}{{ l.name }} ({{ l.role }}/{{ l.slot }}){{ ', ' if not loop.last }}{% endfor %}</p>

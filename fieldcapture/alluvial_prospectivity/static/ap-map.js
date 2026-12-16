@@ -97,12 +97,36 @@
       });
     });
     if (bounds) map.fitBounds(bounds.pad(0.03)); else map.setView([5, -59], 8);
+    localAreas();
     var b = document.createElement('div'); b.className = 'ap-lyrgroup'; b.textContent = 'Base map'; list.appendChild(b);
     var d = document.createElement('div'); d.className = 'ap-lyr'; d.innerHTML = '<input type="checkbox"><span>OpenStreetMap (needs internet)</span><span></span>';
     d.querySelector('input').addEventListener('change', function (e) { if (e.target.checked) { osm.addTo(map); osm.bringToBack(); } else map.removeLayer(osm); });
     list.appendChild(d);
     drawLegend();
   });
+
+  // local areas of interest (localisations of this run): outlines on top, the requested one zoomed to
+  function localAreas() {
+    var L0 = []; try { L0 = JSON.parse(el.dataset.locals || '[]'); } catch (e) { L0 = []; }
+    if (!L0.length) return;
+    group('Local areas');
+    var box = document.createElement('div'); list.appendChild(box);
+    L0.forEach(function (a) {
+      var focus = el.dataset.focus === a.id;
+      fetch(a.url).then(function (r) { return r.json(); }).then(function (gj) {
+        var key = 'local_' + a.id;
+        layers[key] = L.geoJSON(gj, { style: { color: '#000', weight: 3, fillOpacity: 0, dashArray: focus ? null : '6 4' }, interactive: true })
+          .bindPopup('<b>' + esc(a.name) + '</b><br><a href="' + esc(a.page) + '">Local interpretation</a>');
+        meta[key] = { type: 'vector', title: 'Local area: ' + a.name };
+        layers[key].addTo(map); layers[key].bringToFront && layers[key].bringToFront();
+        var d = row(key, 'Local area: ' + a.name, true, null);
+        var lk = document.createElement('a'); lk.href = a.page; lk.textContent = ' (interpretation)'; lk.className = 'ap-small';
+        d.querySelector('span').appendChild(lk);
+        box.appendChild(d);
+        if (focus) map.fitBounds(layers[key].getBounds().pad(0.15));
+      }).catch(function () {});
+    });
+  }
 
   function targetsTable(gj, lay) {
     var tb = document.querySelector('#ap-targets tbody'); if (!tb) return;

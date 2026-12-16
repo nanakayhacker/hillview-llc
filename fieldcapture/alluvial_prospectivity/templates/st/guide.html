@@ -197,6 +197,7 @@
   independent lines of evidence agree. Read the checks of each run.</p>
 </div>
 
+{% include "ap/_local_guide.html" %}
 <div class="card" id="types"><h2>Data types</h2>
 <table class="ap-compact"><tr><th>Type</th><th>Pathway</th><th>Particulate (traps act on it)</th><th>Meaning</th></tr>
 {% for k, d in catalog.DATA_TYPES.items() %}<tr><td><b>{{ k }}</b></td><td>{{ d.transport }}</td><td>{{ 'yes' if d.particulate else 'no' }}</td><td class="ap-small">{{ d.note }}</td></tr>{% endfor %}
@@ -237,6 +238,10 @@
   <li>The soil transport model is a simple downslope mixing along the D8 flow path, tested against the data, not a published
     calibration. Glacial, aeolian or deeply weathered transported cover is not modelled.</li>
   <li>The placer supply decay length is a setting unless the data adopted a grain-loss length; placer potential is a ranking, not a grade.</li>
+  <li>A geology layer that does not reach the grid in its declared CRS (a .prj naming the wrong UTM zone or hemisphere, degrees
+    tagged as metres, swapped axes, or no .prj) is realigned to the run CRS when its coordinates fit one of those alternatives;
+    the log says which, and the realigned copy is work/geology_realigned.gpkg. Geology that lies elsewhere (no alternative fits)
+    is left out, the prior uses the structures and the terrain, and the log gives both extents.</li>
   <li>Hybrid: the soft labels use a normal approximation (held-out noise) instead of the bootstrap; the smoothing and the anomalous
     threshold are set once from all samples (a small optimism in the cross-validation). Weights of evidence assumes conditional
     independence, which the reliabilities only temper. With few anomalous samples the comparison intervals are wide.</li>

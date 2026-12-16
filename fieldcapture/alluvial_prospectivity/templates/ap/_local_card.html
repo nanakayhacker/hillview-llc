@@ -1,0 +1,30 @@
+{# Localisation: clip this finished regional run (and the run linked to it) to a local polygon and interpret it there. #}
+<div class="card" id="local">
+  <h3>{{ icon('map') }} Local area of interest (localisation)</h3>
+  <p class="ap-small muted">This run was modelled over the whole region, where there are enough positives and samples to train on.
+    Upload the polygon of the ground you are deciding about (a concession, a licence block): every map, raster, vector, table and
+    explanation of the run is clipped to it and read against the region, with local maps (regional class limits, so a colour means
+    the same as on the regional maps), hotspots, data support, local drivers and a Word / PDF interpretation. The regional results
+    are only read and stay as they are. Nothing is refitted.
+    {% if local_linked %}The localisation also covers the linked run{{ 's' if local_linked|length > 1 }}: <b>{{ local_linked|join(', ') }}</b>.{% endif %}</p>
+  <form method="post" enctype="multipart/form-data" action="{{ url_for('.local_start', pid=p.id, rid=r.id) }}" class="ap-row">
+    <input type="file" name="file" multiple required accept=".zip,.shp,.shx,.dbf,.prj,.cpg,.gpkg,.geojson,.json,.kml">
+    <input type="text" name="name" placeholder="Name (e.g. Puruni concession)" maxlength="80">
+    {% if local_linked %}<label class="ap-small"><input type="checkbox" name="linked" checked> include {{ local_linked|join(', ') }}</label>
+    {% else %}<input type="hidden" name="linked" value="off">{% endif %}
+    <button type="submit">{{ icon('map') }} Localise</button>
+  </form>
+  <p class="ap-small muted">A zipped shapefile (with .shp, .shx, .dbf and .prj), a .gpkg, .geojson or .kml. Several polygons are
+    read as one area, and each is also summarised on its own. A polygon whose CRS is wrong or missing is realigned to the run's CRS when its coordinates fit a usual alternative.</p>
+  {% if locals %}
+  <div class="table-wrap"><table class="ap-compact">
+    <tr><th>Local area</th><th>Status</th><th>Runs</th><th>Created</th><th></th></tr>
+    {% for L in locals %}
+    <tr><td><a href="{{ url_for('.local_page', pid=p.id, rid=r.id, lid=L.id) }}"><b>{{ L.name }}</b></a> <span class="muted ap-small">{{ L.aoi }}</span></td>
+      <td><span class="badge">{{ L.status }}</span>{% if L.error %} <span class="ap-small muted">{{ L.error }}</span>{% endif %}</td>
+      <td class="ap-small">{{ L.sources|map(attribute='label')|join(', ') }}</td><td class="ap-small">{{ L.created }}</td>
+      <td><a class="btn btn-small btn-secondary" href="{{ url_for('.local_page', pid=p.id, rid=r.id, lid=L.id) }}">Open</a></td></tr>
+    {% endfor %}
+  </table></div>
+  {% endif %}
+</div>

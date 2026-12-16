@@ -281,7 +281,13 @@ def run_page(pid, rid):
             st_plan['presets'] = list(catalog.ST_PRESETS)
         except Exception as e:  # noqa: BLE001 -- the card is optional
             st_plan = dict(error=f'{type(e).__name__}: {e}')
-    return render_template('ap/run.html', p=p, r=r, stages=STAGES, page='runs', st_plan=st_plan)
+    locs, linked = [], []
+    if r.get('status') == 'done':
+        from . import localize
+        locs = localize.list_local(S().rdir(pid, rid))
+        linked = [s['label'] for s in _local_sources(pid, rid)[1:]]
+    return render_template('ap/run.html', p=p, r=r, stages=STAGES, page='runs', st_plan=st_plan, locals=locs,
+                           local_linked=linked)
 
 
 def _st_ext():
@@ -379,7 +385,8 @@ def results_map(pid, rid):
     if r['status'] != 'done':
         flash('The map is available when the run has finished.', 'error'); return redirect(url_for('.run_page', pid=pid, rid=rid))
     res = _results(pid, rid)
-    return render_template(_tpl('map.html'), p=p, r=r, res=res, page='map')
+    return render_template(_tpl('map.html'), p=p, r=r, res=res, page='map', local_areas=_local_areas(pid, rid),
+                           local_focus=request.args.get('local', ''))
 
 
 @bp.route('/p/<pid>/runs/<rid>/web/<path:fn>')
@@ -907,3 +914,178 @@ def _st_doc(name):
     if name.endswith('_unmixing.tif'):
         return 'Unmixing of one sample layer: source concentration, P(above threshold), 95th percentile, resolution, recovery'
     return None
+
+
+# ------------------------------------------------------------------------------------------ localisation
+# A finished regional run (and the run linked to it: hard-rock <-> Source-Pathway-Trap), clipped to a local polygon
+# and interpreted there (localize.py). The regional outputs are only read; each localisation is runs/<rid>/local/<lid>/.
+def _ext_of(m):
+    return current_app.extensions.get(EXTENSION_KEY[m])
+
+
+def _local_sources(pid, rid, include_linked=True):
+    """The runs a localisation reads: this run, and (when finished) the hard-rock run it came from or the tracing run it
+    was sent to. Hard-rock first."""
+    from . import localize
+    p = _proj(pid); r = _run(pid, rid); m = mode()
+    me = dict(label=localize.SHORT[m], mode=m, rdir=str(S().rdir(pid, rid)), pid=pid, rid=rid, project=p['name'])
+    out = [me]
+    if not include_linked:
+        return out
+    try:
+        if m == catalog.HARDROCK and _ext_of(catalog.SOURCETRAP):
+            st_store = _ext_of(catalog.SOURCETRAP)['store']
+            cand = None
+            link = r.get('st_link') or {}
+            if link.get('pid') and link.get('rid'):
+                try:
+                    j = st_store.get_run(link['pid'], link['rid'])
+                    if j.get('status') == 'done':
+                        cand = (link['pid'], j)
+                except KeyError:
+                    cand = None
+            if cand is None:
+                from . import transfer
+                stp = transfer.find_linked(st_store, pid)
+                if stp:
+                    done = [j for j in st_store.runs(stp['id']) if j.get('status') == 'done']
+                    if done:
+                        cand = (stp['id'], done[0])
+            if cand:
+                spid, j = cand
+                out.append(dict(label=localize.SHORT[catalog.SOURCETRAP], mode=catalog.SOURCETRAP,
+                                rdir=str(st_store.rdir(spid, j['id'])), pid=spid, rid=j['id'], project=st_store.get(spid)['name']))
+        elif m == catalog.SOURCETRAP and _ext_of(catalog.HARDROCK):
+            lk = p.get('linked_hr') or {}
+            if lk.get('pid') and lk.get('rid'):
+                hs = _ext_of(catalog.HARDROCK)['store']
+                try:
+                    j = hs.get_run(lk['pid'], lk['rid'])
+                    if j.get('status') == 'done':
+                        out.insert(0, dict(label=localize.SHORT[catalog.HARDROCK], mode=catalog.HARDROCK,
+                                           rdir=str(hs.rdir(lk['pid'], lk['rid'])), pid=lk['pid'], rid=lk['rid'],
+                                           project=hs.get(lk['pid'])['name']))
+                except KeyError:
+                    pass
+    except Exception:  # noqa: BLE001 -- a linked run is a bonus; this run is always localised
+        pass
+    if out[0] is not me:                     # this run first in the list shown, hard-rock first in the work
+        return [me] + [x for x in out if x is not me]
+    return out
+
+
+def _local_areas(pid, rid):
+    """Finished localisations to draw on this run's map: its own, and (a tracing run) those made from its hard-rock run."""
+    from . import localize
+    out = []
+    for j in localize.list_local(S().rdir(pid, rid)):
+        if j.get('status') == 'done':
+            out.append(dict(id=j['id'], name=j['name'],
+                            url=url_for('.local_file', pid=pid, rid=rid, lid=j['id'], rel='web/aoi.geojson'),
+                            page=url_for('.local_page', pid=pid, rid=rid, lid=j['id'])))
+    if mode() == catalog.SOURCETRAP and _ext_of(catalog.HARDROCK):
+        lk = _proj(pid).get('linked_hr') or {}
+        hs = _ext_of(catalog.HARDROCK)['store']
+        if lk.get('pid') and lk.get('rid'):
+            try:
+                for j in localize.list_local(hs.rdir(lk['pid'], lk['rid'])):
+                    if j.get('status') == 'done' and any(s.get('rid') == rid for s in j.get('sources', [])):
+                        out.append(dict(id=j['id'], name=j['name'],
+                                        url=url_for('hr.local_file', pid=lk['pid'], rid=lk['rid'], lid=j['id'], rel='web/aoi.geojson'),
+                                        page=url_for('hr.local_page', pid=lk['pid'], rid=lk['rid'], lid=j['id'])))
+            except KeyError:
+                pass
+    return out
+
+
+def _local(pid, rid, lid):
+    from . import localize
+    try:
+        d = localize.ldir(S().rdir(pid, rid), lid)
+    except KeyError:
+        abort(404)
+    j = read_json(d / 'local.json')
+    if j is None:
+        abort(404)
+    return d, j
+
+
+@bp.route('/p/<pid>/runs/<rid>/local', methods=['POST'])
+def local_start(pid, rid):
+    """Upload the polygon of a local area of interest and start its localisation."""
+    from . import localize
+    p = _proj(pid); r = _run(pid, rid)
+    if r.get('status') != 'done':
+        flash('Localisation is available when the run has finished.', 'error')
+        return redirect(url_for('.run_page', pid=pid, rid=rid))
+    lid = localize.new_id()
+    out = localize.ldir(S().rdir(pid, rid), lid)
+    try:
+        path = localize.save_upload(request.files.getlist('file'), out / 'upload')
+    except localize.LocalError as e:
+        import shutil
+        shutil.rmtree(out, ignore_errors=True)
+        flash(str(e), 'error'); return redirect(url_for('.run_page', pid=pid, rid=rid) + '#local')
+    name = (request.form.get('name') or '').strip() or path.stem
+    srcs = _local_sources(pid, rid, include_linked=request.form.get('linked', 'on') == 'on')
+    order = {catalog.HARDROCK: 0, catalog.ALLUVIAL: 0, catalog.SOURCETRAP: 1}
+    job = dict(id=lid, name=name[:80], aoi_name=path.name, aoi_path=str(path),
+               sources=sorted(srcs, key=lambda s: order.get(s['mode'], 2)))
+    localize.start(job, out)
+    flash(f'Localisation "{job["name"]}" started for {", ".join(s["label"] for s in job["sources"])} '
+          f'({p["name"]}).', 'success')
+    return redirect(url_for('.local_page', pid=pid, rid=rid, lid=lid))
+
+
+@bp.route('/p/<pid>/runs/<rid>/local/<lid>')
+def local_page(pid, rid, lid):
+    p = _proj(pid); r = _run(pid, rid)
+    d, j = _local(pid, rid, lid)
+    summ = read_json(d / 'tables' / 'local_summary.json') if j.get('status') == 'done' else None
+    bundle = next(iter(sorted(d.glob('local_*.zip'))), None)
+    maps = {}
+    for s in (summ or {}).get('sections', []):
+        if s.get('error'):
+            continue
+        figs = s.get('figures') or []
+        s['fig_order'] = [f for f in figs if f['file'].endswith('_locator.png')] + [f for f in figs if not f['file'].endswith('_locator.png')]
+        bp_name = {catalog.HARDROCK: 'hr', catalog.ALLUVIAL: 'ap', catalog.SOURCETRAP: 'st'}[s['mode']]
+        try:
+            maps[s['rid']] = url_for(f'{bp_name}.results_map', pid=s['pid'], rid=s['rid'], local=lid)
+        except Exception:  # noqa: BLE001
+            pass
+    return render_template('ap/local.html', p=p, r=r, L=j, S=summ, page='runs', lid=lid,
+                           bundle=bundle.name if bundle else None, maps=maps,
+                           has_docx=(d / 'report' / 'local_interpretation.docx').exists(),
+                           has_pdf=(d / 'report' / 'local_interpretation.pdf').exists())
+
+
+@bp.route('/p/<pid>/runs/<rid>/local/<lid>/status')
+def local_status(pid, rid, lid):
+    d, j = _local(pid, rid, lid)
+    logf = d / 'log.txt'
+    lines = logf.read_text(encoding='utf-8', errors='replace').splitlines()[-30:] if logf.exists() else []
+    return jsonify(dict(status=j.get('status'), progress=j.get('progress'), stage=j.get('stage'), error=j.get('error'), log=lines))
+
+
+@bp.route('/p/<pid>/runs/<rid>/local/<lid>/file/<path:rel>')
+def local_file(pid, rid, lid, rel):
+    d, _ = _local(pid, rid, lid)
+    full = safe_join(str(d), rel)
+    if not full or not Path(full).is_file() or Path(full).relative_to(d).parts[0] == 'upload':
+        abort(404)
+    inline = request.args.get('inline') == '1' or full.endswith('.geojson')
+    return send_file(full, as_attachment=not inline, max_age=0)
+
+
+@bp.route('/p/<pid>/runs/<rid>/local/<lid>/delete', methods=['POST'])
+def local_delete(pid, rid, lid):
+    import shutil
+    from . import localize
+    d, j = _local(pid, rid, lid)
+    if j.get('status') in ('queued', 'running') and lid in localize._ACTIVE:
+        flash('Wait for the localisation to finish before deleting it.', 'error')
+        return redirect(url_for('.local_page', pid=pid, rid=rid, lid=lid))
+    shutil.rmtree(d, ignore_errors=True)
+    flash(f'Localisation "{j.get("name")}" deleted (the regional results are unchanged).', 'success')
+    return redirect(url_for('.run_page', pid=pid, rid=rid) + '#local')

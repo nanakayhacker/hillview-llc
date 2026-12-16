@@ -21,7 +21,8 @@
 <div class="ap-mapwrap">
   <div id="ap-map" class="ap-map"
        data-web="{{ url_for('.web_file', pid=p.id, rid=r.id, fn='') }}"
-       data-query="{{ url_for('.query', pid=p.id, rid=r.id) }}"></div>
+       data-query="{{ url_for('.query', pid=p.id, rid=r.id) }}"
+       data-locals='{{ (local_areas or [])|tojson }}' data-focus="{{ local_focus or '' }}"></div>
   <aside class="ap-mappanel">
     <div class="ap-panelsec"><h4>Layers</h4><div id="ap-layerlist"></div></div>
     <div class="ap-panelsec"><h4>Legend</h4><div id="ap-legend"></div></div>

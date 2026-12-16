@@ -1,0 +1,88 @@
+{% extends ap_base %}
+{% block title %}{{ L.name }}: local interpretation{% endblock %}
+{% block content %}
+{% include "ap/_head.html" %}
+{% if L.status in ('queued', 'running') %}<meta http-equiv="refresh" content="3">{% endif %}
+<h1>{{ icon('map', size=28) }} Local area: {{ L.name }}
+  <span class="muted ap-small">{{ L.aoi }} &middot; read in {{ L.sources|map(attribute='label')|join(' and ') }} &middot; {{ L.created }}</span></h1>
+<div class="card">
+  <div class="ap-row"><span class="badge">{{ L.status }}</span> <b>{{ L.stage }}</b>
+    {% if L.status in ('queued', 'running') %}<span class="muted ap-small">(this page refreshes itself)</span>{% endif %}</div>
+  <div class="ap-progress"><div style="width: {{ (100 * (L.progress or 0))|round(1) }}%"></div></div>
+  {% if L.error %}<div class="flash flash-error">{{ L.error }}</div>{% endif %}
+  <div class="ap-row">
+    {% if bundle %}<a class="btn" href="{{ url_for('.local_file', pid=p.id, rid=r.id, lid=lid, rel=bundle) }}">{{ icon('download') }} Everything (zip)</a>{% endif %}
+    {% if has_docx %}<a class="btn" href="{{ url_for('.local_file', pid=p.id, rid=r.id, lid=lid, rel='report/local_interpretation.docx') }}">{{ icon('download') }} Word report</a>{% endif %}
+    {% if has_pdf %}<a class="btn btn-secondary" href="{{ url_for('.local_file', pid=p.id, rid=r.id, lid=lid, rel='report/local_interpretation.pdf') }}">PDF</a>{% endif %}
+    <a class="btn btn-small btn-secondary" href="{{ url_for('.local_file', pid=p.id, rid=r.id, lid=lid, rel='log.txt', inline=1) }}" target="_blank">Log</a>
+    {% if L.status not in ('queued', 'running') %}
+    <form method="post" action="{{ url_for('.local_delete', pid=p.id, rid=r.id, lid=lid) }}" onsubmit="return confirm('Delete this localisation? The regional results are not touched.')">
+      <button class="btn-small btn-secondary" type="submit">Delete</button></form>{% endif %}
+    <a class="btn btn-small btn-secondary" href="{{ url_for('.run_page', pid=p.id, rid=r.id) }}#local">Back to the run</a>
+  </div>
+</div>
+{% if S %}
+<div class="card ap-summary">
+  <h3>{{ icon('target') }} At a glance</h3>
+  <div class="ap-kpis">
+    <div><span>Local area</span><b>{{ S.polygon_km2|ap_num(2) }} km&sup2;</b><em>{{ S.parts|length }} part{{ 's' if S.parts|length != 1 }}{% if S.crs.status == 'realigned' %}; CRS realigned from {{ S.crs.used }}{% endif %}</em></div>
+    {% for s in S.sections if not s.error %}{% set mn = (s.layers|selectattr('key', 'equalto', s.main)|list)[0] if s.main else none %}
+    {% if mn %}<div><span>{{ s.label }}</span><b>P{{ (100 * mn.pct_mean)|round|int }}</b>
+      <em>{{ mn.title }}: mean regional percentile; {{ (100 * mn.top10_local)|round(1) }}% in the regional top 10%{% if mn.top10_enrichment is not none %} (x{{ mn.top10_enrichment|ap_num(2) }}){% endif %}</em></div>{% endif %}
+    <div><span>{{ s.label }}: hotspots</span><b>{{ s.hotspots|length }}</b><em>{{ 'local top 5% (no regional top-10% ground inside)' if s.hotspots and s.hotspots[0].relative else 'patches of regional top-10% ground' }}</em></div>
+    {% endfor %}
+  </div>
+  {% if S.combined %}<ul class="ap-small">{% for t in S.combined %}<li>{{ t }}</li>{% endfor %}</ul>{% endif %}
+  <p class="ap-small muted">Every local value is the regional prediction at that place; classes keep their regional limits. Percentiles are
+    of the regional ground (90th = higher than 90% of it); enrichment = local share / regional share. Uncertainty layers read the other way:
+    a high percentile is less certain.</p>
+</div>
+{% for s in S.sections %}
+<div class="card">
+  <h2>{{ s.label }} <span class="muted ap-small">{{ s.project }}, run {{ s.rid }}</span></h2>
+  {% if s.error %}<div class="flash flash-error">{{ s.error }}</div>{% else %}
+  <div class="ap-row">{% if maps.get(s.rid) %}<a class="btn" href="{{ maps[s.rid] }}">{{ icon('map') }} Open the regional map zoomed to the local area</a>{% endif %}</div>
+  <h3>Interpretation</h3>
+  <ul>{% for t in s.text %}<li class="ap-small">{{ t|safe }}</li>{% endfor %}</ul>
+  {% if s.hotspots %}
+  <h3>Local hotspots</h3>
+  <div class="table-wrap"><table class="ap-compact">
+    <tr><th>Hotspot</th><th>Area ha</th><th>Mean pct</th><th>Max pct</th><th>Peak E</th><th>Peak N</th><th>Uncertainty pct</th><th>Nearest data m</th><th>Top 1%</th></tr>
+    {% for h in s.hotspots %}<tr><td><b>{{ h.id }}</b></td><td>{{ h.area_ha|ap_num(2) }}</td><td>{{ (100 * h.pct_mean)|ap_num(1) }}</td><td>{{ (100 * h.pct_max)|ap_num(1) }}</td>
+      <td>{{ h.peak_x|ap_num(0) }}</td><td>{{ h.peak_y|ap_num(0) }}</td><td>{{ (100 * h.unc_pct)|ap_num(0) if h.unc_pct is not none else '-' }}</td>
+      <td>{{ h.dist_data_m|ap_num(0) if h.dist_data_m is not none else '-' }}</td><td>{{ 'yes' if h.top1 }}</td></tr>{% endfor %}
+  </table></div>{% endif %}
+  <h3>Result layers: local against regional</h3>
+  <div class="table-wrap"><table class="ap-compact">
+    <tr><th>Layer</th><th>Reads as</th><th>Local mean</th><th>Regional mean</th><th>Mean regional pct</th><th>Local share in regional top 10%</th><th>Enrichment</th></tr>
+    {% for Ly in s.layers %}{% if Ly.kind == 'continuous' %}
+    <tr><td>{{ Ly.title }}</td><td class="ap-small">{{ Ly.role }}</td><td>{{ Ly.local_mean|ap_num }}</td><td>{{ Ly.regional_mean|ap_num }}</td>
+      <td>{{ (100 * Ly.pct_mean)|ap_num(0) }}</td><td>{{ (100 * Ly.top10_local)|ap_num(1) }}%</td><td>{{ Ly.top10_enrichment|ap_num(2) }}</td></tr>
+    {% elif Ly.classes %}
+    <tr><td>{{ Ly.title }}</td><td class="ap-small">classes</td><td colspan="5" class="ap-small">{% for c in Ly.classes %}{{ c.label }}: {{ (100 * c.local)|ap_num(1) }}% (region {{ (100 * c.regional)|ap_num(1) }}%){{ '; ' if not loop.last }}{% endfor %}</td></tr>
+    {% endif %}{% endfor %}
+  </table></div>
+  {% for name, it in s['items'].items() if name != 'nearest' %}
+  <h3>{{ {'priority_targets': 'Priority targets inside', 'agg_zones': 'Concordant zones inside', 'source_zones': 'Source zones inside',
+          'followup_sites': 'Follow-up sites inside', 'hybrid_subzones': 'Hybrid subzones inside', 'agg_haloes': 'Inferred haloes inside',
+          'contact_influence_zone': 'Contact influence zone inside'}.get(name, name) }} <span class="muted ap-small">{{ it.n }}</span></h3>
+  <div class="table-wrap"><table class="ap-compact"><tr>{% for c in it.columns %}<th>{{ c }}</th>{% endfor %}</tr>
+    {% for row in it.rows %}<tr>{% for v in row %}<td class="ap-small">{{ v|ap_num(3) if v is number else (v if v is not none else '') }}</td>{% endfor %}</tr>{% endfor %}
+  </table></div>
+  {% endfor %}
+  {% if s.support %}<h3>Data support</h3>
+  <div class="table-wrap"><table class="ap-compact"><tr><th>Data</th><th>Inside</th><th>Regional</th><th>Expected from the regional density</th></tr>
+    {% for x in s.support %}<tr><td>{{ x.what }}</td><td>{{ x.inside }}</td><td>{{ x.regional }}</td><td>{{ x.expected|ap_num(1) }}</td></tr>{% endfor %}</table></div>{% endif %}
+  <h3>Maps and diagrams</h3>
+  {% for f in s.fig_order %}
+  <figure class="ap-fig"><a href="{{ url_for('.local_file', pid=p.id, rid=r.id, lid=lid, rel='maps/' ~ f.file, inline=1) }}" target="_blank">
+    <img src="{{ url_for('.local_file', pid=p.id, rid=r.id, lid=lid, rel='maps/' ~ f.file, inline=1) }}" alt="{{ f.file }}" loading="lazy" style="max-width:100%"></a>
+    <figcaption class="ap-small muted">{{ f.caption }}</figcaption></figure>
+  {% endfor %}
+  <p class="ap-small muted">Clipped: {{ s.rasters|length }} rasters, {{ s.vectors.values()|selectattr('n')|list|length }} vector layers and
+    {{ s.tables.values()|selectattr('n')|list|length }} tables with rows inside (prefix {{ s.tag }}_ in the zip).</p>
+  {% endif %}
+</div>
+{% endfor %}
+{% endif %}
+{% endblock %}

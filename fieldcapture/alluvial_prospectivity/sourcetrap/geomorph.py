@@ -16,6 +16,8 @@ Indices (all on one grid, D8 flow from high to low over a depression-filled DEM)
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 
 from .. import catalog
@@ -207,8 +209,10 @@ def _prior(layers, params, epsg, pdir, work, grid, dem, hand, stream, domain, no
             notes.append('The favourability raster barely covers the grid: the knowledge-driven score is used instead.')
     geo_l = inp('geology')[0] if inp('geology') else None
     geol = np.zeros((H, W), np.int32); gcode = {}; contact_any = np.zeros((H, W), bool); contact_lines = []; dist_contact = None
+    fitinfo = None
     if geo_l:
-        geo = _read_vector(P(geo_l), epsg); lith = geo_l['settings']['lith_attr']
+        geo, fitinfo = _read_geology(P(geo_l), epsg, grid, work, geo_l['name'], notes, log)
+        lith = geo_l['settings']['lith_attr']
         geo = geo[geo[lith].notna()].copy(); geo[lith] = geo[lith].astype(str)
         groups = list(geo.dissolve(lith).area.sort_values(ascending=False).index)
         gcode = {g: i + 1 for i, g in enumerate(groups)}
@@ -250,6 +254,9 @@ def _prior(layers, params, epsg, pdir, work, grid, dem, hand, stream, domain, no
                f'N {gb[1]:,.0f}-{gb[3]:,.0f}; grid E {grid.x0:,.0f}-{grid.x0 + W * cell:,.0f}, N {grid.y1 - H * cell:,.0f}-'
                f'{grid.y1:,.0f}, EPSG:{epsg}): lithology and contacts are left out and the prior uses the structures and '
                f'the terrain. Check that the geology lies in the area of interest and carries the right CRS.')
+        if fitinfo and fitinfo.get('status') == 'no fit':
+            msg += (' None of the usual CRS mix-ups puts it on the grid either (tried: '
+                    + '; '.join(t['crs'] for t in fitinfo['tried']) + '), so it most likely covers another area.')
         notes.append(msg); log(msg)
     elif gcode:
         cov = float((geol[domain] > 0).mean())
@@ -265,6 +272,37 @@ def _prior(layers, params, epsg, pdir, work, grid, dem, hand, stream, domain, no
     T_geol = geol
     np.save(work / 'geology_code.npy', T_geol)
     return pr.ravel(), 'knowledge-driven hard-rock score (' + ', '.join(parts) + ')', known.ravel(), evidence, geo
+
+
+def _read_geology(path, epsg, grid, work, name, notes, log):
+    """The geology layer in the run CRS. When it does not reach the grid as declared (a wrong or missing .prj: another
+    UTM zone or hemisphere, degrees tagged as metres, swapped axes), the coordinates are tried in the usual
+    alternatives and the one that lands on the grid is used (engine.crsfit); the realigned copy is kept in the run's
+    work folder. Returns (GeoDataFrame, fit info or None)."""
+    from ..engine import crsfit
+    box = (grid.x0, grid.y1 - grid.H * grid.cell, grid.x0 + grid.W * grid.cell, grid.y1)
+    try:
+        geo = _read_vector(path, epsg)
+        b = geo.total_bounds
+        if len(geo) and crsfit._box_overlap(tuple(float(v) for v in b), box) > 0:
+            return geo, None                                   # as declared: the usual case, unchanged
+    except StackError:
+        geo = None                                             # no CRS at all: try the candidates
+    g2, info = crsfit.fit(path, epsg, box)
+    if info['status'] == 'realigned':
+        msg = (f'The geology layer ({name}) did not reach the grid in its declared CRS ({info["declared"]}); its '
+               f'coordinates fit {info["used"]} ({100 * info["overlap"]:.0f}% overlap with the grid), so it was realigned '
+               f'to EPSG:{epsg}. The realigned copy is work/geology_realigned.gpkg; correct the .prj of the original '
+               f'to avoid this step.')
+        notes.append(msg); log(msg)
+        try:
+            crsfit.save(g2, work / 'geology_realigned.gpkg')
+        except Exception:  # noqa: BLE001 -- the copy is a convenience
+            pass
+        return g2, info
+    if geo is None:
+        raise StackError(f'{Path(path).name} has no CRS, and none of the usual CRSs puts it on the grid.')
+    return geo, info
 
 
 def _quantile_classes(a, domain, k, unit='m', nd=0):

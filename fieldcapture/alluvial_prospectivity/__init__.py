@@ -24,7 +24,7 @@ from jinja2 import BaseLoader
 
 from .catalog import MODULE_NAME, MODULE_SLUG  # noqa: F401
 
-__version__ = '1.2.0'  # bumped with every static-file change: the pages load ?v=<version>
+__version__ = '1.3.0'  # bumped with every static-file change: the pages load ?v=<version>
 URL_PREFIX = '/alluvial-prospectivity'
 HR_URL_PREFIX = '/hardrock-prospectivity'
 ST_URL_PREFIX = '/source-pathway-trap'

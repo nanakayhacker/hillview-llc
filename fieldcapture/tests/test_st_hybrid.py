@@ -239,3 +239,61 @@ def test_run_survives_geology_that_misses_the_grid(tmp_path, where):
         assert 'contacts' not in prior and 'structures' in prior
     else:
         assert 'covers no cell' not in text
+
+
+@pytest.mark.parametrize('case', ['as declared', 'wrong zone', 'wrong hemisphere', 'degrees tagged as metres',
+                                  'swapped axes', 'no prj', 'another area'])
+def test_crsfit_realigns_a_layer_with_a_wrong_or_missing_crs(tmp_path, case):
+    """engine.crsfit: the coordinates of a layer with a wrong or missing CRS are tried in the usual alternatives and
+    put back on the grid; a layer that is really somewhere else is not forced onto it."""
+    import geopandas as gpd
+    import shapely
+    from alluvial_prospectivity.engine import crsfit
+    ref = (500000.0, 796250.0, 503750.0, 800000.0)
+    g = gpd.GeoDataFrame(dict(UNIT=['a', 'b']), geometry=[shapely.box(500100, 796400, 501800, 799800),
+                                                           shapely.box(501800, 796400, 503600, 799800)], crs=32620)
+    truth = g.copy()
+    path = tmp_path / 'geo.shp'
+    if case == 'wrong zone':
+        g = g.set_crs(32621, allow_override=True)
+    elif case == 'wrong hemisphere':
+        g = g.set_crs(32720, allow_override=True)
+    elif case == 'degrees tagged as metres':
+        g = g.to_crs(4326).set_crs(32620, allow_override=True)
+    elif case == 'swapped axes':
+        g['geometry'] = shapely.transform(g.geometry.values, lambda c: c[:, ::-1])
+    elif case == 'another area':
+        g['geometry'] = g.geometry.translate(300_000, 0)
+    g.to_file(path)
+    if case == 'no prj':
+        path.with_suffix('.prj').unlink()
+    out, info = crsfit.fit(path, 32620, ref)
+    if case == 'another area':
+        assert info['status'] == 'no fit'
+        return
+    assert info['status'] == ('as declared' if case == 'as declared' else 'realigned'), info
+    assert out.crs.to_epsg() == 32620
+    assert out.geometry.union_all().symmetric_difference(truth.geometry.union_all()).area < 0.01 * truth.area.sum()
+
+
+def test_run_realigns_geology_with_a_wrong_utm_zone(tmp_path):
+    """The geology of a hard-rock run carried to the tracing module with a .prj naming the wrong UTM zone misses the
+    grid; the run realigns it to the run CRS, says so, and the prior uses the contacts again."""
+    import geopandas as gpd
+    from tests.st_synthetic import make
+    make(tmp_path / 'data')
+    g = gpd.read_file(tmp_path / 'data' / 'geology.gpkg').set_crs(32621, allow_override=True)
+    g.to_file(tmp_path / 'data' / 'geology.gpkg')
+    layers = [_L('dem', 'dem.tif'), _L('geology', 'geology.gpkg', lith_attr='UNIT'),
+              _L('boundary', 'boundary.geojson'), _L('structures', 'faults.gpkg'),
+              _L('samples', 'stream_sediments.gpkg', role='target', value_attr='Au_ppb', data_type='Stream sediment',
+                 detection_limit=0, cutoff=0)]
+    params = catalog.default_params('sourcetrap')
+    params.update(bootstrap=10, recovery_tests=0, test_variants=False, write_report=False, hybrid_budget=12)
+    msgs = []
+    pipeline.run(tmp_path / 'run', layers, params, 32620, tmp_path, 'geology', log=lambda *a: msgs.append(' '.join(map(str, a))))
+    text = ' '.join(msgs)
+    assert 'realigned' in text and 'covers no cell' not in text
+    prior = [m for m in msgs if m.startswith('Plausibility prior')][0]
+    assert 'contacts' in prior
+    assert (tmp_path / 'run' / 'work' / 'geology_realigned.gpkg').exists()

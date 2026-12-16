@@ -1,0 +1,30 @@
+<div class="card" id="localisation"><h2>Localisation: a local area of interest inside a regional run</h2>
+<p class="ap-small">Train on the region, decide on the concession. The models are trained over a wide regional area so that
+  every layer has enough positives, samples and contrast to learn from. Once a run has finished, upload the polygon of the
+  local area of interest (a concession, a licence block) on the run page, under <b>Local area of interest</b>. Every result of
+  the run is read at the places the polygon covers. Nothing is refitted, and the regional results are not changed.</p>
+<ul class="ap-small">
+  <li><b>Clipped files.</b> Every output raster (all bands; outside the polygon = no-data), vector (targets, zones, samples,
+    training cells, contacts, tiles; polygons carry LOC_HA and LOC_PCT, the area and share inside) and coordinate table
+    (targets, zones, samples, explained cells, counterfactuals) is clipped. Files are prefixed hr_, ap_ or st_. A
+    hard-rock run that was sent to Source-Pathway-Trap is localised together with its tracing run (hybrid and aggregator
+    included), and the reverse.</li>
+  <li><b>Local against regional.</b> For each result layer the report gives the local mean against the regional mean, and the
+    <i>regional percentile</i> of the local ground (mid-rank, so ground tied at a background value sits in the middle of its
+    tie). It also gives the share of the local ground in the regional top 1 / 5 / 10 / 25%, and the <i>enrichment</i>: local
+    share / regional share. Above 1, the local area holds more of the regionally strongest ground than an average area of
+    its size. Class layers are compared class by class. Uncertainty layers read the other way round: a high percentile is
+    less certain.</li>
+  <li><b>Local hotspots.</b> These are connected patches of regional top-10% ground inside the polygon (8-connected), ranked by
+    area &times; mean percentile. Each has its peak, its uncertainty and the distance to the nearest training positive or
+    sample. When no local cell reaches the regional top 10%, the local top 5% is given and labelled a relative high only.</li>
+  <li><b>Why the model says so here.</b> The report shows the input evidence that sets the local ground apart from the region
+    (z-score of the local mean), and the SHAP drivers of the explained cells inside (or of the nearest ones, said so). It also
+    gives the data support: training points and samples inside, against what the regional density would put there.</li>
+  <li><b>Maps.</b> The maps use the regional map style, zoomed to the polygon with the surrounding ground faded, and keep the
+    regional class limits, so a colour means the same as on the regional maps. The report adds a locator map, position and
+    class-share diagrams and the distribution of the main layer. Every localisation has a Word and PDF interpretation and a
+    zip of everything, and the polygon is drawn on the run's web map (<i>Open the regional map zoomed to the local area</i>).</li>
+  <li><b>CRS.</b> A polygon in another CRS is reprojected. One whose CRS is wrong or missing (another UTM zone or hemisphere,
+    degrees tagged as metres, swapped axes) is realigned when its coordinates fit a usual alternative, and the report says so.</li>
+</ul></div>
